@@ -14,3 +14,7 @@ tools/test_pdk_compat.py:@layout\.json
 # (the optional user-supplied layer-map file of the local backend API). It is not a
 # foundry layer-map file.
 tools/server.mjs:[.]layerMap
+
+# Project site links (RF-FIELDWORK lab home and this tool's page).
+README.md:rf-fieldwork\.com
+README.zh-CN.md:rf-fieldwork\.com

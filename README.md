@@ -2,7 +2,7 @@
 
 [中文说明](README.zh-CN.md)
 
-Hierarchy-aware 3D viewer for IC layouts: open JSON, GDSII or OASIS files (and, optionally, Virtuoso OA libraries), turn the layout to see metal hidden in plan view, split the stack by layer, and find pins, submodules and nets from one search box. MIT licensed, runs locally. Product page: [rf-fieldwork.pages.dev/layout](https://rf-fieldwork.pages.dev/layout/).
+Hierarchy-aware 3D viewer for IC layouts: open JSON, GDSII or OASIS files (and, optionally, Virtuoso OA libraries), turn the layout to see metal hidden in plan view, split the stack by layer, and find pins, submodules and nets from one search box. MIT licensed, runs locally. Product page: [rf-fieldwork.com/layout](https://rf-fieldwork.com/layout/).
 
 ![Layout 3D Viewer turning an LC VCO layout: outlines while it moves, solids when it stops](docs/screenshots/web-orbit.webp)
 
@@ -104,8 +104,8 @@ If you need one of these, or an example for your setup, please open a [GitHub is
 
 ## RF-FIELDWORK
 
-- Lab home (all tools, narrated films and progress): https://rf-fieldwork.pages.dev/?lang=en
-- This tool's page (with a narrated film): https://rf-fieldwork.pages.dev/layout/?lang=en
+- Lab home (all tools, narrated films and progress): https://rf-fieldwork.com/?lang=en
+- This tool's page (with a narrated film): https://rf-fieldwork.com/layout/?lang=en
 
 Other open-source tools:
 

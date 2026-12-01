@@ -6,7 +6,7 @@
 
 ![Layout 3D Viewer 旋转一个 LC VCO 版图：移动时画线框，停下恢复实体](docs/screenshots/web-orbit.webp)
 
-*浏览器客户端，Studio 风格，示例为一个 LC VCO 版图（约 12.4 万个图形；库名、器件名和工艺层名已换成通用名）。产品页：[rf-fieldwork.pages.dev/layout](https://rf-fieldwork.pages.dev/layout/)。*
+*浏览器客户端，Studio 风格，示例为一个 LC VCO 版图（约 12.4 万个图形；库名、器件名和工艺层名已换成通用名）。产品页：[rf-fieldwork.com/layout](https://rf-fieldwork.com/layout/)。*
 
 ## 功能
 
@@ -104,8 +104,8 @@ npm test                                                     # 单元与集成�
 
 ## RF-FIELDWORK
 
-- 总站（全部工具、演示片与项目进展）：https://rf-fieldwork.pages.dev/?lang=zh
-- 本工具介绍页（含配音演示片）：https://rf-fieldwork.pages.dev/layout/?lang=zh
+- 总站（全部工具、演示片与项目进展）：https://rf-fieldwork.com/?lang=zh
+- 本工具介绍页（含配音演示片）：https://rf-fieldwork.com/layout/?lang=zh
 
 其他开源工具：
 
