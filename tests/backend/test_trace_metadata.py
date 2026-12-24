@@ -82,7 +82,7 @@ class TraceMetadataTests(unittest.TestCase):
 
     def test_conflicting_via_definitions_cannot_bridge_two_capacitor_plates(self):
         layers = [{'name':'VIA56', 'kind':'via', 'routing':True, 'lowerLayer':'METAL5','upperLayer':'METAL6'}]
-        defs = [dict(cutLayer='VIA56', lowerLayer=lower, upperLayer='METAL6') for lower in ('METAL5','CTM5')]
+        defs = [dict(cutLayer='VIA56', lowerLayer=lower, upperLayer='METAL6') for lower in ('METAL5','MIM_TOP5')]
         apply_connectivity_metadata(layers, defs, {})
         self.assertNotIn('lowerLayer', layers[0])
         self.assertEqual(layers[0]['connectivitySource'], 'ambiguous-via-definitions')

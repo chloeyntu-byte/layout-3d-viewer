@@ -169,7 +169,7 @@ def validate_example(payload):
     assert metal1["shapeCount"] == 2, metal1
     assert_connector(via1, "via-1-2", metal1, metal2)
     assert_connector(via5, "via-5-6", metal5, metal6)
-    for name in ("HRI", "RPO"):
+    for name in ("HRI", "RES_BLOCK"):
         auxiliary = layer_named(payload, name)
         assert auxiliary.get("semantic") == "auxiliary", auxiliary
         assert auxiliary.get("routing") is False, auxiliary
@@ -378,7 +378,7 @@ def main():
             (
                 "example.tsv", "EXAMPLE_LIB", "EXAMPLE_CASE", "example_process",
                 ["aa", "AA", "GT", "CT", "M1", "m1", "M2", "V1", "M5", "M6", "V5",
-                 "HRI", "RPO", "ZZ_EXAMPLE_UNKNOWN"],
+                 "HRI", "RES_BLOCK", "ZZ_EXAMPLE_UNKNOWN"],
             ),
             (
                 "generic.tsv", "WRAPPER_LIB", "GENERIC_CASE", "Acme130",

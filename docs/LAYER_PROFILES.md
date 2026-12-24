@@ -13,6 +13,25 @@ repository does not ship. VL3D reads it from **layer profiles that you provide**
 
 Neither file describes a real foundry process.
 
+**Names the generic fallback knows.** `generic` recognises only neutral auxiliary names, for example
+`MIM` (capacitor marker) and `RES_BLOCK` (resistor block / silicide protection). Process-specific
+names for the same masks are not built in; declare them in your own profile.
+
+*Migrating from 1.1:* the generic fallback used to know one process-flavoured abbreviation for the
+resistor-protection mask. A layer with a name the fallback does not know is still hidden and never
+routed, but it is reported as `unknown` instead of `auxiliary`. To get the old classification back,
+name the layer in your profile (put your own layer names in the lists):
+
+```json
+"rules": [
+  { "layers": ["YOUR_RES_PROTECT_LAYER"],
+    "properties": { "kind": "auxiliary", "semantic": "auxiliary", "routing": false, "defaultVisible": false } },
+  { "layers": ["YOUR_CAP_TOP_PLATE"],
+    "properties": { "kind": "metal", "semantic": "capacitor-top-metal", "routing": true, "defaultVisible": true,
+                    "zBottomUm": 5.6, "zTopUm": 5.7, "thicknessUm": 0.1 } }
+]
+```
+
 ## How to provide your own profile
 
 * One profile: `VL3D_PDK_PROFILE=/path/to/my-process.json`, or the **PDK profile JSON** field in

@@ -25,7 +25,7 @@ class CompilerStackTests(unittest.TestCase):
             ('METAL1', 'metal', 0.2), ('VIA12', 'via', 0.1), ('METAL2', 'metal', 0.2),
             ('VIA23', 'via', 0.1), ('METAL3', 'metal', 0.2), ('VIA34', 'via', 0.1),
             ('METAL4', 'metal', 0.2), ('VIA45', 'via', 0.1), ('METAL5', 'metal', 1.0),
-            ('CTM5', 'capacitor-top-metal-5', 0.2), ('VIA56', 'via', 0.1),
+            ('MIM_TOP5', 'capacitor-top-metal-5', 0.2), ('VIA56', 'via', 0.1),
             ('METAL6', 'metal', 4.0),
         )
         layers = _layer_stack([
@@ -41,13 +41,13 @@ class CompilerStackTests(unittest.TestCase):
         by_name = dict((layer['name'], layer) for layer in layers)
         self.assertAlmostEqual(by_name['METAL5']['nativeBottomUm'], 1.7)
         self.assertAlmostEqual(by_name['METAL5']['nativeTopUm'], 2.7)
-        self.assertAlmostEqual(by_name['CTM5']['nativeBottomUm'], 2.5)
-        self.assertAlmostEqual(by_name['CTM5']['nativeTopUm'], 2.7)
+        self.assertAlmostEqual(by_name['MIM_TOP5']['nativeBottomUm'], 2.5)
+        self.assertAlmostEqual(by_name['MIM_TOP5']['nativeTopUm'], 2.7)
         self.assertAlmostEqual(by_name['VIA56']['nativeBottomUm'], 2.7)
         self.assertAlmostEqual(by_name['VIA56']['nativeTopUm'], 2.8)
         self.assertAlmostEqual(by_name['METAL6']['nativeBottomUm'], 2.8)
         self.assertAlmostEqual(by_name['METAL6']['nativeTopUm'], 6.8)
-        self.assertTrue(by_name['CTM5']['nativeParallelStack'])
+        self.assertTrue(by_name['MIM_TOP5']['nativeParallelStack'])
 
     def test_explicit_calibrated_stack_is_preserved(self):
         layers = _layer_stack([
@@ -62,10 +62,10 @@ class CompilerStackTests(unittest.TestCase):
         self.assertEqual((layers[1]['nativeBottomUm'], layers[1]['nativeTopUm']), (1.25, 1.8))
         self.assertEqual((layers[2]['nativeBottomUm'], layers[2]['nativeTopUm']), (1.8, 2.1))
 
-    def test_unannotated_ctm_name_is_not_assumed_parallel(self):
+    def test_unannotated_capacitor_plate_name_is_not_assumed_parallel(self):
         layers = _layer_stack([
             {'name': 'M1', 'kind': 'metal', 'semantic': 'metal', 'routing': True, 'thickness': 1.0},
-            {'name': 'CTM_CUSTOM', 'kind': 'metal', 'semantic': 'metal', 'routing': True, 'thickness': 0.2},
+            {'name': 'MIM_TOP_CUSTOM', 'kind': 'metal', 'semantic': 'metal', 'routing': True, 'thickness': 0.2},
             {'name': 'M2', 'kind': 'metal', 'semantic': 'metal', 'routing': True, 'thickness': 0.4},
         ])
         self.assertFalse(layers[1]['nativeParallelStack'])
@@ -77,9 +77,9 @@ class CompilerStackTests(unittest.TestCase):
         from native.gl_view import LayoutGLView
         from types import SimpleNamespace
         source = [
-            {'name': 'CTM', 'kind': 'metal', 'routing': True, 'stackIndex': -4,
+            {'name': 'MIM_TOP', 'kind': 'metal', 'routing': True, 'stackIndex': -4,
              'stackSource': 'unresolved', 'thickness': 4.0, 'defaultVisible': False},
-            {'name': 'CBM', 'kind': 'metal', 'routing': True, 'stackIndex': -4,
+            {'name': 'MIM_BOT', 'kind': 'metal', 'routing': True, 'stackIndex': -4,
              'stackSource': 'unresolved', 'thickness': 4.0, 'defaultVisible': False},
             {'name': 'M1', 'kind': 'metal', 'routing': True, 'thickness': 0.2},
             {'name': 'M2', 'kind': 'metal', 'routing': True, 'thickness': 0.3},

@@ -772,7 +772,7 @@ function normalizeLayerMetadata(layer) {
   const explicitConductor = copy.routing === true
     && ['metal', 'poly', 'contact', 'via'].includes(String(copy.kind || '').toLowerCase());
   const specialMetal = parallelStackLayer(copy);
-  const knownAuxiliary = ['HRI', 'RPO', 'NTN'].includes(copy.name);
+  const knownAuxiliary = ['HRI', 'RES_BLOCK', 'NTN'].includes(copy.name);
   const semantic = layerSemantic(copy);
   if (specialMetal) {
     copy.parallelStack = true;

@@ -7,7 +7,7 @@ const NON_CONDUCTIVE_PURPOSES = new Set([
   'keepout', 'exclude', 'exclusion', 'density', 'error', 'warning', 'flight',
 ]);
 
-const SOFT_AUXILIARY_LAYER_NAMES = new Set(['HRP', 'MIM', 'SAB', 'HRI', 'RPO', 'NTN']);
+const SOFT_AUXILIARY_LAYER_NAMES = new Set(['HRP', 'MIM', 'SAB', 'HRI', 'RES_BLOCK', 'NTN']);
 const HARD_NON_CONDUCTIVE_LAYER_NAMES = new Set([
   'DIFF', 'DIFFUSION', 'OD', 'ACTIVE', 'ACT', 'AA', 'RX', 'COMP',
   'SUBSTRATE', 'SUB', 'PW', 'NW', 'PWELL', 'NWELL', 'DNW', 'DNWELL', 'NWEL', 'PWEL',

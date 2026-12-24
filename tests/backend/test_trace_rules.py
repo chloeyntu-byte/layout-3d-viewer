@@ -25,11 +25,11 @@ def layout(layers, **kwargs):
 
 class TraceRuleTests(unittest.TestCase):
     def test_exact_connector_endpoints(self):
-        rules = build_trace_rules(layout([metal('METAL5', metal=5), metal('CTM5', metal=5),
+        rules = build_trace_rules(layout([metal('METAL5', metal=5), metal('MIM_TOP5', metal=5),
                                          metal('METAL6'), via('VIA56', 'METAL5', 'METAL6')]))
         self.assertTrue(rules['complete'])
         self.assertEqual(rules['connectors']['VIA56']['lowerLayers'], ['METAL5'])
-        self.assertNotIn('CTM5', rules['connectors']['VIA56']['lowerLayers'])
+        self.assertNotIn('MIM_TOP5', rules['connectors']['VIA56']['lowerLayers'])
 
     def test_top_layers_are_explicit(self):
         rules = connector_rules([metal('M6'), metal('TM1'), metal('TM2'),

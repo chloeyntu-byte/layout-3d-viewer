@@ -27,7 +27,7 @@ NON_CONDUCTIVE_LAYER_NAMES = frozenset((
     "SUBSTRATE", "SUB", "PW", "NW", "PWELL", "NWELL", "DNW", "DNWELL",
     "NWEL", "PWEL", "NPLUS", "PPLUS", "NIMP", "PIMP", "NSD", "PSD",
     "HRP", "MIM", "SAB", "SN", "SP", "RFDEV", "RFMOSD", "INSTANCE",
-    "HRI", "RPO", "NTN", "PRBOUNDARY", "TEXT", "ANNOTATE",
+    "HRI", "RES_BLOCK", "NTN", "PRBOUNDARY", "TEXT", "ANNOTATE",
 ))
 
 
@@ -40,7 +40,7 @@ def is_non_conductive_purpose(purpose):
 # These names are markers in the generic profile, but some technologies use
 # them for actual capacitor electrodes or resistive conductors. Only explicit
 # conductor metadata may override their generic meaning.
-AMBIGUOUS_AUXILIARY_LAYER_NAMES = frozenset(("HRP", "MIM", "SAB", "HRI", "RPO", "NTN"))
+AMBIGUOUS_AUXILIARY_LAYER_NAMES = frozenset(("HRP", "MIM", "SAB", "HRI", "RES_BLOCK", "NTN"))
 
 
 def is_hard_non_conductive_layer_name(layer):

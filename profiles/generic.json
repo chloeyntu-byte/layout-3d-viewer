@@ -51,7 +51,7 @@
     }
   ],
   "auxiliary": {
-    "layers": ["HRP", "MIM", "SAB", "SN", "SP", "NSD", "PSD", "NIMP", "PIMP", "RFDEV", "RFMOSD", "INSTANCE", "HRI", "RPO", "NTN", "NPLUS", "PPLUS", "PRBOUNDARY"],
+    "layers": ["HRP", "MIM", "SAB", "SN", "SP", "NSD", "PSD", "NIMP", "PIMP", "RFDEV", "RFMOSD", "INSTANCE", "HRI", "RES_BLOCK", "NTN", "NPLUS", "PPLUS", "PRBOUNDARY"],
     "suffixes": ["TXT", "TEXT", "DUMMY", "DUM", "DMY", "SLOT", "FILL", "MARK", "BOUND", "BORDER", "BOUNDARY", "_PIN", "_LABEL"]
   }
 }

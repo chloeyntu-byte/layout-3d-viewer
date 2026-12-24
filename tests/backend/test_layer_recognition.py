@@ -33,7 +33,7 @@ class LayerRecognitionTests(unittest.TestCase):
                     self.assertFalse(result['defaultVisible'])
 
     def test_explicit_conductor_can_override_only_ambiguous_marker_names(self):
-        for name in ('MIM', 'RPO', 'HRP'):
+        for name in ('MIM', 'RES_BLOCK', 'HRP'):
             self.assertTrue(pdk_profile.is_non_conductive_layer_name(name))
             self.assertFalse(pdk_profile.is_non_conductive_layer_name(name, explicit_conductor=True))
             self.assertFalse(pdk_profile.is_hard_non_conductive_layer_name(name))

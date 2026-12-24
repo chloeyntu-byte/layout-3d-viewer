@@ -384,7 +384,7 @@
     Object.keys(layer || {}).forEach(function (key) { copy[key] = layer[key]; });
     copy.name = normalizedLayerName(layer && layer.name);
     specialMetal = parallelStackLayer(copy);
-    knownAuxiliary = copy.name === 'HRI' || copy.name === 'RPO' || copy.name === 'NTN';
+    knownAuxiliary = copy.name === 'HRI' || copy.name === 'RES_BLOCK' || copy.name === 'NTN';
     semantic = layerSemantic(copy);
     if (specialMetal) {
       copy.parallelStack = true;

@@ -14,7 +14,7 @@ from native.physical_trace import PhysicalTraceIndex
 
 
 def rules(connectors=None, complete=True):
-    return {'schemaVersion': 1, 'conductors': {'M1': 'metal', 'M2': 'metal', 'POLY': 'poly', 'CTM5': 'metal'},
+    return {'schemaVersion': 1, 'conductors': {'M1': 'metal', 'M2': 'metal', 'POLY': 'poly', 'MIM_TOP5': 'metal'},
             'connectors': connectors or {}, 'complete': complete, 'warnings': []}
 
 
@@ -160,7 +160,7 @@ class PhysicalTraceTests(unittest.TestCase):
     def test_via_requires_named_endpoints_and_positive_area_overlap(self):
         mapping = rules({'V1': {'lowerLayers': ['M1'], 'upperLayers': ['M2']}})
         result = trace([rect(0, 0, 4, 1), rect(1, -1, 2, 2, 'M2'),
-                        rect(1.2, 0.2, 1.8, 0.8, 'V1'), rect(1, -1, 2, 2, 'CTM5')], trace_rules=mapping)
+                        rect(1.2, 0.2, 1.8, 0.8, 'V1'), rect(1, -1, 2, 2, 'MIM_TOP5')], trace_rules=mapping)
         self.assertEqual(result['shapeIndices'], [0, 1, 2])
         edge_only = trace([rect(0, 0, 1, 1), rect(1, 0, 2, 1, 'V1'), rect(1, 0, 2, 1, 'M2')], trace_rules=mapping)
         self.assertEqual(edge_only['shapeIndices'], [0])

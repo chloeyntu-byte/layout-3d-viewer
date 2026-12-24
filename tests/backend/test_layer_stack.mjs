@@ -57,10 +57,10 @@ check('Technology identity never enables a name-based top-layer or capacitor-pla
     const top = context.normalizeLayerMetadata({ name: 'TM1' }, { technology: { profile } });
     assert.equal(top.routing, false); assert.equal(top.defaultVisible, false);
   }
-  const plate = context.normalizeLayerMetadata({ name: 'CTM5', kind: 'metal', routing: true, stackIndex: 11 });
+  const plate = context.normalizeLayerMetadata({ name: 'MIM_TOP5', kind: 'metal', routing: true, stackIndex: 11 });
   assert.notEqual(plate.parallelStack, true);
   assert.equal(context.parallelStackLayer({ name: 'X', parallelStack: true }), true);
-  assert.equal(context.parallelStackLayer({ name: 'CTM5' }), false);
+  assert.equal(context.parallelStackLayer({ name: 'MIM_TOP5' }), false);
 });
 check('Explicit top-metal numbering, stack position and endpoints survive normalization', () => {
   const top = context.normalizeLayerMetadata({ name: 'TM1', kind: 'metal', routing: true, metal: 9,
@@ -113,7 +113,7 @@ check('PDK-specific fallback thickness cannot suppress the approximate-stack war
   assert.equal(context.approximateStackWarning(data, [{ routing: true, approximate: false, thicknessSource: 'verified-stack' }]), '');
   assert.match(context.approximateStackWarning(data, [{ routing: true, geometryApproximate: true }]), /XY dimensions match/);
   assert.match(context.approximateStackWarning({ technology: { profile: 'verified', approximateLayers: ['M9'] } }, []), /Z heights/);
-  assert.match(context.approximateStackWarning({ technology: { profile: 'verified', unresolvedStackLayers: ['CTM', 'CBM'] } }, []), /position unconfirmed.*CTM, CBM/);
+  assert.match(context.approximateStackWarning({ technology: { profile: 'verified', unresolvedStackLayers: ['MIM_TOP', 'MIM_BOT'] } }, []), /position unconfirmed.*MIM_TOP, MIM_BOT/);
   assert.equal(context.approximateStackWarning(data, [{ routing: false, geometryApproximate: true }]), '');
 });
 check('Motion preview keeps the actual top metals even when names are TM1/TM2', () => {
@@ -124,8 +124,8 @@ check('Motion preview keeps the actual top metals even when names are TM1/TM2', 
   assert.deepEqual([...context.routingLayerGroups].filter(([, group]) => group.visible).map(([name]) => name), ['M8', 'TM1', 'TM2']);
 });
 check('Unresolved conductor heights cannot shift known layers or be enabled by All', () => {
-  const layers = [{ name: 'CTM', kind: 'metal', routing: true, stackIndex: -4, stackSource: 'unresolved', thickness: 4, defaultVisible: false },
-    { name: 'CBM', kind: 'metal', routing: true, stackIndex: -4, stackSource: 'unresolved', thickness: 4, defaultVisible: false },
+  const layers = [{ name: 'MIM_TOP', kind: 'metal', routing: true, stackIndex: -4, stackSource: 'unresolved', thickness: 4, defaultVisible: false },
+    { name: 'MIM_BOT', kind: 'metal', routing: true, stackIndex: -4, stackSource: 'unresolved', thickness: 4, defaultVisible: false },
     { name: 'M1', kind: 'metal', routing: true, stackIndex: 3, thickness: 0.2 },
     { name: 'M2', kind: 'metal', routing: true, stackIndex: 5, thickness: 0.3 }];
   assert.equal(context.defaultLayerVisibility(layers[0]), false);
@@ -137,11 +137,11 @@ check('Unresolved conductor heights cannot shift known layers or be enabled by A
   context.currentData = context.completeRoutingStack({ technology: { profile: 'synthetic' }, layers });
   context.layerVisibility = new Map(); context.rebuildLayerMeta();
   assert.equal(context.layerMeta.get('M1').base, 0); assert.equal(context.layerMeta.get('M2').base, knownM2Base);
-  assert.equal(context.layerMeta.get('CTM').routing, true); assert.equal(context.layerVisibility.get('CTM'), false);
+  assert.equal(context.layerMeta.get('MIM_TOP').routing, true); assert.equal(context.layerVisibility.get('MIM_TOP'), false);
   context.updateLayerVisibility = (name, visible) => context.layerVisibility.set(name, visible);
   context.updateLayerPanel = () => {};
   context.setAllLayersVisible(true);
-  assert.equal(context.layerVisibility.get('CTM'), false); assert.equal(context.layerVisibility.get('M1'), true);
+  assert.equal(context.layerVisibility.get('MIM_TOP'), false); assert.equal(context.layerVisibility.get('M1'), true);
   assert.equal(JSON.stringify(layers), before);
 });
 console.log(`Layer-stack regressions passed (${checks} groups)`);
