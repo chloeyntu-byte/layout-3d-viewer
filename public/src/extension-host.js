@@ -1141,8 +1141,24 @@ function createApi(owner, descriptor = {}) {
         if (options.fly && instance?.bbox) bridge.focusBBox(instance.bbox, { animate: true });
       },
       clear: () => bridge?.clearSelection(),
+      // Several named nets at once, each with its own colour (legend chips in the viewport).
+      selectNets: (netKeys) => { if (bridge?.view && layoutIndex() && netKeys) bridge.view.selectNets([...netKeys]); },
     }),
     trace: Object.freeze({ physical: physicalTrace }),
+    // Find and view tools of the viewer (added in 1.2.0; see EXTENSION_API.md).
+    view: Object.freeze({
+      find: (text, options) => (bridge?.view && layoutIndex() ? bridge.view.find(text, options || {}) : []),
+      preview: (target) => bridge?.view?.preview(target || null),
+      netColors: () => bridge?.view?.netColors() || [],
+      section: () => bridge?.view?.section() || null,
+      setSection: (patch) => bridge?.view?.setSection(patch || {}),
+      sectionAlongSelection: () => bridge?.view?.sectionAlongSelection(),
+      isolate: (hierPath, options = {}) => bridge?.view?.isolate(hierPath || null, options.mode),
+      explode: (amount) => (bridge?.view ? bridge.view.explode(amount) : 0),
+      soloLayer: (layer) => bridge?.view?.soloLayer(layer || null),
+      captureState: () => bridge?.view?.captureState() || null,
+      applyState: (state) => Boolean(bridge?.view?.applyState(state)),
+    }),
     extensions: Object.freeze({
       list: () => [...extensions.values()].filter((entry) => entry.active).map((entry) => ({
         id: entry.id, name: entry.descriptor.name || entry.id, version: entry.descriptor.version || '',

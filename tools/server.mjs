@@ -2041,10 +2041,20 @@ async function exportOaLayout(catalog, layout) {
   }
 }
 
+// Example layouts bundled in examples/ (read-only; served by id, never by a client path).
+const BUNDLED_EXAMPLES = Object.freeze([
+  { id: 'physical-trace', file: 'physical-trace-demo.json', name: 'Physical trace demo', description: 'Two-level routing with pins; physical tracing through vias' },
+  { id: 'octagon-inductor', file: 'octagon-inductor.json', name: 'Octagon inductor', description: 'Spiral inductor with an underpass, for the EM overlay and sections' },
+  { id: 'twin-coils', file: 'twin-coils.json', name: 'Twin coils', description: 'Two coupled coils (transformer-like)' },
+  { id: 'hierarchy-demo', file: 'hierarchy-demo.json', name: 'Hierarchy demo', description: 'Repeated masters, scoped nets and external connections' },
+  { id: 'pin-annotation-layout', file: 'pin-annotation-layout.json', name: 'Pin annotation layout', description: 'Stream-style layout without pins (annotate pins to trace)' },
+]);
+
 // Absolute path of the JSON file served for a layout key (manifest entries and the public example).
 function layoutSourceFile(key) {
   const candidates = [];
-  if (key === 'example/physical-trace') candidates.push(join(root, 'examples', 'physical-trace-demo.json'));
+  const bundled = key.startsWith('example/') ? BUNDLED_EXAMPLES.find((example) => `example/${example.id}` === key) : null;
+  if (bundled) candidates.push(join(root, 'examples', bundled.file));
   else {
     const entry = strictPublicManifest().cells.find((candidate) => (
       layoutKey(candidate.library || '', candidate.cell || '', candidate.view || 'layout') === key
@@ -2056,7 +2066,7 @@ function layoutSourceFile(key) {
   for (const candidate of candidates) {
     try {
       const real = realpathSync(candidate);
-      if ((isAllowedPublicFile(real) || real === realpathSync(join(root, 'examples', 'physical-trace-demo.json')))
+      if ((isAllowedPublicFile(real) || (bundled && real === realpathSync(join(root, 'examples', bundled.file))))
           && statSync(real).isFile()) return real;
     } catch {
       // Missing or unreadable: reported as 404 below.
@@ -2138,6 +2148,23 @@ async function handleApi(req, res, pathname, search = '') {
     try {
       const bytes = regularFileBuffer(join(root, 'docs/PIN_ANNOTATION.md'), 1024 * 1024, 'public pin annotation guide');
       send(res, 200, bytes, { 'cache-control': 'no-cache' });
+    } catch (error) { sendApiError(res, 500, error, 'E4002'); }
+    return true;
+  }
+  if (pathname === '/api/examples' && req.method === 'GET') {
+    // Read-only list of the bundled example layouts that exist in this installation.
+    const examples = BUNDLED_EXAMPLES.filter((example) => { try { return statSync(join(root, 'examples', example.file)).isFile(); } catch { return false; } })
+      .map(({ id, name, description }) => ({ id, name, description, url: `/api/examples/${id}` }));
+    sendJson(res, 200, { examples });
+    return true;
+  }
+  const exampleMatch = pathname.match(/^\/api\/examples\/([a-z0-9-]{1,64})$/);
+  if (exampleMatch && exampleMatch[1] !== 'physical-trace' && req.method === 'GET') {
+    const example = BUNDLED_EXAMPLES.find((candidate) => candidate.id === exampleMatch[1]);
+    if (!example) { sendApiError(res, 404, codedError(404, 'E8006', `Unknown example ${exampleMatch[1]}`), 'E8006'); return true; }
+    try {
+      const bytes = regularFileBuffer(join(root, 'examples', example.file), JSON_MAX_BYTES, `example ${example.id}`);
+      sendJson(res, 200, parseJsonBuffer(bytes, `example ${example.id}`));
     } catch (error) { sendApiError(res, 500, error, 'E4002'); }
     return true;
   }

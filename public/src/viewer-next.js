@@ -12,7 +12,9 @@ import {
   splitScopedNetKey,
   traceScopedNets,
 } from './model.js';
-import { buildSearchIndex, querySearchIndex } from './search-index.js';
+import { allMatches, buildSearchIndex, matchRanges, pushRecent, resolveRecents, searchEntries, SEARCH_KINDS } from './search-index.js';
+import { edgeArrow, estimateTextWidth, onScreen, placeLabels } from './label-layout.js';
+import { fractionFromOffset, longestRun, normalFromAngle, offsetFromFraction, offsetRange, offsetThrough, sectionSegment } from './section-math.js';
 import { attachViewer } from './extension-host.js'; // extension-host hook: Extension API host (window.VL3D)
 
 window.__VL3D_MODULE_STARTED = true;
@@ -370,6 +372,7 @@ let emphasizedRecords = new Set();
 let forceFullColorRefresh = true;
 let lastColorBaseMode = 'normal';
 let pickIndexSerial = 0;
+let pickCache = null;
 let layoutBuilding = false;
 let cachedVisibleRecords = -1;
 const loadPhases = {};
@@ -1051,7 +1054,9 @@ function verticalUnit() {
 
 function layerBaseY(layerName, metaMap = layerMeta) {
   const meta = metaMap.get(normalizedLayerName(layerName));
-  return Number(meta?.base || 0) * Number(zScale?.value || 1) * verticalUnit();
+  // Layer explode (viewer only) adds a per-layer lift; absent in isolated evaluation of this function.
+  const lift = typeof layerExplodeOffset === 'function' && metaMap === layerMeta ? layerExplodeOffset(meta) : 0;
+  return (Number(meta?.base || 0) + lift) * Number(zScale?.value || 1) * verticalUnit();
 }
 
 function layerVisualHeight(layerName, metaMap = layerMeta) {
@@ -1068,10 +1073,11 @@ let stackHeightMemo = { layers: null, meta: null, z: NaN, value: 1 };
 function stackHeight() {
   if (!currentData?.layers?.length) return 1;
   const z = Number(zScale?.value || 1);
-  if (stackHeightMemo.layers === currentData.layers && stackHeightMemo.meta === layerMeta && stackHeightMemo.z === z) return stackHeightMemo.value;
+  if (stackHeightMemo.layers === currentData.layers && stackHeightMemo.meta === layerMeta && stackHeightMemo.z === z
+    && stackHeightMemo.explode === explodeState.amount) return stackHeightMemo.value;
   let value = 1;
   for (const layer of currentData.layers) value = Math.max(value, layerBaseY(layer.name) + layerVisualHeight(layer.name));
-  stackHeightMemo = { layers: currentData.layers, meta: layerMeta, z, value };
+  stackHeightMemo = { layers: currentData.layers, meta: layerMeta, z, explode: explodeState.amount, value };
   return value;
 }
 
@@ -1223,6 +1229,7 @@ class SimpleOrbitControls {
       startX: event.clientX,
       startY: event.clientY,
       moved: false,
+      button: event.button,
       pan: event.button === 2 || event.shiftKey,
       pointerId: event.pointerId,
     };
@@ -1260,10 +1267,14 @@ class SimpleOrbitControls {
     this.domElement.releasePointerCapture?.(this.drag.pointerId);
     const moved = this.drag.moved;
     const pickPin = !moved && !this.drag.pan;
+    const rightClick = !moved && this.drag.button === 2;
     this.drag = null;
     if (moved) this.finishInteraction();
-    else if (pickPin) { const pin = hitTestPin(event.clientX, event.clientY); if (pin) selectPin(pin); extensionHooks.pick(event, pin); }
-    else extensionHooks.pick(event, null); // extension-host hook: 'pick' (raycasts only when an extension listens)
+    else if (pickPin) { const pin = hitTestPin(event.clientX, event.clientY); if (pin && !event.altKey) selectPin(pin); else handleCanvasClick(event); extensionHooks.pick(event, pin); }
+    else {
+      if (rightClick) { const hit = visiblePickAt(event.clientX, event.clientY); if (hit) openContextMenu(event.clientX, event.clientY, hit); }
+      extensionHooks.pick(event, null); // extension-host hook: 'pick' (raycasts only when an extension listens)
+    }
   }
 
   onPointerCancel(event) {
@@ -1401,6 +1412,37 @@ const extensionHooks = attachViewer({
   // hit point so the host can convert it with its own fromWorld().
   pickAt: (clientX, clientY) => pickRecordAt(clientX, clientY),
   requestRender: () => requestRender(),
+  // Find / view tools for api.view (plain data in and out).
+  view: {
+    find: (text, options = {}) => searchEntries(searchIndex, String(text ?? ''), { perKind: Number(options.perKind) || 6, maxRows: Math.min(1000, Number(options.limit) || 200) })
+      .items.map(({ entry }) => ({ kind: entry.kind, name: entry.name, scope: entry.scope, detail: entry.detail,
+        ref: entry.kind === 'pin' ? { name: entry.ref.terminal, hierPath: entry.ref.hierPath, figureIndex: entry.ref.figureIndex }
+          : entry.kind === 'label' ? { text: entry.ref.text, layer: entry.ref.layer, x: entry.ref.x, y: entry.ref.y } : entry.ref })),
+    preview: (target) => {
+      if (!target || !currentIndex) { setPreview(null); return; }
+      if (target.netKey) setPreview({ kind: 'net', netKeys: traceScopedNets(currentIndex, [String(target.netKey)]) });
+      else if (target.hierPath) setPreview({ kind: 'module', paths: new Set([String(target.hierPath)]) });
+      else if (target.layer) setPreview({ kind: 'layer', layer: normalizedLayerName(target.layer) });
+      else setPreview(null);
+    },
+    selectNets: (keys) => { if (!currentIndex) return; cancelPhysicalTrace(true); selectedHierarchyPaths.clear(); setNetRoots([...keys].map(String)); selectedInstancePath = ''; selectedRenderRecord = null; focusDim = true; rebuildPinMarkers(); updateAllColors(); },
+    netColors: () => (netGroupCount > 1 ? netRoots.map((key, group) => ({ netKey: key, color: netGroupHex(group) })) : []),
+    section: () => ({ enabled: sectionState.enabled, angleDeg: sectionState.angleDeg, offset: currentBounds ? sectionOffset() : null, flip: sectionState.flip, ghost: sectionState.ghost }),
+    setSection: (patch = {}) => {
+      const next = {};
+      for (const key of ['enabled', 'flip', 'ghost']) if (patch[key] != null) next[key] = Boolean(patch[key]);
+      if (Number.isFinite(Number(patch.angleDeg))) next.angleDeg = ((Number(patch.angleDeg) % 180) + 180) % 180;
+      if (Number.isFinite(Number(patch.offset))) next.offset = Number(patch.offset);
+      setSection(next);
+    },
+    sectionAlongSelection: () => autoPlaceSection(),
+    isolate: (hierPath, mode = 'only') => setIsolation(hierPath && currentIndex?.instancesByPath.has(String(hierPath))
+      ? { mode: mode === 'hide' ? 'hide' : 'only', path: String(hierPath), paths: new Set([String(hierPath)]) } : null),
+    explode: (amount) => { if (amount != null) setExplode(amount, true); return explodeState.amount; },
+    soloLayer: (layer) => (layer ? soloLayer(normalizedLayerName(layer)) : restoreLayerSolo()),
+    captureState: () => captureViewState(''),
+    applyState: (state) => applyViewState(state),
+  },
 });
 
 // While moving: at most 1x. At rest: supersample a little (also on 1x screens) within a pixel
@@ -1515,6 +1557,7 @@ function updateCameraClipping() {
 }
 
 function requestRender() {
+  pickCache = null; // anything that re-renders may change what is under the cursor
   if (renderPending) return;
   renderPending = true;
   requestAnimationFrame(renderFrame);
@@ -1540,20 +1583,29 @@ function renderFrame() {
   renderer.render(scene, camera);
   lastRenderCalls = renderer.info.render.calls;
   lastRenderTriangles = renderer.info.render.triangles;
+  renderSectionGhost();
+  renderSelectionOutline();
   // The 2D overlays depend only on the camera, the viewport and the theme: skip them on frames that
   // re-render for other reasons (selection, colours, visibility).
-  if (overlayNeedsRedraw()) {
+  const cameraMoved = overlayNeedsRedraw();
+  if (cameraMoved) {
     drawScaleOverlay();
     drawAttitudeOverlay();
   }
+  updateScreenOverlays(cameraMoved);
+  drawMinimap(cameraMoved);
   drawSelectedPinAnnotation();
   extensionHooks.afterRender(); // extension-host hook: labels re-placed only when the camera moved
   lastRenderMs = performance.now() - startedAt;
   renderSerial += 1;
+  const tailAt = performance.now();
   updatePerformanceInfo();
+  const stateAt = performance.now();
   updatePublicState();
+  frameTail = { perfInfoMs: stateAt - tailAt, publicStateMs: performance.now() - stateAt };
   if (controls.autoRotate) requestRender();
 }
+let frameTail = { perfInfoMs: 0, publicStateMs: 0 };
 
 const overlayCameraKey = new Float64Array(34);
 let overlayThemeKey = '';
@@ -1587,6 +1639,7 @@ function measureViewport() {
 }
 
 function resizeRenderer() {
+  if (currentData) scheduleOutlineWarmup(); // re-size the outline target in idle time
   measureViewport();
   const width = viewportWidth;
   const height = viewportHeight;
@@ -1599,6 +1652,7 @@ function resizeRenderer() {
 }
 
 function resizeOverlayCanvases() {
+  viewportRectCache = null;
   const ratio = Math.min(window.devicePixelRatio || 1, 2);
   measureViewport();
   overlayDirty = true;
@@ -1704,8 +1758,40 @@ function createSurfaceMaterial(layerName) {
     polygonOffsetUnits: 0.45,
   });
   material.userData.metal = meta.kind === 'metal';
+  layerDepthTint(layerName, material.color);
+  material.clippingPlanes = sectionState.enabled && currentBounds ? [sectionPlane] : NO_PLANES;
+  material.onBeforeCompile = patchSurfaceShader;
+  material.customProgramCacheKey = () => 'vl3d-surface-v2';
   surfaceMaterials.add(material);
   return material;
+}
+
+// Shared by every layout surface material:
+// * a record whose colour has a negative red channel (HIDDEN_RECORD_COLOR) is discarded: module
+//   isolation hides records through the same colour buffers as highlighting;
+// * with a section plane on, back faces seen through the cut are painted flat in the layer colour
+//   with a faint hatch, which reads as the cut face of the solid (the prisms are closed).
+function patchSurfaceShader(shader) {
+  shader.uniforms.vl3dCapStrength = sectionUniforms.capStrength;
+  shader.uniforms.vl3dMaskPass = outlineUniforms.maskPass;
+  shader.vertexShader = shader.vertexShader
+    .replace('#include <common>', '#include <common>\nattribute float vl3dFlag;\nvarying float vVl3dFlag;')
+    .replace('#include <begin_vertex>', '#include <begin_vertex>\n  vVl3dFlag = vl3dFlag;');
+  shader.fragmentShader = shader.fragmentShader
+    .replace('#include <common>', '#include <common>\nuniform float vl3dCapStrength;\nuniform float vl3dMaskPass;\nvarying float vVl3dFlag;')
+    .replace('#include <color_fragment>', `#include <color_fragment>
+#if defined( USE_COLOR ) || defined( USE_INSTANCING_COLOR )
+  if ( vColor.r < -1.0 ) discard;
+#endif`)
+    .replace('#include <dithering_fragment>', `#include <dithering_fragment>
+#if defined( USE_COLOR ) || defined( USE_INSTANCING_COLOR )
+  if ( vl3dCapStrength > 0.0 && !gl_FrontFacing ) {
+    float hatch = step( 0.5, fract( ( gl_FragCoord.x + gl_FragCoord.y ) / 7.0 ) );
+    vec3 cap = mix( vColor * diffuse, vec3( 1.0 ), 0.12 ) * mix( 0.86, 1.0, hatch );
+    gl_FragColor = linearToOutputTexel( vec4( cap, 1.0 ) );
+  }
+#endif
+  if ( vl3dMaskPass > 0.5 ) gl_FragColor = vec4( vVl3dFlag, 0.0, 0.0, 1.0 );`);
 }
 
 // Draft outlines must read clearly while moving, even in styles whose resting edges are faint.
@@ -1754,6 +1840,7 @@ function applyRenderStyle(name, persist = true) {
     material.metalness = material.userData.metal ? spec.metalnessMetal : spec.metalnessOther;
     if (toneChanged) material.needsUpdate = true;
   }
+  applyDepthShading();
   document.body.dataset.vl3dStyle = renderStyle;
   if (persist) {
     try { localStorage.setItem(STYLE_SETTINGS_KEY, renderStyle); } catch {}
@@ -1776,34 +1863,44 @@ function applyRenderStyle(name, persist = true) {
 // with the InstancedMesh, so there is no second per-instance transform copy); merged polygon
 // outlines are plain line lists. Both take a per-vertex/per-instance `edgeColor`.
 function createEdgeMaterial(instanced = true) {
-  return new THREE.ShaderMaterial({
+  const material = new THREE.ShaderMaterial({
     transparent: true,
     toneMapped: false,
     depthWrite: false,
     depthTest: true,
+    clipping: true,
     uniforms: {
       opacity: { value: 0.72 },
       multiplier: { value: currentTheme().edgeMultiplier },
     },
     vertexShader: `
+      #include <common>
+      #include <clipping_planes_pars_vertex>
       ${instanced ? 'attribute mat4 instanceMatrix;' : ''}
       attribute vec3 edgeColor;
       varying vec3 vEdgeColor;
       void main() {
         vEdgeColor = edgeColor;
-        gl_Position = projectionMatrix * modelViewMatrix * (${instanced ? 'instanceMatrix * ' : ''}vec4(position, 1.0));
+        vec4 mvPosition = modelViewMatrix * (${instanced ? 'instanceMatrix * ' : ''}vec4(position, 1.0));
+        gl_Position = projectionMatrix * mvPosition;
+        #include <clipping_planes_vertex>
       }
     `,
     fragmentShader: `
+      #include <clipping_planes_pars_fragment>
       uniform float opacity;
       uniform float multiplier;
       varying vec3 vEdgeColor;
       void main() {
+        #include <clipping_planes_fragment>
+        if (vEdgeColor.r < -1.0) discard;
         gl_FragColor = vec4(clamp(vEdgeColor * multiplier, 0.0, 1.0), opacity);
         #include <colorspace_fragment>
       }
     `,
   });
+  material.clippingPlanes = sectionState.enabled && currentBounds ? [sectionPlane] : NO_PLANES;
+  return material;
 }
 
 // ---- Render records, batches and colour buffers -------------------------------------------------
@@ -1837,6 +1934,12 @@ const EMPHASIS_PATH = 1;
 const EMPHASIS_NET = 2;
 const EMPHASIS_MASTER = 4;
 const EMPHASIS_EXACT = 8;
+// Find-box preview (arrow keys / hover on a result): tinted, no selection change.
+const EMPHASIS_PREVIEW = 16;
+// Bits above this shift carry the 1-based colour group of a net when several nets are selected.
+const EMPHASIS_GROUP_SHIFT = 5;
+// Emphasis that gets the screen-space selection outline (master highlights are too broad).
+const OUTLINE_MASK = 1 | 2 | 8 | 16;
 const fillScratchColor = new THREE.Color();
 let pendingColorUploads = new Set();
 
@@ -1845,21 +1948,30 @@ function emphasisMask(record) {
     // Single record (everything except via clusters): no member array or closures.
     let mask = 0;
     if (selectedHierarchyPaths.size > 0 && pathUnderSelection(record.hierPath, selectedHierarchyPaths)) mask |= EMPHASIS_PATH;
-    if ((record.netKey && selectedNetKeys.has(record.netKey)) || physicalRecordMatch(record)) mask |= EMPHASIS_NET;
+    if ((record.netKey && selectedNetKeys.has(record.netKey)) || physicalRecordMatch(record)) {
+      mask |= EMPHASIS_NET;
+      if (netGroupCount > 1) mask |= netGroupBits(record.netKey);
+    }
     if (highlightedMasterKey && (record.masterKey === highlightedMasterKey
       || pathUnderSelection(record.hierPath, highlightedMasterPaths))) mask |= EMPHASIS_MASTER;
     if (selectedRenderRecord === record) mask |= EMPHASIS_EXACT;
+    if (previewRecords.size && previewRecords.has(record)) mask |= EMPHASIS_PREVIEW;
     return mask;
   }
   const members = record.records;
   let mask = 0;
   if (selectedHierarchyPaths.size > 0 && members.some((member) => pathUnderSelection(member.hierPath, selectedHierarchyPaths))) mask |= EMPHASIS_PATH;
-  if (members.some((member) => (member.netKey && selectedNetKeys.has(member.netKey)) || physicalRecordMatch(member))) mask |= EMPHASIS_NET;
+  const netMember = members.find((member) => (member.netKey && selectedNetKeys.has(member.netKey)) || physicalRecordMatch(member));
+  if (netMember) {
+    mask |= EMPHASIS_NET;
+    if (netGroupCount > 1) mask |= netGroupBits(netMember.netKey);
+  }
   if (highlightedMasterKey && members.some((member) => (
     member.masterKey === highlightedMasterKey
     || pathUnderSelection(member.hierPath, highlightedMasterPaths)
   ))) mask |= EMPHASIS_MASTER;
   if (selectedRenderRecord === record) mask |= EMPHASIS_EXACT;
+  if (previewRecords.size && previewRecords.has(record)) mask |= EMPHASIS_PREVIEW;
   return mask;
 }
 
@@ -1875,15 +1987,16 @@ function colorBaseMode() {
   return 'normal';
 }
 
-function styleColor(baseColor, mask, mode, target) {
+function styleColor(baseColor, mask, mode, target, layer = null, fill = true) {
   target.copy(baseColor || FALLBACK_RECORD_COLOR);
   const emphasised = (mask & (EMPHASIS_PATH | EMPHASIS_NET | EMPHASIS_MASTER)) !== 0;
   if (!emphasised && mode === 'xray') target.multiplyScalar(0.2);
-  else if (!emphasised && mode === 'dim') target.lerp(focusBackgroundColor.set(currentTheme().background), 0.62);
+  else if (!emphasised && mode === 'dim') target.lerp(focusBackgroundColor.set(currentTheme().background), layer == null ? 0.62 : ghostAmount(layer, fill));
   if (mask & EMPHASIS_MASTER) target.lerp(selectionPathColor, 0.46);
   if (mask & EMPHASIS_PATH) target.lerp(selectionPathColor, 0.72);
-  if (mask & EMPHASIS_NET) target.lerp(selectionNetColor, 0.82);
+  if (mask & EMPHASIS_NET) target.lerp(netGroupColor(mask >>> EMPHASIS_GROUP_SHIFT), 0.82);
   if (mask & EMPHASIS_EXACT) target.lerp(exactSelectionColor, 0.86);
+  if (mask & EMPHASIS_PREVIEW) target.lerp(previewColor, 0.78);
   return target;
 }
 
@@ -1909,15 +2022,28 @@ function recordFillStyleColor(record) {
 }
 
 function markColorDirty(batch, which, start, end) {
-  const range = which === 'fill' ? batch.fillDirty : batch.edgeDirty;
+  const range = which === 'fill' ? batch.fillDirty : which === 'flag' ? batch.flagDirty : batch.edgeDirty;
   if (start < range[0]) range[0] = start;
   if (end > range[1]) range[1] = end;
   pendingColorUploads.add(batch);
 }
 
-function writeBatchSlot(batch, slot, fill, edge) {
+function writeBatchSlot(batch, slot, fill, edge, flag = -1) {
   const fillArray = batch.fill?.array;
   const edgeArray = batch.edge?.array;
+  if (flag >= 0 && batch.flagArray) {
+    const start = batch.vertexStart ? batch.vertexStart[slot] : slot;
+    const end = batch.vertexStart ? start + batch.vertexCount[slot] : slot + 1;
+    if (batch.flagArray[start] !== flag || batch.flagArray[end - 1] !== flag) {
+      batch.flagCount = Math.max(0, (batch.flagCount || 0) + (flag ? 1 : (batch.flagArray[start] ? -1 : 0)));
+      if (end - start === 1) batch.flagArray[start] = flag; else batch.flagArray.fill(flag, start, end);
+      // The fill colour written with it registers the batch for upload; only widen the range here.
+      const range = batch.flagDirty;
+      if (start < range[0]) range[0] = start;
+      if (end > range[1]) range[1] = end;
+      pendingColorUploads.add(batch);
+    }
+  }
   if (batch.vertexStart) {
     if (fillArray && fill) {
       const start = batch.vertexStart[slot] * 3;
@@ -1953,30 +2079,36 @@ function writeBatchSlot(batch, slot, fill, edge) {
 const recordColorMemo = { batch: null, mask: -1, mode: '', fill: new THREE.Color(), edge: new THREE.Color() };
 // Extension colour layer (shapeColorOverride, see styledRecordColor): `true` means the host wrote
 // the final colour into target; a colour replaces the base before the selection styling.
+const HIDDEN_RECORD_COLOR = Object.freeze({ r: -4, g: 0, b: 0 });
 const NO_SHAPE_RECORD = Object.freeze({ kind: 'shape', shape: null, source: null, records: null });
-function overrideStyledColor(record, baseColor, fill, mask, mode, target) {
+function overrideStyledColor(record, baseColor, fill, mask, mode, target, layer = record.layer) {
   const override = shapeColorOverride(record, baseColor, target, fill);
   if (override === true) return target;
-  return styleColor(override || baseColor, mask, mode, target);
+  return styleColor(override || baseColor, mask, mode, target, layer ?? null, fill);
 }
 
 function writeRecordColor(record, mode = colorBaseMode()) {
   const batch = record.batch;
   if (!batch || batch.disposed) return;
+  if (isolateState && isolationHides(record)) {
+    writeBatchSlot(batch, record.slot, HIDDEN_RECORD_COLOR, batch.edge ? HIDDEN_RECORD_COLOR : null, 0);
+    return;
+  }
   const mask = emphasisMask(record);
+  const flag = mask & OUTLINE_MASK ? 255 : 0;
   if (shapeColorOverride) {
     const fill = overrideStyledColor(record, recordFillBase(record), true, mask, mode, fillScratchColor);
     const edge = batch.edge ? overrideStyledColor(record, record.baseColor, false, mask, mode, recordColorMemo.edge) : null;
-    writeBatchSlot(batch, record.slot, fill, edge);
+    writeBatchSlot(batch, record.slot, fill, edge, flag);
     return;
   }
   const memo = recordColorMemo;
   if (memo.batch !== batch || memo.mask !== mask || memo.mode !== mode || batch.kind === 'instance-batch') {
-    styleColor(recordFillBase(record), mask, mode, memo.fill);
-    if (batch.edge) styleColor(record.baseColor, mask, mode, memo.edge);
+    styleColor(recordFillBase(record), mask, mode, memo.fill, batch.layer, true);
+    if (batch.edge) styleColor(record.baseColor, mask, mode, memo.edge, batch.layer, false);
     memo.batch = batch; memo.mask = mask; memo.mode = mode;
   }
-  writeBatchSlot(batch, record.slot, memo.fill, batch.edge ? memo.edge : null);
+  writeBatchSlot(batch, record.slot, memo.fill, batch.edge ? memo.edge : null, flag);
 }
 
 function fillArrayWith(array, color) {
@@ -1991,10 +2123,19 @@ function fillArrayWith(array, color) {
 function paintBatchBase(batch, mode) {
   const sample = batch.records[0];
   if (!sample) return;
+  if (batch.flagArray && batch.flag && batch.flagCount) { batch.flagArray.fill(0); batch.flagCount = 0; markColorDirty(batch, 'flag', 0, batch.flagArray.length); }
+  if (isolateState?.mode === 'only' && batch.kind !== 'instance-batch') {
+    // Isolation: everything starts hidden; the isolated module's records are rewritten after this.
+    fillArrayWith(batch.fill?.array, HIDDEN_RECORD_COLOR);
+    if (batch.edge) fillArrayWith(batch.edge.array, HIDDEN_RECORD_COLOR);
+    if (batch.fill) markColorDirty(batch, 'fill', 0, batch.fill.array.length);
+    if (batch.edge) markColorDirty(batch, 'edge', 0, batch.edge.array.length);
+    return;
+  }
   // With an extension colour layer, uncoloured shapes may be dimmed: ask it about a shapeless record.
   const base = (color, fill, target) => (shapeColorOverride
-    ? overrideStyledColor(NO_SHAPE_RECORD, color, fill, 0, mode, target)
-    : styleColor(color, 0, mode, target));
+    ? overrideStyledColor(NO_SHAPE_RECORD, color, fill, 0, mode, target, batch.layer)
+    : styleColor(color, 0, mode, target, batch.layer, fill));
   fillArrayWith(batch.fill?.array, base(recordFillBase(sample), true, fillScratchColor));
   if (batch.edge) fillArrayWith(batch.edge.array, base(sample.baseColor, false, temporaryColor));
   if (batch.fill) markColorDirty(batch, 'fill', 0, batch.fill.array.length);
@@ -2005,7 +2146,7 @@ function paintBatchBase(batch, mode) {
 function uploadPendingColors() {
   for (const batch of pendingColorUploads) {
     if (batch.disposed) continue;
-    for (const [attribute, range] of [[batch.fill, batch.fillDirty], [batch.edge, batch.edgeDirty]]) {
+    for (const [attribute, range] of [[batch.fill, batch.fillDirty], [batch.edge, batch.edgeDirty], [batch.flag, batch.flagDirty]]) {
       if (!attribute || range[1] <= range[0]) continue;
       attribute.clearUpdateRanges();
       if (range[1] - range[0] < attribute.array.length) attribute.addUpdateRange(range[0], range[1] - range[0]);
@@ -2031,6 +2172,7 @@ function addIndexedRecords(target, value) {
 
 // Every record emphasisMask() could flag, found through the indices instead of a full scan.
 function collectEmphasizedRecords() {
+  rebuildNetGroups();
   const records = new Set();
   if (selectedRenderRecord?.batch) records.add(selectedRenderRecord);
   for (const key of selectedNetKeys) {
@@ -2048,6 +2190,8 @@ function collectEmphasizedRecords() {
     }
   }
   if (highlightedMasterKey) for (const record of instanceRecordsByMaster.get(highlightedMasterKey) || []) records.add(record);
+  for (const record of previewRecords) records.add(record);
+  if (isolateState) for (const record of isolationRecords()) records.add(record);
   return records;
 }
 
@@ -2128,6 +2272,8 @@ function preparedBatch(kind, layer, records, fillLength, edgeLength, fillBase, e
     kind, layer, records, mesh: null, edgeObject: null, fill: null, edge: null,
     fillArray: new Float32Array(fillLength), edgeArray: edgeLength ? new Float32Array(edgeLength) : null,
     fillDirty: [Infinity, -Infinity], edgeDirty: [Infinity, -Infinity],
+    // Selection-outline mask flag (0/255) per instance or per polygon vertex.
+    flag: null, flagArray: kind === 'instance-batch' ? null : new Uint8Array(fillLength / 3), flagDirty: [Infinity, -Infinity],
   };
   fillArrayWith(batch.fillArray, fillBase || FALLBACK_RECORD_COLOR);
   if (batch.edgeArray) fillArrayWith(batch.edgeArray, edgeBase || FALLBACK_RECORD_COLOR);
@@ -2202,6 +2348,9 @@ function createInstancedBatch(tile, layerName, kind) {
   const material = createSurfaceMaterial(layerName);
   const mesh = preparedInstancedMesh(geometry, material, tile.matrices, records.length, tile.bounds, batch.fillArray);
   mesh.userData = { kind, records };
+  batch.flag = new THREE.InstancedBufferAttribute(batch.flagArray, 1, true);
+  batch.flag.setUsage(THREE.DynamicDrawUsage);
+  geometry.setAttribute('vl3dFlag', batch.flag);
   const edgeObject = createInstancedEdges(mesh, records, kind === 'connector-batch', batch.edgeArray);
   batch.mesh = mesh;
   batch.edgeObject = edgeObject;
@@ -2221,6 +2370,9 @@ function createPolygonBatch(layerName, polygon) {
   const fill = new THREE.BufferAttribute(batch.fillArray, 3);
   fill.setUsage(THREE.DynamicDrawUsage);
   geometry.setAttribute('color', fill);
+  batch.flag = new THREE.BufferAttribute(batch.flagArray, 1, true);
+  batch.flag.setUsage(THREE.DynamicDrawUsage);
+  geometry.setAttribute('vl3dFlag', batch.flag);
   geometry.computeBoundingSphere();
   const material = createSurfaceMaterial(layerName);
   material.vertexColors = true;
@@ -2753,7 +2905,9 @@ function commitLayerTransforms() {
   }
   rebuildPinMarkers();
   rebuildGridAndAxes();
+  rebuildSectionOutline();
   updateCameraClipping();
+  screenOverlayDirty = true;
   layerAdjusting = false;
   if (fastMode) endFastModeSoon(50);
   extensionHooks.viewChanged(); // extension-host hook: Z scale committed
@@ -2805,6 +2959,10 @@ function updateAllColors() {
   refreshSelectionPanelState();
   updateInspector();
   extensionHooks.inspectorUpdated(); // extension-host hook: 'selection:changed' + extension selection actions
+  screenOverlayDirty = true;
+  minimapState.dirty = true;
+  const sectionAuto = byId('sectionAutoBtn');
+  if (sectionAuto) sectionAuto.disabled = !(selectedNetKeys.size || selectedPhysicalShapeIndices.size || selectedRenderRecord || selectedHierarchyPaths.size);
   lastColorUpdateMs = performance.now() - startedAt;
   requestRender();
 }
@@ -2817,7 +2975,7 @@ function updateMaterialState() {
     material.opacity = opacity;
     material.transparent = opacity < 0.995;
     material.depthWrite = opacity >= 0.72;
-    material.side = opacity < 0.85 ? THREE.DoubleSide : THREE.FrontSide;
+    material.side = opacity < 0.85 || sectionState.enabled ? THREE.DoubleSide : THREE.FrontSide;
     material.needsUpdate = true;
   }
   updateWireframeVisibility();
@@ -2877,6 +3035,7 @@ function updateLayerVisibility(layerName, visible) {
   if (routingLayerGroups.has(normalized)) routingLayerGroups.get(normalized).visible = visible;
   if (connectorLayerGroups.has(normalized)) connectorLayerGroups.get(normalized).visible = visible;
   extensionHooks.layersChanged(); // extension-host hook (coalesced per task)
+  screenOverlayDirty = true;
   updateStats();
   updateSelectionLegend();
   if (byId('layerFilter')?.value === 'shown') updateLayerPanel();
@@ -3201,8 +3360,8 @@ function traceNet(key, additive = false, renderRecord = null) {
   if (traceMode) traceMode.value = 'named';
   if (traceScope) traceScope.disabled = true;
   setPhysicalTraceStatus('Named nets follow exported electrical metadata.');
-  const starting = additive ? new Set([...selectedNetKeys, key]) : new Set([key]);
-  selectedNetKeys = traceScopedNets(currentIndex, starting);
+  const roots = additive ? [...(netRoots.length ? netRoots : [...selectedNetKeys].slice(0, 1)), key] : [key];
+  setNetRoots(roots);
   selectedInstancePath = '';
   selectedRenderRecord = renderRecord;
   rebuildPinMarkers();
@@ -3298,8 +3457,7 @@ function selectPin(pin, additive = false) {
   selectedInstancePath = pin.hierPath;
   selectedRenderRecord = pinRenderRecord(pin);
   if (pin.netKey && !physicalMode()) {
-    const starting = additive ? new Set([...selectedNetKeys, pin.netKey]) : new Set([pin.netKey]);
-    selectedNetKeys = traceScopedNets(currentIndex, starting);
+    setNetRoots(additive ? [...(netRoots.length ? netRoots : [...selectedNetKeys].slice(0, 1)), pin.netKey] : [pin.netKey]);
   } else if (!additive) {
     selectedNetKeys.clear();
   }
@@ -3637,8 +3795,17 @@ function schedulePickIndexWarmup() {
 }
 
 // Nearest visible routing/connector record under a client (CSS pixel) position, or null.
+// The viewer's hover tooltip and the extension 'hover' event ask for the same pixel in the same
+// frame: one pick serves both until anything requests a render (pickCache, declared with the state).
 function pickRecordAt(clientX, clientY) {
   if (!currentData || !currentBounds || routingToggle?.checked === false) return null;
+  if (pickCache && pickCache.x === clientX && pickCache.y === clientY) return pickCache.hit;
+  const hit = pickRecordAtUncached(clientX, clientY);
+  pickCache = { x: clientX, y: clientY, hit };
+  return hit;
+}
+
+function pickRecordAtUncached(clientX, clientY) {
   const startedAt = performance.now();
   const rect = canvas.getBoundingClientRect();
   pickNdc.set(((clientX - rect.left) / rect.width) * 2 - 1, -((clientY - rect.top) / rect.height) * 2 + 1);
@@ -3679,6 +3846,7 @@ window.__VL3D_PICK = (clientX, clientY) => {
 // Load-phase timings and renderer counters for benchmarks (additive, read-only snapshot).
 window.__VL3D_PERF = {
   get load() { return { ...loadPhases }; },
+  get find() { return { lastSearchMs: lastFindMs, lastOutlineMs, ...frameTail }; },
   renderer() {
     return { calls: renderer.info.render.calls, triangles: renderer.info.render.triangles, geometries: renderer.info.memory.geometries,
       textures: renderer.info.memory.textures, programs: renderer.info.programs?.length || 0,
@@ -3796,6 +3964,7 @@ function updateInspector() {
     stackPositionNotice.textContent = unresolved.length ? `Layer position unconfirmed (hidden by default): ${unresolved.join(', ')}. Manual layer display uses a placeholder height.` : '';
   }
   updateSelectionLegend();
+  renderBreadcrumb();
   if (tracePhysicalBtn) tracePhysicalBtn.textContent = selectedRenderRecord?.kind === 'pin' ? 'Trace selected pin' : 'Trace all module pins';
   if (selectedRenderRecord?.kind === 'pin') {
     const record = selectedRenderRecord;
@@ -3856,6 +4025,8 @@ function updateInspector() {
     selectionActions.innerHTML = `
       <button type="button" data-action="trace-external">${physicalMode() ? 'Trace module pins' : 'Trace external'}</button>
       <button type="button" data-action="fit-instance">Fit module</button>
+      <button type="button" data-action="isolate-module" title="Show only this module (I)" aria-pressed="${isolateState?.mode === 'only' && isolateState.path === selectedInstancePath}">Only</button>
+      <button type="button" data-action="hide-module" title="Hide this module (Shift+I)" aria-pressed="${isolateState?.mode === 'hide' && isolateState.path === selectedInstancePath}">Hide</button>
       <button type="button" data-action="clear-selection">Clear</button>`;
     updatePinAndConnectionLists();
     pickInfo.textContent = `${instance.hierPath} · ${instance.master?.cell || 'unknown'} · ${pins.length} pins`;
@@ -3879,6 +4050,8 @@ function updateInspector() {
     selectionActions.innerHTML = `
       <button type="button" data-action="fit-record">Fit</button>
       ${record.netKey ? '<button type="button" data-action="trace-record">Trace net</button>' : ''}
+      ${!record.netKey && Number.isInteger(shape?.shapeIndex) ? '<button type="button" data-action="trace-shape" title="Physical trace of the geometry connected to this shape">Trace from shape</button>' : ''}
+      <button type="button" data-action="section-record" title="Cut across this shape">Section</button>
       <button type="button" data-action="clear-selection">Clear</button>`;
     pinList.textContent = 'Select an instance to inspect pins';
     connectionList.textContent = 'Select an instance to inspect external routes';
@@ -3922,8 +4095,8 @@ function updateSelectionLegend() {
 function clearAllSelection() {
   focusDim = false;
   cancelPhysicalTrace(true);
-  selectedHierarchyPaths.clear(); selectedNetKeys.clear();
-  selectedInstancePath = ''; selectedRenderRecord = null;
+  selectedHierarchyPaths.clear(); selectedNetKeys.clear(); netRoots = [];
+  selectedInstancePath = ''; selectedRenderRecord = null; activeLabelFlag = null; screenOverlayDirty = true;
   highlightedMasterKey = ''; highlightedMasterPaths.clear();
   if (highlightSelect) highlightSelect.value = '';
   rebuildPinMarkers(); updateAllColors();
@@ -4087,7 +4260,8 @@ function panAlongAxis(axis, sign, fast) {
 function updateViaMergeLabel(rendered = null, source = null) {
   if (!viaMergeValue) return;
   const size = viaMergeSize();
-  const mode = size <= 0 ? 'Exact vias' : `${fmt(size)} um LOD grid`;
+  // The physical trace keeps exact vias (connector merging does not apply in that mode).
+  const mode = physicalMode() ? 'Exact vias (physical trace)' : size <= 0 ? 'Exact vias' : `${fmt(size)} um LOD grid`;
   viaMergeValue.textContent = rendered != null && source != null && rendered !== source
     ? `${mode} · ${rendered}/${source}`
     : mode;
@@ -4209,6 +4383,18 @@ function updatePublicState() {
     buildMs: lastGeometryBuildMs,
     idleRender: !renderPending && !controls.autoRotate,
     visibleRecords: visibleRecordCount(),
+    // Find / pointing / view tools (additive).
+    previewRecords: previewRecords.size,
+    previewKind: previewTarget?.kind || '',
+    netGroups: netGroupCount,
+    netRoots: netRoots.length,
+    selectedShape: selectedRenderRecord && selectedRenderRecord.kind !== 'pin' ? { layer: selectedRenderRecord.layer, netKey: selectedRenderRecord.netKey || '', hierPath: selectedRenderRecord.hierPath || '' } : null,
+    section: { enabled: sectionState.enabled, angleDeg: sectionState.angleDeg, offset: sectionState.enabled ? sectionOffset() : null, flip: sectionState.flip, ghost: sectionState.ghost },
+    isolate: isolateState ? { mode: isolateState.mode, path: isolateState.path } : null,
+    layerSolo: layerSoloState?.layer || '',
+    explode: explodeState.amount,
+    screenLabels: screenLabelCount,
+    findMs: lastFindMs,
   };
 }
 
@@ -5255,6 +5441,7 @@ async function activateLayout(rawData, sourceName, generation, startedAt) {
     if (byId('sceneGuide')) byId('sceneGuide').hidden = true;
     if (byId('pinSearch')) byId('pinSearch').value = '';
     currentSourceName = sourceName;
+    currentExampleId = pendingLoadKey.startsWith('example/') ? pendingLoadKey.slice(8) : '';
     libraryLabel.textContent = `${rawData.cell} · ${rawData.library || 'layout file'}`;
     libraryLabel.title = sourceName;
     libraryLabel.classList.add('is-loaded');
@@ -5266,7 +5453,7 @@ async function activateLayout(rawData, sourceName, generation, startedAt) {
     ]));
     rebuildLayerMeta();
     currentIndex = index;
-    searchIndex = buildSearchIndex(currentIndex);
+    searchIndex = buildSearchIndex(currentIndex, searchExtras());
     if (findInput) { findInput.disabled = false; findInput.value = ''; }
     closeFindResults();
     selectedHierarchyPaths = new Set();
@@ -5275,6 +5462,7 @@ async function activateLayout(rawData, sourceName, generation, startedAt) {
     selectedRenderRecord = null;
     highlightedMasterKey = '';
     highlightedMasterPaths = new Set();
+    resetUxStateForLayout();
     if (hierarchyDepthInput) {
       hierarchyDepthInput.max = String(currentIndex.maxDepth);
       hierarchyDepthInput.value = String(Math.min(currentIndex.maxDepth, 3));
@@ -5318,6 +5506,9 @@ async function activateLayout(rawData, sourceName, generation, startedAt) {
     hideLoading();
     phase('panelsMs');
     schedulePickIndexWarmup();
+    scheduleMinimapDensity();
+    scheduleOutlineWarmup();
+    syncSectionControls();
     phases.totalMs = performance.now() - startedAt;
     phases.startedAt = startedAt;
     phases.finishedAt = performance.now();
@@ -5356,12 +5547,19 @@ function bindEvents() {
     if (hoverFrame !== null) return;
     hoverFrame = requestAnimationFrame(() => {
       hoverFrame = null;
-      const pin = !controls.isInteracting() && hitTestPin(...hoverPoint);
+      const interacting = controls.isInteracting() || fastMode;
+      const pin = !interacting && hitTestPin(...hoverPoint);
       canvas.title = pin ? `${pin.terminal}\n${pin.hierPath} · ${pin.layer} · source figure ${pin.figureIndex + 1}\nClick to select this pin; drag to orbit.` : '';
       canvas.style.cursor = pin ? 'pointer' : '';
+      // Shape under the cursor (grid pick, well under a millisecond): layer · net · module · size.
+      const hit = !pin && !interacting && hoverInfoEnabled && currentData ? visiblePickAt(...hoverPoint) : null;
+      lastHoverHit = hit;
+      showHoverTip(hit, ...hoverPoint);
     });
   });
-  canvas.addEventListener('pointerleave', () => { canvas.title = ''; canvas.style.cursor = ''; });
+  canvas.addEventListener('pointerleave', () => { canvas.title = ''; canvas.style.cursor = ''; hideHoverTip(); });
+  canvas.addEventListener('pointerdown', hideHoverTip);
+  canvas.addEventListener('wheel', hideHoverTip, { passive: true });
   traceMode?.addEventListener('change', () => {
     cancelPhysicalTrace(true);
     if (traceScope) traceScope.disabled = !physicalMode();
@@ -5426,8 +5624,8 @@ function bindEvents() {
   });
   loadSourceKind?.addEventListener('change', syncLoadSourceFields);
   byId('chooseBrowserFileBtn')?.addEventListener('click', () => fileInput?.click());
-  byId('openExampleBtn')?.addEventListener('click', loadPublicExample);
-  byId('loadExampleBtn')?.addEventListener('click', loadPublicExample);
+  byId('openExampleBtn')?.addEventListener('click', () => { currentExampleId = 'physical-trace'; loadPublicExample(); });
+  byId('loadExampleBtn')?.addEventListener('click', () => { currentExampleId = 'physical-trace'; loadPublicExample(); });
   byId('continueLoadedLibraryBtn')?.addEventListener('click', () => { syncDialogCells(); byId('loadCellFields').scrollIntoView({ block: 'nearest' }); byId('loadCellSelect').focus(); });
   byId('loadCellSelect')?.addEventListener('change', () => { cellSelect.value = byId('loadCellSelect').value; byId('loadChosenCellBtn').disabled = !cellSelect.value; updateCellControlState(); });
   byId('loadChosenCellBtn')?.addEventListener('click', () => { cellSelect.value = byId('loadCellSelect').value; if (cellSearch) cellSearch.value = ''; closeLibraryDialog(); loadSelectedCell(false).catch(handleLoadError); });
@@ -5495,6 +5693,8 @@ function bindEvents() {
     forceFullColorRefresh = true;
     applyTheme();
     rebuildGridAndAxes();
+    netGroupSignature = '';
+    minimapState.dirty = true;
     updateAllColors();
     extensionHooks.viewChanged(); // extension-host hook: theme changed
   });
@@ -5556,6 +5756,10 @@ function bindEvents() {
       traceNet(selectedRenderRecord.netKey, false, selectedRenderRecord);
     }
     else if (action === 'fit-nets') focusLayoutBBox(mergeBBoxes(selectedNetShapes()), { animate: true });
+    else if (action === 'isolate-module') toggleIsolation('only');
+    else if (action === 'hide-module') toggleIsolation('hide');
+    else if (action === 'trace-shape') { const shape = selectedRenderRecord?.shape || selectedRenderRecord?.source; if (Number.isInteger(shape?.shapeIndex)) traceFromShape(shape.shapeIndex); }
+    else if (action === 'section-record' && selectedRenderRecord) placeSectionAt(null, selectedRenderRecord);
     else if (action === 'clear-selection') clearAllSelection();
   });
   openFileBtn?.addEventListener('click', () => fileInput?.click());
@@ -5576,7 +5780,22 @@ function bindEvents() {
   window.addEventListener('keydown', (event) => {
     if (event.defaultPrevented) return;
     if (/^(INPUT|SELECT|TEXTAREA)$/.test(event.target?.tagName || '') || /^(INPUT|SELECT|TEXTAREA)$/.test(document.activeElement?.tagName || '')) return;
-    if (event.code === 'Escape') { clearAllSelection(); return; }
+    if (event.code === 'Escape') {
+      closeContextMenu();
+      if (!selectionFilterActive() && !selectedRenderRecord && (layerSoloState || isolateState)) {
+        if (isolateState) setIsolation(null); else restoreLayerSolo();
+        return;
+      }
+      clearAllSelection();
+      return;
+    }
+    const plain = !(event.ctrlKey || event.metaKey);
+    if (plain && event.code === 'KeyI') { toggleIsolation(event.shiftKey ? 'hide' : 'only'); event.preventDefault(); return; }
+    if (plain && event.code === 'KeyS' && !event.altKey) { setSection({ enabled: !sectionState.enabled }); event.preventDefault(); return; }
+    if (plain && (event.code === 'BracketLeft' || event.code === 'BracketRight')) { nudgeSection(event.code === 'BracketRight' ? 1 : -1, event.shiftKey); event.preventDefault(); return; }
+    if (plain && event.code === 'KeyM' && !event.altKey) { byId('minimapToggle')?.click(); event.preventDefault(); return; }
+    if (plain && event.code === 'KeyE' && !event.altKey) { toggleExplode(); event.preventDefault(); return; }
+    if (plain && event.key === '?') { openKeyHelp(); event.preventDefault(); return; }
     if (event.code === 'Digit1') setViewPreset('iso');
     else if (event.code === 'Digit2') setViewPreset('top');
     else if (event.code === 'Digit3') setViewPreset('side');
@@ -5641,60 +5860,2150 @@ function applyPaletteSelection() {
   updateAllColors();
 }
 
-// ---- Unified find: pins, modules and nets from one box -------------------------------
+// ---- Net colour groups, find preview, screen labels and pointing ---------------------------------
+// Several selected nets get distinct, perceptually even colours (OKLCH L≈0.80 / 0.60, C 0.15) and a
+// chip legend in the viewport. Colours ride on the normal record colour pass: the group number is
+// carried in the emphasis mask, so only the selected records are rewritten.
+const NET_GROUP_HEX = {
+  dark: ['#eab532', '#ff948c', '#6ed889', '#6cc3ff', '#e89cf9', '#00dbdb', '#ffa156', '#b4aeff'],
+  light: ['#a97600', '#ca5551', '#25984d', '#2784d5', '#a75fb7', '#009a9c', '#c26300', '#7970d5'],
+};
+const NET_GROUP_COLORS = Object.fromEntries(Object.entries(NET_GROUP_HEX).map(([theme, list]) => [theme, list.map((hex) => new THREE.Color(hex))]));
+let netRoots = [];
+let netGroupOf = new Map();
+let netGroupCount = 0;
+let netGroupSignature = '';
+const previewColor = new THREE.Color(0xff4fa3);
+let previewRecords = new Set();
+let previewTarget = null;
+let lastFindMs = 0;
+
+function netGroupBits(netKey) {
+  const group = netGroupOf.get(netKey);
+  return group === undefined ? 0 : ((group % 8) + 1) << EMPHASIS_GROUP_SHIFT;
+}
+
+function netGroupColor(code) {
+  if (!code) return selectionNetColor;
+  return NET_GROUP_COLORS[themeSelect?.value === 'light' ? 'light' : 'dark'][(code - 1) % 8];
+}
+
+function netGroupHex(group) {
+  return NET_GROUP_HEX[themeSelect?.value === 'light' ? 'light' : 'dark'][group % 8];
+}
+
+// Root nets as the user picked them (in order); selectedNetKeys stays their connected union.
+function setNetRoots(keys) {
+  netRoots = [...new Set(keys.filter(Boolean))];
+  selectedNetKeys = currentIndex ? traceScopedNets(currentIndex, netRoots) : new Set(netRoots);
+}
+
+function rebuildNetGroups() {
+  netRoots = netRoots.filter((key) => selectedNetKeys.has(key));
+  const signature = `${selectedNetKeys.size}|${netRoots.join('\n')}|${themeSelect?.value}`;
+  if (signature === netGroupSignature) return;
+  netGroupSignature = signature;
+  netGroupOf = new Map();
+  netGroupCount = 0;
+  if (netRoots.length >= 2 && currentIndex) {
+    // A root net keeps its own colour even when it is connected to an earlier root; the nets
+    // reached only through connections take the colour of the first root that reaches them.
+    netRoots.forEach((root, group) => { if (!netGroupOf.has(root)) netGroupOf.set(root, group); });
+    netRoots.forEach((root, group) => {
+      for (const key of traceScopedNets(currentIndex, [root])) if (!netGroupOf.has(key)) netGroupOf.set(key, group);
+    });
+    netGroupCount = netRoots.length;
+  }
+  renderNetLegend();
+}
+
+function renderNetLegend() {
+  const legend = byId('netLegend');
+  if (!legend) return;
+  legend.textContent = '';
+  const chips = [];
+  if (netGroupCount > 1) {
+    netRoots.forEach((key, group) => {
+      const { net, path } = splitScopedNetKey(key);
+      chips.push({ color: netGroupHex(group), text: net || key, title: `${path}::${net}`, remove: () => removeNetRoot(key), label: `net ${net}` });
+    });
+  }
+  if (layerSoloState) {
+    chips.push({ color: layerMeta.get(layerSoloState.layer)?.fillColor || '#8ecae6', text: `Only ${displayLayerName({ name: layerSoloState.layer })}`, title: 'Showing one layer; remove to restore the previous layer visibility', remove: () => restoreLayerSolo(), label: 'layer solo' });
+  }
+  if (isolateState) {
+    chips.push({ color: styleSpec().moduleFrame, text: `${isolateState.mode === 'hide' ? 'Hidden' : 'Only'} ${isolateState.path.split('/').pop()}`, title: `${isolateState.mode === 'hide' ? 'Hidden module' : 'Isolated module'} ${isolateState.path} (I toggles)`, remove: () => setIsolation(null), label: 'module isolation' });
+  }
+  for (const chip of chips) {
+    const element = document.createElement('span');
+    element.className = 'net-chip';
+    element.title = chip.title;
+    element.innerHTML = `<i style="background:${chip.color}"></i><span>${escapeHtml(chip.text)}</span>`;
+    const remove = document.createElement('button');
+    remove.type = 'button';
+    remove.textContent = '×';
+    remove.setAttribute('aria-label', `Remove ${chip.label}`);
+    remove.addEventListener('click', chip.remove);
+    element.append(remove);
+    legend.append(element);
+  }
+  legend.hidden = !chips.length;
+}
+
+function removeNetRoot(key) {
+  setNetRoots(netRoots.filter((candidate) => candidate !== key));
+  if (!selectedNetKeys.size) focusDim = false;
+  rebuildPinMarkers();
+  updateAllColors();
+}
+
+// Preview: tints the records of a find result without touching the selection.
+function setPreview(target) {
+  const next = new Set();
+  if (target && currentData && currentIndex) {
+    if (target.netKeys) {
+      for (const key of target.netKeys) for (const shape of currentIndex.shapesByNet.get(key) || []) addIndexedRecords(next, shapeRecordIndex[shape.shapeIndex]);
+    }
+    if (target.paths?.size) {
+      for (const byPath of [routingRecordsByPath, connectorRecordsByPath]) {
+        for (const [path, list] of byPath) if (pathUnderSelection(path, target.paths)) for (const record of list) next.add(record);
+      }
+    }
+    if (target.layer) for (const batch of allColorBatches()) if (batch.layer === target.layer) for (const record of batch.records) next.add(record);
+  }
+  const previous = previewRecords;
+  previewRecords = next;
+  previewTarget = target && currentData ? target : null;
+  screenOverlayDirty = true;
+  if (previous.size || next.size) {
+    const mode = colorBaseMode();
+    recordColorMemo.batch = null;
+    for (const record of previous) if (!next.has(record)) writeRecordColor(record, mode);
+    for (const record of next) { writeRecordColor(record, mode); emphasizedRecords.add(record); }
+  }
+  requestRender();
+}
+
+function previewPoint() {
+  const target = previewTarget;
+  if (!target || !currentBounds) return null;
+  if (target.kind === 'pin') return pinPosition(target.pin);
+  if (target.kind === 'label') return labelWorldPosition(target.label);
+  return null;
+}
+
+function previewBBox() {
+  const target = previewTarget;
+  if (!target || !currentIndex) return null;
+  if (target.kind === 'pin') return target.pin.bbox;
+  if (target.kind === 'label') return { min: [Number(target.label.x), Number(target.label.y)], max: [Number(target.label.x), Number(target.label.y)] };
+  if (target.kind === 'net') return mergeBBoxes([...target.netKeys].map((key) => currentIndex.netRows.find((row) => row.key === key)).filter(Boolean));
+  if (target.kind === 'module' || target.kind === 'master') return mergeBBoxes([...target.paths].map((path) => currentIndex.instancesByPath.get(path)).filter(Boolean));
+  return null;
+}
+
+// ---- text labels (layout JSON `labels`) --------------------------------------------------------
+let activeLabelFlag = null;
+let showTextLabels = false;
+
+let layoutLabelsMemo = { source: null, list: [] };
+function layoutLabels() {
+  const list = currentElectricalData?.labels;
+  if (!Array.isArray(list)) return [];
+  if (layoutLabelsMemo.source !== list) {
+    layoutLabelsMemo = { source: list, list: list.filter((label) => label && typeof label === 'object' && String(label.text ?? '').trim()
+      && Number.isFinite(Number(label.x)) && Number.isFinite(Number(label.y))) };
+  }
+  return layoutLabelsMemo.list;
+}
+
+function labelWorldPosition(label) {
+  const layer = normalizedLayerName(label.layer);
+  const y = layerMeta.has(layer) ? layerBaseY(layer) + layerVisualHeight(layer) : stackHeight();
+  return new THREE.Vector3(worldX(Number(label.x)), y + Math.max(verticalUnit() * 0.04, 0.02), worldZ(Number(label.y)));
+}
+
+function showLabelFlag(label, options = {}) {
+  activeLabelFlag = label;
+  screenOverlayDirty = true;
+  if (options.fly && currentBounds) {
+    const span = Math.max(currentBounds.radius * 0.04, 2);
+    const x = Number(label.x), y = Number(label.y);
+    focusLayoutBBox({ min: [x - span, y - span], max: [x + span, y + span] }, { animate: true });
+  }
+  pickInfo.textContent = `Label ${label.text} · ${label.layer || 'no layer'} @ ${fmt(Number(label.x))}, ${fmt(Number(label.y))} · click the flag to trace from the geometry under it`;
+  requestRender();
+}
+
+// Shapes of a layer that contain a layout point, through the batch pick grids (no full scan).
+function recordsAtPoint(x, y, layerName = '') {
+  const layer = layerName ? normalizedLayerName(layerName) : '';
+  const hits = [];
+  for (const batch of [...surfaceBatches, ...polygonBatches, ...connectorBatches]) {
+    if (batch.disposed || (layer && batch.layer !== layer)) continue;
+    const grid = batchPickGrid(batch);
+    const check = (index) => {
+      const record = batch.records[index];
+      const bbox = record.bbox;
+      if (x < bbox.min[0] || x > bbox.max[0] || y < bbox.min[1] || y > bbox.max[1]) return;
+      if (record.footprint && !pointInRings(x, y, [record.footprint])) return;
+      if (!hits.includes(record)) hits.push(record);
+    };
+    for (const index of grid.large) check(index);
+    if (x < grid.minX || x > grid.maxX || y < grid.minY || y > grid.maxY) continue;
+    const column = clamp(Math.floor((x - grid.minX) / grid.sx), 0, grid.nx - 1);
+    const row = clamp(Math.floor((y - grid.minY) / grid.sy), 0, grid.ny - 1);
+    const cell = row * grid.nx + column;
+    for (let item = grid.offsets[cell]; item < grid.offsets[cell + 1]; item += 1) check(grid.items[item]);
+  }
+  return hits;
+}
+
+function traceFromLabel(label) {
+  const hits = recordsAtPoint(Number(label.x), Number(label.y), label.layer);
+  const record = hits.find((candidate) => Number.isInteger((candidate.shape || candidate.source)?.shapeIndex))
+    || recordsAtPoint(Number(label.x), Number(label.y)).find((candidate) => Number.isInteger((candidate.shape || candidate.source)?.shapeIndex));
+  if (!record) {
+    setPhysicalTraceStatus(`No traceable geometry under label ${label.text} on ${label.layer || 'its layer'}.`);
+    revealInspector();
+    return;
+  }
+  traceFromShape((record.shape || record.source).shapeIndex, `label ${label.text}`);
+}
+
+// Physical trace seeded by one shape's own geometry (same seed rule as api.trace.physical).
+async function traceFromShape(shapeIndex, description = `shape ${shapeIndex}`) {
+  if (!currentData || !currentElectricalData) return;
+  const shape = currentData.shapes?.[shapeIndex];
+  if (!shape) return;
+  cancelPhysicalTrace(true);
+  selectedNetKeys.clear();
+  if (traceMode && !physicalMode()) traceMode.value = 'physical';
+  if (traceScope) traceScope.disabled = false;
+  const source = currentElectricalData.shapes?.[shapeIndex] || shape;
+  const pins = [{ ...source, terminal: `shape-${shapeIndex}`, name: `shape-${shapeIndex}`, layer: shape.layer, hierPath: shape.hierPath, purpose: 'pin', source: 'viewer-seed' }];
+  const generation = physicalTraceGeneration;
+  const data = currentData;
+  const controller = new AbortController();
+  physicalTraceController = controller;
+  revealInspector();
+  setPhysicalTraceStatus(`Tracing connected geometry from ${description}...`, true);
+  updateAllColors();
+  try {
+    const result = await requestPhysicalTrace({ layout: currentElectricalData, pins, scopePaths: null, layoutKey: extensionHooks.serverLayoutKey() }, { signal: controller.signal });
+    if (generation !== physicalTraceGeneration || data !== currentData || controller.signal.aborted) return;
+    if (!result || !Array.isArray(result.shapeIndices)) throw codedError('E9003', 'Physical trace returned no shape indices');
+    physicalTraceResult = result;
+    selectedPhysicalShapeIndices = new Set(result.shapeIndices.filter((index) => Number.isInteger(index) && index >= 0 && index < data.shapes.length));
+    setPhysicalTraceStatus(`${traceResultSummary(result)} · seed ${description}`);
+    focusDim = true;
+    updateAllColors();
+  } catch (error) {
+    if (generation !== physicalTraceGeneration || controller.signal.aborted) return;
+    setPhysicalTraceStatus(`Physical trace failed: ${error.message}`);
+  } finally {
+    if (physicalTraceController === controller) physicalTraceController = null;
+    requestRender();
+  }
+}
+
+// ---- layer solo ---------------------------------------------------------------------------------
+let layerSoloState = null;
+function soloLayer(layer) {
+  if (!currentData || !layerMeta.has(layer)) return;
+  if (!layerSoloState) layerSoloState = { layer, previous: new Map(layerVisibility) };
+  else layerSoloState.layer = layer;
+  for (const entry of currentData.layers) {
+    const name = normalizedLayerName(entry.name);
+    if ((layerVisibility.get(name) !== false) !== (name === layer)) updateLayerVisibility(name, name === layer);
+  }
+  if (routingToggle && !routingToggle.checked) { routingToggle.checked = true; routingToggle.dispatchEvent(new Event('change')); }
+  updateLayerPanel();
+  renderNetLegend();
+  pickInfo.textContent = `Showing only ${displayLayerName({ name: layer })} · remove the chip or press Escape twice to restore`;
+}
+
+function restoreLayerSolo() {
+  if (!layerSoloState || !currentData) { layerSoloState = null; renderNetLegend(); return; }
+  const previous = layerSoloState.previous;
+  layerSoloState = null;
+  for (const entry of currentData.layers) {
+    const name = normalizedLayerName(entry.name);
+    const visible = previous.has(name) ? previous.get(name) !== false : defaultLayerVisibility(entry);
+    if ((layerVisibility.get(name) !== false) !== visible) updateLayerVisibility(name, visible);
+  }
+  updateLayerPanel();
+  renderNetLegend();
+}
+
+// ---- module isolation (I) / hide: discarded through the colour buffers ---------------------------
+// Hidden records get a negative red channel; the surface and outline shaders discard such fragments.
+let isolateState = null;
+function setIsolation(state) {
+  isolateState = state && currentIndex ? state : null;
+  forceFullColorRefresh = true;
+  renderNetLegend();
+  updateAllColors();
+  if (isolateState) pickInfo.textContent = `${isolateState.mode === 'hide' ? 'Hiding' : 'Showing only'} ${isolateState.path} · press I or remove the chip to restore`;
+}
+
+function isolationHides(record) {
+  if (!isolateState) return false;
+  const inside = record.records?.length
+    ? record.records.some((member) => pathUnderSelection(member.hierPath, isolateState.paths))
+    : pathUnderSelection(record.hierPath, isolateState.paths);
+  return isolateState.mode === 'hide' ? inside : !inside;
+}
+
+function isolationRecords() {
+  const records = new Set();
+  if (!isolateState) return records;
+  for (const byPath of [routingRecordsByPath, connectorRecordsByPath]) {
+    for (const [path, list] of byPath) if (pathUnderSelection(path, isolateState.paths)) for (const record of list) records.add(record);
+  }
+  return records;
+}
+
+// ---- screen-space overlays: labels, off-screen arrows, preview marker -----------------------------
+let screenOverlayDirty = true;
+let screenLabelCount = 0;
+let showModuleLabels = true;
+const projectScratch = new THREE.Vector3();
+function projectToViewport(world) {
+  projectScratch.copy(world).project(camera);
+  const behind = projectScratch.z > 1;
+  return { x: (projectScratch.x + 1) * viewportWidth / 2, y: (1 - projectScratch.y) * viewportHeight / 2, behind };
+}
+
+function syncLabelElements(container, items, className, render) {
+  if (!container) return;
+  const existing = container.querySelectorAll(`:scope > .${className}`);
+  for (let index = 0; index < Math.max(existing.length, items.length); index += 1) {
+    let element = existing[index];
+    const item = items[index];
+    if (!item) { element?.remove(); continue; }
+    if (!element) { element = document.createElement(item.tag || 'div'); element.className = className; container.append(element); }
+    render(element, item);
+  }
+}
+
+// Module-name candidates: instances of depth 1-2 with a box, prepared once per layout. Each frame
+// projects only the box centre and estimates its on-screen size from the view depth.
+let moduleLabelSource = { data: null, list: [] };
+const moduleLabelView = new THREE.Vector3();
+function moduleLabelCandidates() {
+  if (!currentIndex || !currentData || !showModuleLabels) return [];
+  if (moduleLabelSource.data !== currentData) {
+    const list = [];
+    for (const instance of currentData.instances || []) {
+      if (!instance.bbox || (instance.depth || 1) > 2) continue;
+      const cx = (instance.bbox.min[0] + instance.bbox.max[0]) / 2, cy = (instance.bbox.min[1] + instance.bbox.max[1]) / 2;
+      list.push({ instance, cx, cy, diag: Math.hypot(instance.bbox.max[0] - instance.bbox.min[0], instance.bbox.max[1] - instance.bbox.min[1]), text: instance.hierPath.split('/').pop() });
+    }
+    list.sort((first, second) => second.diag - first.diag);
+    moduleLabelSource = { data: currentData, list: list.slice(0, 4000) };
+  }
+  const result = [];
+  const height = stackHeight();
+  const focal = viewportHeight / (2 * Math.tan(THREE.MathUtils.degToRad(camera.fov) / 2));
+  const largest = Math.max(viewportWidth, viewportHeight) * 0.85;
+  camera.updateMatrixWorld();
+  const inverse = camera.matrixWorldInverse;
+  for (const entry of moduleLabelSource.list) {
+    moduleLabelView.set(worldX(entry.cx), height, worldZ(entry.cy)).applyMatrix4(inverse);
+    const depth = -moduleLabelView.z;
+    if (depth <= 0) continue;
+    // Level of detail: visible but not filling the view.
+    const span = entry.diag * focal / depth;
+    if (span < 70) continue;
+    if (span > largest) continue;
+    const center = projectToViewport(new THREE.Vector3(worldX(entry.cx), height, worldZ(entry.cy)));
+    if (center.x < -40 || center.y < -20 || center.x > viewportWidth + 40 || center.y > viewportHeight + 20) continue;
+    result.push({ x: center.x, y: center.y, width: estimateTextWidth(entry.text, 11) + 4, height: 15, priority: span / (entry.instance.depth || 1), text: entry.text, detail: entry.instance.master?.cell || '', path: entry.instance.hierPath });
+  }
+  return result;
+}
+
+function textLabelCandidates() {
+  if (!showTextLabels) return [];
+  const list = [];
+  for (const label of layoutLabels()) {
+    if (label.layer && layerVisibility.get(normalizedLayerName(label.layer)) === false) continue;
+    const point = projectToViewport(labelWorldPosition(label));
+    if (point.behind || point.x < -20 || point.y < -20 || point.x > viewportWidth + 20 || point.y > viewportHeight + 20) continue;
+    const text = String(label.text);
+    list.push({ x: point.x, y: point.y, width: estimateTextWidth(text, 10.5), height: 14, priority: 1 + (label.hierPath ? 0 : 1), text, label });
+    if (list.length > 20000) break;
+  }
+  return list;
+}
+
+function netPinLabelCandidates() {
+  if (!currentIndex || !selectedNetKeys.size || pinsToggle?.checked === false) return [];
+  const list = [];
+  const seen = new Set();
+  for (const pin of currentIndex.pins) {
+    if (!pin.netKey || !selectedNetKeys.has(pin.netKey)) continue;
+    const key = `${pin.hierPath}|${pin.terminal}`;
+    if (seen.has(key)) continue;
+    seen.add(key);
+    const point = projectToViewport(pinPosition(pin));
+    if (point.behind) continue;
+    const text = pin.terminal;
+    list.push({ x: point.x, y: point.y, width: estimateTextWidth(text, 11), height: 15, priority: pin.hierPath === currentIndex.rootPath ? 3 : 2, text, detail: pin.hierPath.split('/').slice(-1)[0], pin });
+    if (list.length > 400) break;
+  }
+  return list;
+}
+
+function updateScreenOverlays(cameraMoved) {
+  const labelLayer = byId('screenLabels');
+  const arrows = byId('offscreenArrows');
+  const marker = byId('findPreviewMarker');
+  if (!labelLayer) return;
+  if (!currentData) {
+    labelLayer.textContent = ''; if (arrows) arrows.textContent = ''; if (marker) marker.hidden = true;
+    return;
+  }
+  // The motion preview drops screen overlays; they come back with the next full frame.
+  labelLayer.hidden = fastMode;
+  if (arrows) arrows.hidden = fastMode;
+  if (fastMode) { screenOverlayDirty = true; if (marker) marker.hidden = true; if (byId('sectionHandle')) byId('sectionHandle').hidden = true; return; }
+  if (!cameraMoved && !screenOverlayDirty) return;
+  screenOverlayDirty = false;
+  const viewportSize = { width: viewportWidth, height: viewportHeight };
+  // Pin names of the selected nets first (leader lines), then text labels, then module names.
+  const pinCandidates = netPinLabelCandidates();
+  const pinPlaced = placeLabels(pinCandidates, viewportSize, { offsets: [18, 34, 50, 66], maxCount: 30 });
+  const occupied = pinPlaced.map((item) => ({ ...pinCandidates[item.index], x: item.left + pinCandidates[item.index].width / 2, y: item.top + 15 + item.offset, priority: 1e9 }));
+  const textCandidates = textLabelCandidates();
+  const textPlaced = placeLabels([...occupied, ...textCandidates], viewportSize, { offsets: [10, 24], maxCount: occupied.length + 40 })
+    .filter((item) => item.index >= occupied.length).map((item) => ({ ...item, index: item.index - occupied.length }));
+  const moduleCandidates = moduleLabelCandidates();
+  const sideCandidates = layerSideLabelCandidates();
+  const sidePlaced = placeLabels(sideCandidates, viewportSize, { center: true, maxCount: 24 });
+  const blockers = [...occupied, ...textPlaced.map((item) => ({ ...textCandidates[item.index], priority: 1e9 })),
+    ...sidePlaced.map((item) => ({ ...sideCandidates[item.index], priority: 1e9 }))];
+  const modulePlaced = placeLabels([...blockers, ...moduleCandidates], viewportSize, { center: true, maxCount: blockers.length + 24 })
+    .filter((item) => item.index >= blockers.length).map((item) => ({ ...item, index: item.index - blockers.length }));
+  const items = [
+    ...pinPlaced.map((item) => ({ kind: 'pin', ...item, candidate: pinCandidates[item.index] })),
+    ...textPlaced.map((item) => ({ kind: 'text', ...item, candidate: textCandidates[item.index] })),
+    ...modulePlaced.map((item) => ({ kind: 'module', ...item, candidate: moduleCandidates[item.index] })),
+    ...sidePlaced.map((item) => ({ kind: 'layer', ...item, candidate: sideCandidates[item.index] })),
+  ];
+  screenLabelCount = items.length;
+  syncLabelElements(labelLayer, items, 'screen-label', (element, item) => {
+    element.dataset.kind = item.kind;
+    element.style.transform = `translate(${Math.round(item.left)}px, ${Math.round(item.top)}px)`;
+    element.style.setProperty('--leader', `${item.kind === 'module' ? 0 : item.offset}px`);
+    const text = item.candidate.text;
+    if (element.dataset.text !== text) {
+      element.dataset.text = text;
+      element.textContent = text;
+      element.title = item.kind === 'module' ? `${item.candidate.path} · ${item.candidate.detail}` : item.kind === 'pin' ? `${item.candidate.pin.hierPath}::${text}`
+        : item.kind === 'layer' ? text : `${text} · ${item.candidate.label.layer || ''}`;
+    }
+  });
+  // The found text label: a clickable flag (trace from the geometry under it).
+  let flag = labelLayer.querySelector(':scope > .label-flag');
+  if (activeLabelFlag) {
+    const point = projectToViewport(labelWorldPosition(activeLabelFlag));
+    if (!flag) {
+      flag = document.createElement('button');
+      flag.type = 'button';
+      flag.className = 'label-flag';
+      flag.addEventListener('click', () => { if (activeLabelFlag) traceFromLabel(activeLabelFlag); });
+      labelLayer.append(flag);
+    }
+    flag.textContent = String(activeLabelFlag.text);
+    flag.title = `${activeLabelFlag.text} · ${activeLabelFlag.layer || ''}\nClick: physical trace from the geometry under this label`;
+    flag.hidden = !onScreen(point, viewportSize, 0);
+    flag.style.transform = `translate(${Math.round(point.x)}px, ${Math.round(point.y)}px)`;
+  } else flag?.remove();
+  // Preview marker (pin / label results).
+  const anchor = previewPoint();
+  if (marker) {
+    const point = anchor ? projectToViewport(anchor) : null;
+    marker.hidden = !point || !onScreen(point, viewportSize, 0);
+    if (point) marker.style.transform = `translate(${Math.round(point.x)}px, ${Math.round(point.y)}px)`;
+  }
+  updateOffscreenArrows(arrows, viewportSize);
+  placeSectionHandle(viewportSize);
+}
+
+// A drag handle on top of the section plane (pointer drag, or arrow keys when focused).
+function sectionHandleAnchor() {
+  if (!sectionState.enabled || !currentBounds) return null;
+  const segment = sectionSegment(sectionBounds(), sectionState.angleDeg, sectionOffset());
+  if (!segment) return null;
+  const [[x0, y0], [x1, y1]] = segment;
+  return new THREE.Vector3(worldX((x0 + x1) / 2), stackHeight() * 1.04, worldZ((y0 + y1) / 2));
+}
+
+function placeSectionHandle(viewportSize) {
+  const handle = byId('sectionHandle');
+  if (!handle) return;
+  const anchor = sectionHandleAnchor();
+  const point = anchor ? projectToViewport(anchor) : null;
+  handle.hidden = !point || !onScreen(point, viewportSize, 0);
+  if (point) handle.style.transform = `translate(${Math.round(point.x)}px, ${Math.round(point.y)}px)`;
+}
+
+function bindSectionHandle() {
+  const handle = byId('sectionHandle');
+  if (!handle) return;
+  let dragging = null;
+  let frame = null;
+  const ground = new THREE.Plane(new THREE.Vector3(0, 1, 0), 0);
+  const raycaster = new THREE.Raycaster();
+  const hit = new THREE.Vector3();
+  const apply = (event) => {
+    const rect = canvas.getBoundingClientRect();
+    raycaster.setFromCamera(new THREE.Vector2(((event.clientX - rect.left) / rect.width) * 2 - 1, -((event.clientY - rect.top) / rect.height) * 2 + 1), camera);
+    ground.constant = -dragging.height;
+    if (!raycaster.ray.intersectPlane(ground, hit)) return;
+    const x = hit.x + currentBounds.centerX;
+    const y = currentBounds.centerY - hit.z;
+    const range = offsetRange(sectionBounds(), sectionState.angleDeg);
+    setSection({ offset: clamp(offsetThrough(x, y, sectionState.angleDeg), range.min, range.max) }, { quiet: true });
+  };
+  handle.addEventListener('pointerdown', (event) => {
+    if (!sectionState.enabled || !currentBounds) return;
+    event.preventDefault();
+    event.stopPropagation();
+    cancelCameraFlight();
+    dragging = { height: sectionHandleAnchor()?.y ?? stackHeight() };
+    handle.setPointerCapture?.(event.pointerId);
+  });
+  handle.addEventListener('pointermove', (event) => {
+    if (!dragging) return;
+    const latest = event;
+    if (frame) return;
+    frame = requestAnimationFrame(() => { frame = null; if (dragging) apply(latest); });
+  });
+  const end = (event) => {
+    if (!dragging) return;
+    dragging = null;
+    handle.releasePointerCapture?.(event.pointerId);
+    extensionHooks.viewChanged(); // extension-host hook: section moved
+  };
+  handle.addEventListener('pointerup', end);
+  handle.addEventListener('pointercancel', end);
+  handle.addEventListener('keydown', (event) => {
+    if (event.key === 'ArrowLeft' || event.key === 'ArrowDown') { nudgeSection(-1, event.shiftKey); event.preventDefault(); }
+    else if (event.key === 'ArrowRight' || event.key === 'ArrowUp') { nudgeSection(1, event.shiftKey); event.preventDefault(); }
+  });
+}
+
+// Arrows on the viewport border toward the selection (and the find preview) when it is off screen.
+function selectionFocusBBox() {
+  if (selectedRenderRecord?.kind === 'pin') return selectedRenderRecord.pin.bbox;
+  if (selectedRenderRecord?.bbox) return selectedRenderRecord.bbox;
+  if (selectedNetKeys.size) {
+    const rows = [];
+    for (const key of selectedNetKeys) { const row = netRowByKey(key); if (row) rows.push(row); if (rows.length > 256) break; }
+    return mergeBBoxes(rows);
+  }
+  if (selectedPhysicalShapeIndices.size) return mergeBBoxes(selectedNetShapes().slice(0, 4096));
+  if (selectedHierarchyPaths.size && currentIndex) {
+    return mergeBBoxes([...selectedHierarchyPaths].map((path) => currentIndex.instancesByPath.get(path)).filter(Boolean));
+  }
+  return null;
+}
+
+let netRowIndex = null;
+function netRowByKey(key) {
+  if (!currentIndex) return null;
+  if (!netRowIndex || netRowIndex.source !== currentIndex) netRowIndex = { source: currentIndex, map: new Map(currentIndex.netRows.map((row) => [row.key, row])) };
+  return netRowIndex.map.get(key) || null;
+}
+
+function updateOffscreenArrows(container, viewportSize) {
+  if (!container) return;
+  const targets = [];
+  const selection = selectionFocusBBox();
+  if (selection) targets.push({ bbox: selection, kind: 'selection', title: 'Selection is outside the view · click to fly there' });
+  const preview = previewTarget ? previewBBox() : null;
+  if (preview) targets.push({ bbox: preview, kind: 'preview', title: 'Previewed result is outside the view' });
+  const items = [];
+  for (const target of targets) {
+    const center = boxCenter(target.bbox);
+    const world = new THREE.Vector3(worldX(center.x), stackHeight() * 0.5, worldZ(center.y));
+    const point = projectToViewport(world);
+    if (onScreen(point, viewportSize, 12)) continue;
+    // Not when part of the box is on screen (a large net around the view).
+    const corners = [[target.bbox.min[0], target.bbox.min[1]], [target.bbox.max[0], target.bbox.min[1]], [target.bbox.max[0], target.bbox.max[1]], [target.bbox.min[0], target.bbox.max[1]]]
+      .map(([x, y]) => projectToViewport(new THREE.Vector3(worldX(x), stackHeight() * 0.5, worldZ(y))));
+    if (corners.some((corner) => onScreen(corner, viewportSize, 0))) continue;
+    items.push({ ...edgeArrow(point, viewportSize), target, tag: 'button' });
+  }
+  syncLabelElements(container, items, 'offscreen-arrow', (element, item) => {
+    element.type = 'button';
+    element.dataset.kind = item.target.kind;
+    element.title = item.target.title;
+    element.setAttribute('aria-label', item.target.title);
+    element.style.transform = `translate(${Math.round(item.x)}px, ${Math.round(item.y)}px) rotate(${item.angle}rad)`;
+    element.onclick = () => focusLayoutBBox(item.target.bbox, { animate: true });
+  });
+}
+
+// ---- hover tooltip, click / double click / Alt+click, context menu -------------------------------
+const HOVER_SETTINGS_KEY = 'vl3d.hoverInfo.v1';
+let hoverInfoEnabled = (() => { try { return localStorage.getItem(HOVER_SETTINGS_KEY) !== 'off'; } catch { return true; } })();
+let lastHoverHit = null;
+let altCycle = { x: -1, y: -1, index: 0 };
+
+function shapeDescription(hit) {
+  const record = hit.record;
+  const shape = record.shape || record.source;
+  const net = shape?.net || splitScopedNetKey(record.netKey).net || '';
+  const size = `${fmt(record.bbox.max[0] - record.bbox.min[0])} × ${fmt(record.bbox.max[1] - record.bbox.min[1])} um`;
+  const members = record.records?.length > 1 ? ` · ${record.records.length} merged` : '';
+  return { layer: displayLayerName({ name: record.layer }), net, path: record.hierPath || currentIndex?.rootPath || '', size, members };
+}
+
+function showHoverTip(hit, clientX, clientY) {
+  const tip = byId('hoverTip');
+  if (!tip) return;
+  if (!hit) { tip.hidden = true; return; }
+  if (tip.dataset.record !== String(hit.record.slot) + (hit.record.batch?.layer || '') || tip.hidden) {
+  tip.dataset.record = String(hit.record.slot) + (hit.record.batch?.layer || '');
+  const info = shapeDescription(hit);
+  tip.innerHTML = `<strong>${escapeHtml(info.layer)}</strong> · ${info.net ? `<span class="tip-net">${escapeHtml(info.net)}</span>` : '<span class="tip-muted">no net name</span>'}<br><span class="tip-muted">${escapeHtml(info.path)} · ${escapeHtml(info.size)}${escapeHtml(info.members)}</span>`;
+  }
+  const rect = viewportClientRect();
+  tip.hidden = false;
+  const x = clamp(clientX - rect.left + 14, 4, Math.max(4, rect.width - 260));
+  const y = clamp(clientY - rect.top + 16, 4, Math.max(4, rect.height - 60));
+  tip.style.transform = `translate(${Math.round(x)}px, ${Math.round(y)}px)`;
+}
+
+// Viewport position on the page, cached until the next resize or scroll (no layout read per move).
+let viewportRectCache = null;
+function viewportClientRect() {
+  if (!viewportRectCache) {
+    const rect = viewport.getBoundingClientRect();
+    viewportRectCache = { left: rect.left, top: rect.top, width: rect.width, height: rect.height };
+  }
+  return viewportRectCache;
+}
+window.addEventListener('scroll', () => { viewportRectCache = null; }, true);
+
+function hideHoverTip() {
+  const tip = byId('hoverTip');
+  if (tip) tip.hidden = true;
+  lastHoverHit = null;
+}
+
+// Every visible routing/connector record under a client position, nearest first, one per batch.
+function pickStackAt(clientX, clientY) {
+  if (!currentData || !currentBounds || routingToggle?.checked === false) return [];
+  const rect = canvas.getBoundingClientRect();
+  pickNdc.set(((clientX - rect.left) / rect.width) * 2 - 1, -((clientY - rect.top) / rect.height) * 2 + 1);
+  camera.updateMatrixWorld();
+  pickRaycaster.setFromCamera(pickNdc, camera);
+  const hits = [];
+  for (const batch of [...surfaceBatches, ...polygonBatches, ...connectorBatches]) {
+    if (batch.disposed || layerVisibility.get(batch.layer) === false) continue;
+    const best = pickBatch(batch, pickRaycaster.ray, { t: Infinity, record: null, batch: null });
+    if (best.record && !(isolateState && isolationHides(best.record)) && !sectionHidesPoint(pickRaycaster.ray.at(best.t, new THREE.Vector3()))) hits.push(best);
+  }
+  hits.sort((first, second) => first.t - second.t);
+  const seen = new Set();
+  return hits.filter((hit) => !seen.has(hit.record) && seen.add(hit.record)).map((hit) => ({ record: hit.record, t: hit.t }));
+}
+
+function visiblePickAt(clientX, clientY) {
+  const hit = pickRecordAt(clientX, clientY);
+  if (!hit) return null;
+  if ((isolateState && isolationHides(hit.record)) || sectionHidesPoint(hit.worldPoint)) return pickStackAt(clientX, clientY)[0] || null;
+  return hit;
+}
+
+function selectShapeRecord(record, options = {}) {
+  if (!record) return;
+  const shape = record.shape || record.source;
+  if (record.netKey && !physicalMode()) {
+    selectedHierarchyPaths.clear();
+    traceNet(record.netKey, options.additive === true, record);
+    pickInfo.textContent = `${displayLayerName({ name: record.layer })} · net ${splitScopedNetKey(record.netKey).net} @ ${record.hierPath || 'top'}`;
+    return;
+  }
+  if (record.netKey && physicalMode() && options.additive !== true) {
+    // Named net exists: select it (switches to Named nets like the net list does).
+    selectedHierarchyPaths.clear();
+    traceNet(record.netKey, false, record);
+    return;
+  }
+  // No net name: select the shape; the inspector offers a physical trace from it (never automatic).
+  cancelPhysicalTrace(true);
+  if (!options.additive) { selectedNetKeys.clear(); selectedHierarchyPaths.clear(); }
+  selectedInstancePath = '';
+  selectedRenderRecord = record;
+  rebuildPinMarkers();
+  revealInspector();
+  updateAllColors();
+  pickInfo.textContent = `${displayLayerName({ name: record.layer })} shape without a net name${Number.isInteger(shape?.shapeIndex) ? ' · use Trace from shape' : ''}`;
+}
+
+function owningModulePath(record) {
+  let path = record.hierPath || '';
+  if (!currentIndex) return '';
+  while (path && path !== currentIndex.rootPath && !currentIndex.instancesByPath.has(path)) path = parentHierarchyPath(path);
+  return path;
+}
+
+function handleCanvasClick(event) {
+  if (!currentData) return;
+  if (event.altKey) {
+    // Alt+click: walk down through the shapes stacked under the cursor.
+    const stack = pickStackAt(event.clientX, event.clientY);
+    if (!stack.length) return;
+    const same = Math.hypot(event.clientX - altCycle.x, event.clientY - altCycle.y) < 4;
+    altCycle = { x: event.clientX, y: event.clientY, index: same ? (altCycle.index + 1) % stack.length : 0 };
+    const record = stack[altCycle.index].record;
+    cancelPhysicalTrace(true);
+    selectedRenderRecord = record;
+    selectedInstancePath = '';
+    rebuildPinMarkers();
+    revealInspector();
+    updateAllColors();
+    pickInfo.textContent = `Layer ${altCycle.index + 1}/${stack.length} under the cursor · ${displayLayerName({ name: record.layer })}${record.netKey ? ` · ${splitScopedNetKey(record.netKey).net}` : ''} · Alt+click again for the next one`;
+    return;
+  }
+  if (!clickSelectEnabled) return;
+  const hit = visiblePickAt(event.clientX, event.clientY);
+  if (!hit) return;
+  selectShapeRecord(hit.record, { additive: event.ctrlKey || event.metaKey });
+}
+
+function handleCanvasDoubleClick(event) {
+  const hit = visiblePickAt(event.clientX, event.clientY);
+  if (!hit) return;
+  const path = owningModulePath(hit.record);
+  if (!path) return;
+  selectInstance(path, !(event.ctrlKey || event.metaKey));
+  const instance = currentIndex.instancesByPath.get(path);
+  pickInfo.textContent = `Module ${path}${instance?.master?.cell ? ` · ${instance.master.cell}` : ''}`;
+}
+
+let clickSelectEnabled = (() => { try { return localStorage.getItem('vl3d.clickSelect.v1') !== 'off'; } catch { return true; } })();
+
+function closeContextMenu() {
+  const menu = byId('contextMenu');
+  if (menu && !menu.hidden) { menu.hidden = true; menu.textContent = ''; }
+}
+
+function openContextMenu(clientX, clientY, hit) {
+  const menu = byId('contextMenu');
+  if (!menu || !hit) return;
+  const record = hit.record;
+  const layer = normalizedLayerName(record.layer);
+  const net = splitScopedNetKey(record.netKey).net;
+  const module = owningModulePath(record);
+  const shape = record.shape || record.source;
+  const items = [
+    { label: net ? `Select net ${net}` : 'Select net (no net name)', disabled: !record.netKey, run: () => { selectedHierarchyPaths.clear(); traceNet(record.netKey, false, record); } },
+    { label: 'Add net to selection', disabled: !record.netKey, run: () => traceNet(record.netKey, true, record) },
+    { label: 'Trace from this shape', disabled: !Number.isInteger(shape?.shapeIndex), run: () => traceFromShape(shape.shapeIndex) },
+    { label: module && module !== currentIndex.rootPath ? `Select module ${module.split('/').pop()}` : 'Select module (top level)', disabled: !module, run: () => selectInstance(module, true) },
+    { label: `Show only ${displayLayerName({ name: layer })}`, run: () => soloLayer(layer) },
+    { label: `Hide ${displayLayerName({ name: layer })}`, run: () => { updateLayerVisibility(layer, false); updateLayerPanel(); } },
+    { label: 'Section here', run: () => placeSectionAt(hit.point || null, record) },
+    { label: `Copy name${net ? ` (${net})` : ''}`, disabled: !net && !module, run: () => copyText(net || module) },
+  ];
+  menu.textContent = '';
+  for (const item of items) {
+    const button = document.createElement('button');
+    button.type = 'button';
+    button.setAttribute('role', 'menuitem');
+    button.textContent = item.label;
+    button.disabled = item.disabled === true;
+    button.addEventListener('click', () => { closeContextMenu(); item.run(); });
+    menu.append(button);
+  }
+  const rect = viewport.getBoundingClientRect();
+  menu.hidden = false;
+  const width = menu.offsetWidth || 220;
+  const height = menu.offsetHeight || 240;
+  menu.style.left = `${clamp(clientX - rect.left, 4, Math.max(4, rect.width - width - 4))}px`;
+  menu.style.top = `${clamp(clientY - rect.top, 4, Math.max(4, rect.height - height - 4))}px`;
+  menu.querySelector('button:not(:disabled)')?.focus();
+}
+
+async function copyText(text) {
+  if (!text) return;
+  try { await navigator.clipboard.writeText(text); pickInfo.textContent = `Copied ${text}`; } catch { pickInfo.textContent = text; }
+}
+
+function bindPointingUx() {
+  const menu = byId('contextMenu');
+  menu?.addEventListener('keydown', (event) => {
+    const buttons = [...menu.querySelectorAll('button:not(:disabled)')];
+    const index = buttons.indexOf(document.activeElement);
+    if (event.key === 'Escape') { event.preventDefault(); event.stopPropagation(); closeContextMenu(); viewport.focus(); }
+    else if (event.key === 'ArrowDown' || event.key === 'ArrowUp') {
+      event.preventDefault();
+      buttons[(index + (event.key === 'ArrowDown' ? 1 : -1) + buttons.length) % buttons.length]?.focus();
+    }
+  });
+  window.addEventListener('pointerdown', (event) => { if (menu && !menu.hidden && !menu.contains(event.target)) closeContextMenu(); }, true);
+  canvas.addEventListener('dblclick', handleCanvasDoubleClick);
+  // Keyboard path to the context menu: Shift+F10 / the context-menu key on the viewport picks the centre.
+  viewport.addEventListener('keydown', (event) => {
+    if (event.key === 'ContextMenu' || (event.key === 'F10' && event.shiftKey)) {
+      const rect = canvas.getBoundingClientRect();
+      const x = rect.left + rect.width / 2, y = rect.top + rect.height / 2;
+      const hit = visiblePickAt(x, y);
+      if (hit) { event.preventDefault(); openContextMenu(x, y, hit); }
+    }
+  });
+  const hoverToggle = byId('hoverInfoToggle');
+  if (hoverToggle) {
+    hoverToggle.checked = hoverInfoEnabled;
+    hoverToggle.addEventListener('change', () => {
+      hoverInfoEnabled = hoverToggle.checked;
+      try { localStorage.setItem(HOVER_SETTINGS_KEY, hoverInfoEnabled ? 'on' : 'off'); } catch {}
+      if (!hoverInfoEnabled) hideHoverTip();
+    });
+  }
+  const clickToggle = byId('clickSelectToggle');
+  if (clickToggle) {
+    clickToggle.checked = clickSelectEnabled;
+    clickToggle.addEventListener('change', () => {
+      clickSelectEnabled = clickToggle.checked;
+      try { localStorage.setItem('vl3d.clickSelect.v1', clickSelectEnabled ? 'on' : 'off'); } catch {}
+    });
+  }
+  const labelsToggle = byId('textLabelsToggle');
+  if (labelsToggle) labelsToggle.addEventListener('change', () => { showTextLabels = labelsToggle.checked; screenOverlayDirty = true; requestRender(); });
+  const moduleToggle = byId('moduleLabelsToggle');
+  if (moduleToggle) {
+    moduleToggle.checked = showModuleLabels;
+    moduleToggle.addEventListener('change', () => { showModuleLabels = moduleToggle.checked; screenOverlayDirty = true; requestRender(); });
+  }
+}
+
+// ---- Section (cut) plane ------------------------------------------------------------------------
+// A vertical clipping plane on the layout materials. The cut faces are drawn by the surface shader:
+// with the plane on, materials are double sided and a back face seen through the cut is painted
+// flat in its layer colour with a light hatch (closed prisms, so the back faces fill the cut). The
+// other side can stay as a faint ghost: a second, static-frame-only pass with the opposite plane.
+const sectionPlane = new THREE.Plane(new THREE.Vector3(1, 0, 0), 0);
+const sectionGhostPlane = new THREE.Plane(new THREE.Vector3(-1, 0, 0), 0);
+const sectionUniforms = { capStrength: { value: 0 } };
+const sectionState = { enabled: false, angleDeg: 0, fraction: 0.5, offset: null, flip: false, ghost: true };
+const sectionRoot = new THREE.Group();
+sectionRoot.name = 'vl3d-section';
+scene.add(sectionRoot);
+let sectionGhostMaterial = null;
+const NO_PLANES = [];
+
+function sectionBounds() {
+  return currentBounds ? { minX: currentBounds.minX, minY: currentBounds.minY, maxX: currentBounds.maxX, maxY: currentBounds.maxY } : null;
+}
+
+function sectionOffset() {
+  const bounds = sectionBounds();
+  if (!bounds) return 0;
+  if (sectionState.offset == null) sectionState.offset = offsetFromFraction(bounds, sectionState.angleDeg, sectionState.fraction);
+  return sectionState.offset;
+}
+
+function updateSectionPlane() {
+  if (!currentBounds) return;
+  const [nx, ny] = normalFromAngle(sectionState.angleDeg);
+  const offset = sectionOffset();
+  // Layout (nx, ny)·(x, y) >= offset  ->  world normal (nx, 0, -ny), constant nx*cx + ny*cy - offset.
+  const sign = sectionState.flip ? -1 : 1;
+  sectionPlane.normal.set(nx * sign, 0, -ny * sign);
+  sectionPlane.constant = (nx * currentBounds.centerX + ny * currentBounds.centerY - offset) * sign;
+  sectionGhostPlane.copy(sectionPlane).negate();
+}
+
+function sectionHidesPoint(worldPoint) {
+  return Boolean(sectionState.enabled && currentBounds && worldPoint && sectionPlane.distanceToPoint(worldPoint) < -1e-6);
+}
+
+function applySectionToMaterials() {
+  const planes = sectionState.enabled && currentBounds ? [sectionPlane] : NO_PLANES;
+  renderer.localClippingEnabled = planes.length > 0;
+  sectionUniforms.capStrength.value = planes.length ? 1 : 0;
+  for (const material of surfaceMaterials) {
+    if (material.clippingPlanes !== planes) { material.clippingPlanes = planes; material.needsUpdate = true; }
+  }
+  for (const edgeObject of edgeObjects) {
+    const material = edgeObject.material;
+    if (material && material.clippingPlanes !== planes) { material.clippingPlanes = planes; material.clipping = true; material.needsUpdate = true; }
+  }
+  updateMaterialState();
+}
+
+function rebuildSectionOutline() {
+  clearGroup(sectionRoot);
+  if (!sectionState.enabled || !currentBounds) return;
+  const segment = sectionSegment(sectionBounds(), sectionState.angleDeg, sectionOffset());
+  if (!segment) return;
+  const top = stackHeight() * 1.04;
+  const bottom = Math.min(-0.02, -stackHeight() * 0.02);
+  const [[x0, y0], [x1, y1]] = segment;
+  const corners = [[x0, y0, bottom], [x1, y1, bottom], [x1, y1, top], [x0, y0, top]]
+    .map(([x, y, h]) => new THREE.Vector3(worldX(x), h, worldZ(y)));
+  const outline = new THREE.LineLoop(new THREE.BufferGeometry().setFromPoints(corners),
+    new THREE.LineBasicMaterial({ color: styleSpec().moduleFrame, transparent: true, opacity: 0.9, depthTest: true, toneMapped: false }));
+  outline.renderOrder = 996;
+  const fillGeometry = new THREE.BufferGeometry().setFromPoints([corners[0], corners[1], corners[2], corners[0], corners[2], corners[3]]);
+  fillGeometry.computeVertexNormals();
+  const fill = new THREE.Mesh(fillGeometry, new THREE.MeshBasicMaterial({ color: styleSpec().moduleFrame, transparent: true, opacity: 0.05, depthWrite: false, side: THREE.DoubleSide, toneMapped: false }));
+  fill.renderOrder = 995;
+  outline.userData.section = fill.userData.section = true;
+  sectionRoot.add(fill, outline);
+}
+
+function syncSectionControls() {
+  const toggle = byId('sectionToggle');
+  if (toggle) toggle.checked = sectionState.enabled;
+  byId('sectionBtn')?.setAttribute('aria-pressed', String(sectionState.enabled));
+  const angle = byId('sectionAngle');
+  if (angle) angle.value = String(Math.round(sectionState.angleDeg));
+  const angleValue = byId('sectionAngleValue');
+  if (angleValue) angleValue.textContent = `${Math.round(sectionState.angleDeg)}°`;
+  const position = byId('sectionPosition');
+  const bounds = sectionBounds();
+  if (position && bounds) position.value = String(Math.round(1000 * fractionFromOffset(bounds, sectionState.angleDeg, sectionOffset())));
+  const positionValue = byId('sectionPositionValue');
+  if (positionValue && bounds) {
+    const [nx, ny] = normalFromAngle(sectionState.angleDeg);
+    const axis = Math.abs(nx) > 0.999 ? 'x' : Math.abs(ny) > 0.999 ? 'y' : 'd';
+    positionValue.textContent = `${axis} = ${fmt(sectionOffset() * (axis === 'y' ? Math.sign(ny) : axis === 'x' ? Math.sign(nx) : 1))} um`;
+  }
+  const ghost = byId('sectionGhost');
+  if (ghost) ghost.checked = sectionState.ghost;
+  for (const element of document.querySelectorAll('[data-section-control]')) element.disabled = !sectionState.enabled || !currentData;
+  if (byId('sectionAutoBtn')) byId('sectionAutoBtn').disabled = !currentData || !(selectedNetKeys.size || selectedPhysicalShapeIndices.size || selectedRenderRecord || selectedHierarchyPaths.size);
+}
+
+function setSection(patch = {}, { quiet = false } = {}) {
+  const angleChanged = patch.angleDeg != null && patch.angleDeg !== sectionState.angleDeg;
+  Object.assign(sectionState, patch);
+  if (angleChanged && patch.offset == null && patch.fraction == null) sectionState.offset = null;
+  if (patch.fraction != null && patch.offset == null) sectionState.offset = null;
+  updateSectionPlane();
+  applySectionToMaterials();
+  rebuildSectionOutline();
+  syncSectionControls();
+  screenOverlayDirty = true;
+  if (!quiet) extensionHooks.viewChanged(); // extension-host hook: overlays may depend on the cut
+  requestRender();
+  updatePublicState();
+}
+
+function placeSectionAt(worldPoint, record) {
+  const run = record ? longestRun([record.shape || record.source || { bbox: record.bbox }]) : null;
+  const point = worldPoint ? { x: worldPoint.x + currentBounds.centerX, y: currentBounds.centerY - worldPoint.z }
+    : run ? { x: run.center[0], y: run.center[1] } : null;
+  if (!point) return;
+  const angleDeg = run ? run.angleDeg : sectionState.angleDeg;
+  setSection({ enabled: true, angleDeg, offset: offsetThrough(point.x, point.y, angleDeg) });
+}
+
+// Along the selected net: through the middle of its longest straight run, cutting straight across it.
+function autoPlaceSection() {
+  if (!currentData) return;
+  let shapes = selectedNetShapes();
+  if (!shapes.length && selectedRenderRecord) shapes = [selectedRenderRecord.shape || selectedRenderRecord.source || { bbox: selectedRenderRecord.bbox }];
+  if (!shapes.length && selectedHierarchyPaths.size && currentIndex) {
+    const bbox = mergeBBoxes([...selectedHierarchyPaths].map((path) => currentIndex.instancesByPath.get(path)).filter(Boolean));
+    if (bbox) shapes = [{ bbox }];
+  }
+  const run = longestRun(shapes.length > 20000 ? shapes.slice(0, 20000) : shapes);
+  if (!run) { pickInfo.textContent = 'Select a net, shape or module to place the section along it'; return; }
+  setSection({ enabled: true, angleDeg: run.angleDeg, offset: offsetThrough(run.center[0], run.center[1], run.angleDeg) });
+  pickInfo.textContent = `Section across the longest run (${fmt(run.length)} um at ${Math.round(run.angleDeg)}°) through ${fmt(run.center[0])}, ${fmt(run.center[1])}`;
+}
+
+function renderSectionGhost() {
+  if (!sectionState.enabled || !sectionState.ghost || fastMode || !currentData) return;
+  if (!sectionGhostMaterial) {
+    sectionGhostMaterial = new THREE.MeshBasicMaterial({ transparent: true, opacity: 0.08, depthWrite: false, side: THREE.FrontSide, toneMapped: false });
+  }
+  sectionGhostMaterial.color.set(themeSelect?.value === 'light' ? 0x5b6470 : 0xb8c4cc);
+  sectionGhostMaterial.clippingPlanes = [sectionGhostPlane];
+  const hidden = [];
+  for (const child of scene.children) {
+    if (child !== layoutRoot && child.visible && !child.isLight && !child.isCamera) { child.visible = false; hidden.push(child); }
+  }
+  for (const object of [instanceRoot, pinRoot, ...edgeObjects]) if (object.visible) { object.visible = false; hidden.push(object); }
+  const autoClear = renderer.autoClear;
+  scene.overrideMaterial = sectionGhostMaterial;
+  renderer.autoClear = false;
+  try {
+    renderer.render(scene, camera);
+  } finally {
+    scene.overrideMaterial = null;
+    renderer.autoClear = autoClear;
+    for (const object of hidden) object.visible = true;
+  }
+  lastRenderCalls += renderer.info.render.calls;
+}
+
+function bindSectionControls() {
+  byId('sectionToggle')?.addEventListener('change', (event) => setSection({ enabled: event.target.checked }));
+  byId('sectionBtn')?.addEventListener('click', () => setSection({ enabled: !sectionState.enabled }));
+  byId('sectionAngle')?.addEventListener('input', (event) => setSection({ angleDeg: Number(event.target.value) || 0 }));
+  byId('sectionPosition')?.addEventListener('input', (event) => setSection({ fraction: Number(event.target.value) / 1000 }));
+  byId('sectionGhost')?.addEventListener('change', (event) => setSection({ ghost: event.target.checked }));
+  byId('sectionFlipBtn')?.addEventListener('click', () => setSection({ flip: !sectionState.flip }));
+  byId('sectionAutoBtn')?.addEventListener('click', autoPlaceSection);
+  for (const button of document.querySelectorAll('[data-section-axis]')) {
+    button.addEventListener('click', () => setSection({ enabled: true, angleDeg: Number(button.dataset.sectionAxis) }));
+  }
+  syncSectionControls();
+}
+
+// [ and ] move the plane by 1/200 of the layout (Shift: 1/20).
+function nudgeSection(sign, coarse) {
+  if (!sectionState.enabled || !currentBounds) return;
+  const range = offsetRange(sectionBounds(), sectionState.angleDeg);
+  setSection({ offset: clamp(sectionOffset() + sign * (range.max - range.min) / (coarse ? 20 : 200), range.min, range.max) });
+}
+
+// ---- Top-view minimap ---------------------------------------------------------------------------
+// A small 2D canvas: shape density (rasterised once per layout, in idle time), top-level module
+// boxes, the camera's ground footprint and the selection. Redrawn only when the camera, the
+// selection or the theme changed; click or drag moves the view there.
+const MINIMAP_KEY = 'vl3d.minimap.v1';
+const minimapState = {
+  open: (() => { try { return localStorage.getItem(MINIMAP_KEY) !== 'closed'; } catch { return true; } })(),
+  density: null, densityFor: null, dirty: true, transform: null, dragging: false, pending: null,
+};
+
+function minimapElements() {
+  return { root: byId('minimap'), canvas: byId('minimapCanvas'), toggle: byId('minimapToggle') };
+}
+
+function minimapLayout(canvasWidth, canvasHeight) {
+  const pad = 6;
+  const sizeX = Math.max(currentBounds.sizeX, 1e-6);
+  const sizeY = Math.max(currentBounds.sizeY, 1e-6);
+  const scale = Math.min((canvasWidth - pad * 2) / sizeX, (canvasHeight - pad * 2) / sizeY);
+  const offsetX = (canvasWidth - sizeX * scale) / 2;
+  const offsetY = (canvasHeight - sizeY * scale) / 2;
+  return {
+    scale,
+    toCanvas: (x, y) => [offsetX + (x - currentBounds.minX) * scale, canvasHeight - offsetY - (y - currentBounds.minY) * scale],
+    toLayout: (px, py) => [currentBounds.minX + (px - offsetX) / scale, currentBounds.minY + (canvasHeight - offsetY - py) / scale],
+  };
+}
+
+function scheduleMinimapDensity() {
+  minimapState.density = null;
+  minimapState.densityFor = currentData;
+  minimapState.dirty = true;
+  const data = currentData;
+  const idle = window.requestIdleCallback ? (callback) => window.requestIdleCallback(callback, { timeout: 1500 }) : (callback) => window.setTimeout(callback, 80);
+  idle(() => {
+    if (data !== currentData || !currentBounds) return;
+    const { canvas: element } = minimapElements();
+    if (!element) return;
+    const width = 200, height = Math.max(60, Math.round(200 * Math.min(1.4, Math.max(0.4, currentBounds.sizeY / Math.max(currentBounds.sizeX, 1e-6)))));
+    const counts = new Float32Array(width * height);
+    const layout = minimapLayout(width, height);
+    const shapes = data.shapes || [];
+    const auxiliary = new Map();
+    // Every shape adds its area to the cells it covers (capped per shape, so big plates do not swamp).
+    for (const shape of shapes) {
+      const bbox = shape.bbox;
+      if (!bbox) continue;
+      let skip = auxiliary.get(shape.layer);
+      if (skip === undefined) { skip = isAuxiliaryLayer(layerMeta.get(normalizedLayerName(shape.layer)) || { name: shape.layer }); auxiliary.set(shape.layer, skip); }
+      if (skip) continue;
+      const [x0, y1] = layout.toCanvas(bbox.min[0], bbox.min[1]);
+      const [x1, y0] = layout.toCanvas(bbox.max[0], bbox.max[1]);
+      const c0 = clamp(Math.floor(x0), 0, width - 1), c1 = clamp(Math.floor(x1), 0, width - 1);
+      const r0 = clamp(Math.floor(y0), 0, height - 1), r1 = clamp(Math.floor(y1), 0, height - 1);
+      if ((c1 - c0 + 1) * (r1 - r0 + 1) > 400) { counts[Math.floor((r0 + r1) / 2) * width + Math.floor((c0 + c1) / 2)] += 1; continue; }
+      for (let row = r0; row <= r1; row += 1) for (let column = c0; column <= c1; column += 1) counts[row * width + column] += 1;
+    }
+    let maximum = 0;
+    for (const value of counts) if (value > maximum) maximum = value;
+    const image = new ImageData(width, height);
+    const logMax = Math.log1p(maximum || 1);
+    for (let index = 0; index < counts.length; index += 1) {
+      const value = counts[index] ? 0.18 + 0.82 * Math.log1p(counts[index]) / logMax : 0;
+      image.data[index * 4] = 255; image.data[index * 4 + 1] = 255; image.data[index * 4 + 2] = 255;
+      image.data[index * 4 + 3] = Math.round(value * 255);
+    }
+    const offscreen = document.createElement('canvas');
+    offscreen.width = width; offscreen.height = height;
+    offscreen.getContext('2d').putImageData(image, 0, 0);
+    minimapState.density = offscreen;
+    minimapState.dirty = true;
+    requestRender();
+  });
+}
+
+// Where the four viewport corners' rays meet the ground (y = 0), in layout coordinates.
+function cameraGroundFootprint() {
+  const corners = [[-1, -1], [1, -1], [1, 1], [-1, 1]];
+  const points = [];
+  const raycaster = new THREE.Raycaster();
+  const ground = new THREE.Plane(new THREE.Vector3(0, 1, 0), 0);
+  const hit = new THREE.Vector3();
+  const reach = Math.max(currentBounds.radius * 6, controls.distance * 4);
+  for (const [x, y] of corners) {
+    raycaster.setFromCamera(new THREE.Vector2(x, y), camera);
+    let point = raycaster.ray.intersectPlane(ground, hit) ? hit.clone() : null;
+    if (!point || point.distanceTo(camera.position) > reach) {
+      const flat = raycaster.ray.direction.clone().setY(0);
+      if (flat.lengthSq() < 1e-12) flat.set(0, 0, 1);
+      point = new THREE.Vector3(camera.position.x, 0, camera.position.z).addScaledVector(flat.normalize(), reach);
+    }
+    points.push([point.x + currentBounds.centerX, currentBounds.centerY - point.z]);
+  }
+  return points;
+}
+
+function drawMinimap(cameraMoved) {
+  const { root, canvas: element } = minimapElements();
+  if (!root || !element) return;
+  root.hidden = !currentData;
+  root.classList.toggle('collapsed', !minimapState.open);
+  if (!currentData || !minimapState.open) return;
+  if (!cameraMoved && !minimapState.dirty) return;
+  minimapState.dirty = false;
+  const ratio = Math.min(window.devicePixelRatio || 1, 2);
+  // At most about a quarter of the viewport width and 30 % of its height, so it never covers the
+  // middle of the view (the density raster has the same aspect, so it scales without distortion).
+  const aspect = Math.min(1.4, Math.max(0.4, currentBounds.sizeY / Math.max(currentBounds.sizeX, 1e-6)));
+  let cssWidth = clamp(Math.round(viewportWidth * 0.24), 96, 200);
+  let cssHeight = Math.round(cssWidth * aspect);
+  if (cssHeight > viewportHeight * 0.3) { cssHeight = Math.max(40, Math.round(viewportHeight * 0.3)); cssWidth = Math.round(cssHeight / aspect); }
+  if (element.width !== Math.round(cssWidth * ratio) || element.height !== Math.round(cssHeight * ratio)) {
+    element.width = Math.round(cssWidth * ratio); element.height = Math.round(cssHeight * ratio);
+    element.style.width = `${cssWidth}px`; element.style.height = `${cssHeight}px`;
+  }
+  const context = element.getContext('2d');
+  context.setTransform(ratio, 0, 0, ratio, 0, 0);
+  context.clearRect(0, 0, cssWidth, cssHeight);
+  const theme = currentTheme();
+  const layout = minimapLayout(cssWidth, cssHeight);
+  minimapState.transform = layout;
+  // Static part (density, outline, top-level modules) is drawn once per layout, theme and size.
+  const staticKey = `${themeSelect?.value}|${cssWidth}x${cssHeight}|${ratio}|${Boolean(minimapState.density)}`;
+  if (minimapState.staticFor !== currentData || minimapState.staticKey !== staticKey) {
+    const layer = minimapState.staticCanvas || document.createElement('canvas');
+    layer.width = Math.round(cssWidth * ratio); layer.height = Math.round(cssHeight * ratio);
+    const staticContext = layer.getContext('2d');
+    staticContext.setTransform(ratio, 0, 0, ratio, 0, 0);
+    staticContext.clearRect(0, 0, cssWidth, cssHeight);
+    const [bx0, by0] = layout.toCanvas(currentBounds.minX, currentBounds.maxY);
+    const [bx1, by1] = layout.toCanvas(currentBounds.maxX, currentBounds.minY);
+    if (minimapState.density) {
+      staticContext.save();
+      staticContext.globalAlpha = themeSelect?.value === 'light' ? 0.5 : 0.42;
+      staticContext.filter = themeSelect?.value === 'light' ? 'invert(1)' : 'none';
+      staticContext.drawImage(minimapState.density, 0, 0, cssWidth, cssHeight);
+      staticContext.restore();
+    }
+    staticContext.strokeStyle = theme.muted;
+    staticContext.lineWidth = 1;
+    staticContext.strokeRect(bx0 + 0.5, by0 + 0.5, bx1 - bx0 - 1, by1 - by0 - 1);
+    staticContext.save();
+    staticContext.strokeStyle = theme.text;
+    staticContext.globalAlpha = 0.35;
+    let modules = 0;
+    for (const instance of currentData.instances || []) {
+      if ((instance.depth || 1) > 1 || !instance.bbox || ++modules > 400) continue;
+      const [x0, y0] = layout.toCanvas(instance.bbox.min[0], instance.bbox.max[1]);
+      const [x1, y1] = layout.toCanvas(instance.bbox.max[0], instance.bbox.min[1]);
+      if (x1 - x0 >= 2 && y1 - y0 >= 2) staticContext.strokeRect(x0 + 0.5, y0 + 0.5, x1 - x0, y1 - y0);
+    }
+    staticContext.restore();
+    Object.assign(minimapState, { staticCanvas: layer, staticFor: currentData, staticKey });
+  }
+  context.drawImage(minimapState.staticCanvas, 0, 0, cssWidth, cssHeight);
+  // Selection.
+  const selection = selectionFocusBBox();
+  if (selection) {
+    const [x0, y0] = layout.toCanvas(selection.min[0], selection.max[1]);
+    const [x1, y1] = layout.toCanvas(selection.max[0], selection.min[1]);
+    context.save();
+    context.strokeStyle = styleSpec().pinBeacon;
+    context.fillStyle = styleSpec().pinBeacon;
+    context.lineWidth = 1.5;
+    if (x1 - x0 < 4 && y1 - y0 < 4) { context.beginPath(); context.arc((x0 + x1) / 2, (y0 + y1) / 2, 3.5, 0, Math.PI * 2); context.fill(); }
+    else context.strokeRect(x0, y0, Math.max(2, x1 - x0), Math.max(2, y1 - y0));
+    context.restore();
+  }
+  // Camera footprint and target.
+  const footprint = cameraGroundFootprint().map(([x, y]) => layout.toCanvas(x, y));
+  context.save();
+  context.strokeStyle = styleSpec().moduleFrame;
+  context.fillStyle = styleSpec().moduleFrame;
+  context.globalAlpha = 0.18;
+  context.beginPath();
+  footprint.forEach(([x, y], index) => (index ? context.lineTo(x, y) : context.moveTo(x, y)));
+  context.closePath();
+  context.fill();
+  context.globalAlpha = 0.95;
+  context.lineWidth = 1.5;
+  context.stroke();
+  const [tx, ty] = layout.toCanvas(controls.target.x + currentBounds.centerX, currentBounds.centerY - controls.target.z);
+  context.beginPath(); context.arc(tx, ty, 2.5, 0, Math.PI * 2); context.fill();
+  context.restore();
+}
+
+function moveViewToLayout(x, y) {
+  if (!currentBounds) return;
+  cancelCameraFlight();
+  const target = new THREE.Vector3(worldX(clamp(x, currentBounds.minX, currentBounds.maxX)), controls.target.y, worldZ(clamp(y, currentBounds.minY, currentBounds.maxY)));
+  const delta = target.clone().sub(controls.target);
+  controls.target.add(delta);
+  camera.position.add(delta);
+  controls.update();
+  requestRender();
+}
+
+function bindMinimap() {
+  const { canvas: element, toggle } = minimapElements();
+  toggle?.addEventListener('click', () => {
+    minimapState.open = !minimapState.open;
+    toggle.setAttribute('aria-expanded', String(minimapState.open));
+    try { localStorage.setItem(MINIMAP_KEY, minimapState.open ? 'open' : 'closed'); } catch {}
+    minimapState.dirty = true;
+    drawMinimap(true);
+  });
+  toggle?.setAttribute('aria-expanded', String(minimapState.open));
+  if (!element) return;
+  const moveTo = (event) => {
+    const layout = minimapState.transform;
+    if (!layout) return;
+    const rect = element.getBoundingClientRect();
+    const [x, y] = layout.toLayout(event.clientX - rect.left, event.clientY - rect.top);
+    moveViewToLayout(x, y);
+  };
+  element.addEventListener('pointerdown', (event) => {
+    if (!currentData) return;
+    event.preventDefault();
+    minimapState.dragging = true;
+    element.setPointerCapture?.(event.pointerId);
+    rememberView();
+    moveTo(event);
+  });
+  element.addEventListener('pointermove', (event) => {
+    if (!minimapState.dragging) return;
+    minimapState.pending = event;
+    if (minimapState.frame) return;
+    minimapState.frame = requestAnimationFrame(() => { minimapState.frame = null; if (minimapState.pending) moveTo(minimapState.pending); });
+  });
+  const end = (event) => { if (!minimapState.dragging) return; minimapState.dragging = false; element.releasePointerCapture?.(event.pointerId); };
+  element.addEventListener('pointerup', end);
+  element.addEventListener('pointercancel', end);
+  element.addEventListener('keydown', (event) => {
+    if (!currentBounds) return;
+    const step = Math.max(currentBounds.sizeX, currentBounds.sizeY) * (event.shiftKey ? 0.2 : 0.05);
+    const target = [controls.target.x + currentBounds.centerX, currentBounds.centerY - controls.target.z];
+    const moves = { ArrowLeft: [-step, 0], ArrowRight: [step, 0], ArrowUp: [0, step], ArrowDown: [0, -step] };
+    if (!moves[event.key]) return;
+    event.preventDefault();
+    event.stopPropagation();
+    moveViewToLayout(target[0] + moves[event.key][0], target[1] + moves[event.key][1]);
+  });
+}
+
+// ---- Per-layout reset, isolation toggle, layer explode, view bookmarks, examples, key help --------
+function resetUxStateForLayout() {
+  netRoots = [];
+  netGroupSignature = '';
+  netGroupOf = new Map();
+  netGroupCount = 0;
+  previewRecords = new Set();
+  previewTarget = null;
+  activeLabelFlag = null;
+  layerSoloState = null;
+  isolateState = null;
+  netRowIndex = null;
+  hideHoverTip();
+  closeContextMenu();
+  sectionState.enabled = false;
+  sectionState.offset = null;
+  sectionState.fraction = 0.5;
+  sectionState.flip = false;
+  // The ghost pass redraws every triangle once more (blended): on by default for small and medium
+  // layouts only (up to 50 000 shapes; the checkbox turns it on for any size).
+  sectionState.ghost = (currentData?.shapes?.length || 0) <= 50000;
+  renderer.localClippingEnabled = false;
+  sectionUniforms.capStrength.value = 0;
+  clearGroup(sectionRoot);
+  explodeState.amount = 0;
+  explodeOrder = null;
+  updateExplodeControl();
+  screenOverlayDirty = true;
+  minimapState.dirty = true;
+  const labelsToggle = byId('textLabelsToggle');
+  const hasLabels = layoutLabels().length > 0;
+  if (byId('textLabelsControl')) byId('textLabelsControl').hidden = !hasLabels;
+  // Without pins, text labels are the only names on the layout: show them by default (capped, LOD).
+  showTextLabels = hasLabels && !(Array.isArray(currentElectricalData?.pins) && currentElectricalData.pins.length);
+  if (labelsToggle) labelsToggle.checked = showTextLabels;
+  renderNetLegend();
+}
+
+function toggleIsolation(mode = 'only') {
+  if (isolateState && isolateState.mode === mode) { setIsolation(null); return; }
+  const path = selectedInstancePath && selectedInstancePath !== currentIndex?.rootPath ? selectedInstancePath
+    : [...selectedHierarchyPaths].find((candidate) => candidate !== currentIndex?.rootPath);
+  if (!path) { pickInfo.textContent = 'Select a module first: I shows only that module, Shift+I hides it'; return; }
+  setIsolation({ mode, path, paths: new Set([path]) });
+}
+
+// Explode: extra height between stacked layers (in units of the average layer pitch), on top of the
+// Z scale. Layer transforms only; vias stretch between their metals.
+const explodeState = { amount: 0, animation: null };
+let explodeOrder = null;
+function layerExplodeOffset(meta) {
+  if (!explodeState.amount || !meta || Number(meta.base) < 0) return 0;
+  if (!explodeOrder) {
+    const layers = [...layerMeta.values()].filter((entry) => Number(entry.base) >= 0 && !isAuxiliaryLayer(entry) && !layerIsConnector(entry.name))
+      .sort((first, second) => Number(first.base) - Number(second.base));
+    const top = layers.reduce((maximum, entry) => Math.max(maximum, Number(entry.base) + layerThickness(entry)), 0);
+    const pitch = layers.length ? top / layers.length : 1;
+    explodeOrder = { pitch, index: new Map() };
+    let rank = 0;
+    let previousBase = -Infinity;
+    for (const entry of layers) {
+      if (Number(entry.base) > previousBase + 1e-9) { rank += 1; previousBase = Number(entry.base); }
+      explodeOrder.index.set(entry.name, rank);
+    }
+  }
+  let rank = explodeOrder.index.get(meta.name);
+  if (rank === undefined) {
+    // A via / contact sits between metals: half a step above the metal below it.
+    let below = 0;
+    for (const [name, value] of explodeOrder.index) if (Number(layerMeta.get(name)?.base) <= Number(meta.base) + 1e-9) below = Math.max(below, value);
+    rank = below + 0.5;
+    explodeOrder.index.set(meta.name, rank);
+  }
+  return rank * explodeOrder.pitch * explodeState.amount;
+}
+
+function updateExplodeControl() {
+  const input = byId('explodeScale');
+  if (input && Number(input.value) !== explodeState.amount) input.value = String(explodeState.amount);
+  const value = byId('explodeValue');
+  if (value) value.textContent = explodeState.amount ? `${explodeState.amount.toFixed(1)}×` : 'Off';
+  byId('explodeBtn')?.setAttribute('aria-pressed', String(explodeState.amount > 0));
+}
+
+function setExplode(amount, commit = true) {
+  explodeState.amount = clamp(Number(amount) || 0, 0, 4);
+  explodeOrder = null;
+  stackHeightMemo = { layers: null, meta: null, z: NaN, value: 1 };
+  updateExplodeControl();
+  screenOverlayDirty = true;
+  if (!currentData) return;
+  if (commit) commitLayerTransforms();
+  else scheduleLayerTransformPreview();
+}
+
+// One-shot animation (≤ 0.6 s, none with reduced motion), then a normal commit.
+function toggleExplode() {
+  if (!currentData) return;
+  const from = explodeState.amount;
+  const to = from > 0 ? 0 : 1.6;
+  if (explodeState.animation) cancelAnimationFrame(explodeState.animation);
+  if (prefersReducedMotion()) {
+    const relative = controls.target.y / Math.max(1e-9, stackHeight());
+    setExplode(to, true);
+    const delta = relative * stackHeight() - controls.target.y;
+    controls.target.y += delta; camera.position.y += delta; controls.update(); requestRender();
+    return;
+  }
+  const startedAt = performance.now();
+  // Keep the framing: the orbit target (and camera) rise with the stack.
+  const relativeTarget = controls.target.y / Math.max(1e-9, stackHeight());
+  const follow = () => {
+    const delta = relativeTarget * stackHeight() - controls.target.y;
+    controls.target.y += delta;
+    camera.position.y += delta;
+    controls.update();
+  };
+  const step = () => {
+    const t = Math.min(1, (performance.now() - startedAt) / 600);
+    const eased = t < 0.5 ? 2 * t * t : 1 - Math.pow(-2 * t + 2, 2) / 2;
+    explodeState.animation = t < 1 ? requestAnimationFrame(step) : null;
+    setExplode(from + (to - from) * eased, t >= 1);
+    follow();
+  };
+  explodeState.animation = requestAnimationFrame(step);
+}
+
+// Layer side labels (name + height span) at the left edge of the layout while exploded.
+function layerSideLabelCandidates() {
+  if (!explodeState.amount || !currentData || !currentBounds) return [];
+  const list = [];
+  for (const [name, meta] of layerMeta) {
+    if (layerVisibility.get(name) === false || isAuxiliaryLayer(meta) || Number(meta.base) < 0) continue;
+    if (!routingLayerGroups.has(name) && !connectorLayerGroups.has(name)) continue;
+    const y = layerBaseY(name) + layerVisualHeight(name) / 2;
+    const point = projectToViewport(new THREE.Vector3(worldX(currentBounds.minX) - currentBounds.sizeX * 0.04, y, worldZ(currentBounds.centerY)));
+    if (point.behind) continue;
+    const text = `${displayLayerName(meta)} · ${fmt(Number(meta.base))}–${fmt(Number(meta.base) + layerThickness(meta))} um`;
+    list.push({ x: point.x - estimateTextWidth(text, 10.5) / 2 - 8, y: point.y, width: estimateTextWidth(text, 10.5), height: 14, priority: 100 - Number(meta.base), text, layer: name });
+  }
+  return list;
+}
+
+// ---- named view bookmarks -----------------------------------------------------------------------
+const BOOKMARK_KEY = 'vl3d.viewBookmarks.v1';
+function readBookmarks() {
+  try { const saved = JSON.parse(localStorage.getItem(BOOKMARK_KEY) || '{}'); return Array.isArray(saved?.[currentLayoutKey()]) ? saved[currentLayoutKey()] : []; } catch { return []; }
+}
+
+function writeBookmarks(list) {
+  try {
+    const saved = JSON.parse(localStorage.getItem(BOOKMARK_KEY) || '{}') || {};
+    saved[currentLayoutKey()] = list.slice(0, 30);
+    localStorage.setItem(BOOKMARK_KEY, JSON.stringify(saved));
+  } catch {}
+}
+
+const round = (value) => Math.round(Number(value) * 1e4) / 1e4;
+function captureViewState(name = '') {
+  return {
+    name,
+    camera: { position: camera.position.toArray().map(round), target: controls.target.toArray().map(round), fov: camera.fov },
+    zScale: Number(zScale?.value || 1),
+    explode: explodeState.amount,
+    hiddenLayers: currentData ? currentData.layers.map((layer) => normalizedLayerName(layer.name)).filter((layer) => layerVisibility.get(layer) === false) : [],
+    nets: netRoots.length ? [...netRoots] : [...selectedNetKeys].slice(0, 64),
+    modules: [...selectedHierarchyPaths].slice(0, 64),
+    pin: selectedRenderRecord?.kind === 'pin' ? selectedRenderRecord.pin.figureIndex : null,
+    section: sectionState.enabled ? { angleDeg: round(sectionState.angleDeg), offset: round(sectionOffset()), flip: sectionState.flip, ghost: sectionState.ghost } : null,
+    isolate: isolateState ? { mode: isolateState.mode, path: isolateState.path } : null,
+  };
+}
+
+function applyViewState(state) {
+  if (!state || !currentData || !currentIndex) return false;
+  cancelCameraFlight();
+  rememberView();
+  if (Number.isFinite(Number(state.zScale)) && zScale && Number(zScale.value) !== Number(state.zScale)) { zScale.value = String(state.zScale); updateZScaleLabel(); }
+  explodeState.amount = clamp(Number(state.explode) || 0, 0, 4);
+  explodeOrder = null;
+  stackHeightMemo = { layers: null, meta: null, z: NaN, value: 1 };
+  updateExplodeControl();
+  if (Array.isArray(state.hiddenLayers)) {
+    const hidden = new Set(state.hiddenLayers.map(normalizedLayerName));
+    layerSoloState = null;
+    for (const layer of currentData.layers) {
+      const name = normalizedLayerName(layer.name);
+      if ((layerVisibility.get(name) === false) !== hidden.has(name)) updateLayerVisibility(name, !hidden.has(name));
+    }
+    updateLayerPanel();
+  }
+  cancelPhysicalTrace(true);
+  selectedHierarchyPaths = new Set((state.modules || []).filter((path) => path === currentIndex.rootPath || currentIndex.instancesByPath.has(path)));
+  selectedInstancePath = [...selectedHierarchyPaths].at(-1) || '';
+  setNetRoots((state.nets || []).filter((key) => currentIndex.shapesByNet.has(key) || currentIndex.netGraph.has(key)));
+  selectedRenderRecord = null;
+  if (Number.isInteger(state.pin)) {
+    const pin = currentIndex.pins.find((candidate) => candidate.figureIndex === state.pin);
+    if (pin) { selectedInstancePath = pin.hierPath; selectedRenderRecord = pinRenderRecord(pin); }
+  }
+  isolateState = state.isolate?.path && currentIndex.instancesByPath.has(state.isolate.path)
+    ? { mode: state.isolate.mode === 'hide' ? 'hide' : 'only', path: state.isolate.path, paths: new Set([state.isolate.path]) } : null;
+  focusDim = selectionFilterActive();
+  forceFullColorRefresh = true;
+  if (state.section) setSection({ enabled: true, angleDeg: Number(state.section.angleDeg) || 0, offset: Number(state.section.offset), flip: Boolean(state.section.flip), ghost: state.section.ghost !== false }, { quiet: true });
+  else setSection({ enabled: false }, { quiet: true });
+  commitLayerTransforms();
+  rebuildPinMarkers();
+  renderNetLegend();
+  updateAllColors();
+  const position = state.camera?.position, target = state.camera?.target;
+  if (Array.isArray(position) && Array.isArray(target) && position.length === 3 && target.length === 3) {
+    if (Number.isFinite(Number(state.camera.fov)) && fovScale) { fovScale.value = String(state.camera.fov); camera.fov = Number(state.camera.fov); camera.updateProjectionMatrix(); if (fovValue) fovValue.textContent = `${camera.fov}°`; }
+    camera.position.fromArray(position.map(Number));
+    controls.target.fromArray(target.map(Number));
+    controls.syncFromCamera();
+    controls.update();
+  }
+  requestRender();
+  return true;
+}
+
+function encodeViewState(state) {
+  const json = JSON.stringify({ ...state, name: undefined });
+  return btoa(unescape(encodeURIComponent(json))).replace(/\+/g, '-').replace(/\//g, '_').replace(/=+$/, '');
+}
+
+function decodeViewState(text) {
+  try {
+    const base64 = String(text).replace(/-/g, '+').replace(/_/g, '/');
+    return JSON.parse(decodeURIComponent(escape(atob(base64 + '==='.slice((base64.length + 3) % 4)))));
+  } catch { return null; }
+}
+
+function renderBookmarkList() {
+  const list = byId('bookmarkList');
+  if (!list) return;
+  list.textContent = '';
+  const bookmarks = readBookmarks();
+  if (!bookmarks.length) {
+    const empty = document.createElement('p');
+    empty.className = 'list-note';
+    empty.textContent = currentData ? 'No saved views for this layout yet.' : 'Open a layout first.';
+    list.append(empty);
+  }
+  bookmarks.forEach((bookmark, index) => {
+    const row = document.createElement('div');
+    row.className = 'bookmark-row';
+    const open = document.createElement('button');
+    open.type = 'button';
+    open.className = 'bookmark-open';
+    open.textContent = bookmark.name || `View ${index + 1}`;
+    open.title = 'Restore camera, selection, layer visibility and section';
+    open.addEventListener('click', () => { applyViewState(bookmark); pickInfo.textContent = `Restored view ${bookmark.name}`; });
+    const link = document.createElement('button');
+    link.type = 'button';
+    link.textContent = 'Link';
+    link.title = 'Copy a URL that opens this layout in this view';
+    link.addEventListener('click', () => copyText(viewUrl(bookmark)));
+    const remove = document.createElement('button');
+    remove.type = 'button';
+    remove.textContent = '×';
+    remove.setAttribute('aria-label', `Delete view ${bookmark.name}`);
+    remove.addEventListener('click', () => { writeBookmarks(readBookmarks().filter((_, other) => other !== index)); renderBookmarkList(); });
+    row.append(open, link, remove);
+    list.append(row);
+  });
+}
+
+function viewUrl(state) {
+  const url = new URL(window.location.href);
+  url.searchParams.set('viewState', encodeViewState(state));
+  const key = currentLayoutKey();
+  if (pendingExampleId || currentExampleId) url.searchParams.set('example', currentExampleId || pendingExampleId);
+  else if (key && !currentSourceName.startsWith('local/') && currentData?.library && currentData?.cell && layoutCatalog.has(key)) {
+    url.searchParams.set('library', currentData.library); url.searchParams.set('cell', currentData.cell); url.searchParams.set('view', currentData.view || 'layout');
+  }
+  return url.toString();
+}
+
+// ---- examples menu ------------------------------------------------------------------------------
+// The local server lists the bundled examples (GET /api/examples); a static deployment falls back to
+// this list. `?example=<id>` opens one directly (the old Open example button keeps its behaviour).
+const BUILTIN_EXAMPLES = [
+  { id: 'physical-trace', name: 'Physical trace demo', description: 'Two-level routing with pins; physical tracing through vias' },
+  { id: 'octagon-inductor', name: 'Octagon inductor', description: 'Spiral inductor with an underpass, for the EM overlay and sections' },
+  { id: 'twin-coils', name: 'Twin coils', description: 'Two coupled coils (transformer-like)' },
+  { id: 'hierarchy-demo', name: 'Hierarchy demo', description: 'Repeated masters, scoped nets and external connections' },
+  { id: 'pin-annotation-layout', name: 'Pin annotation layout', description: 'Stream-style layout without pins (annotate pins to trace)' },
+];
+let exampleList = null;
+let currentExampleId = '';
+let pendingExampleId = '';
+
+async function loadExampleList() {
+  if (exampleList) return exampleList;
+  try {
+    const response = await fetch(new URL('../../api/examples', import.meta.url), { cache: 'no-store' });
+    if (!response.ok) throw codedError('E8006', `Example list unavailable (${response.status})`);
+    const payload = await response.json();
+    exampleList = Array.isArray(payload?.examples) && payload.examples.length ? payload.examples : BUILTIN_EXAMPLES;
+  } catch {
+    exampleList = BUILTIN_EXAMPLES;
+  }
+  return exampleList;
+}
+
+async function renderExampleMenu(menu) {
+  const list = await loadExampleList();
+  menu.textContent = '';
+  for (const example of list) {
+    const button = document.createElement('button');
+    button.type = 'button';
+    button.setAttribute('role', 'menuitem');
+    button.dataset.exampleId = example.id;
+    button.innerHTML = `<strong>${escapeHtml(example.name || example.id)}</strong><span>${escapeHtml(example.description || '')}</span>`;
+    button.addEventListener('click', () => { closeExampleMenus(); loadExample(example.id); });
+    menu.append(button);
+  }
+}
+
+function closeExampleMenus() {
+  for (const menu of document.querySelectorAll('.example-menu')) menu.hidden = true;
+  for (const button of document.querySelectorAll('[data-example-menu]')) button.setAttribute('aria-expanded', 'false');
+}
+
+async function loadExample(id) {
+  if (id === 'physical-trace') { currentExampleId = id; return loadPublicExample(); }
+  closeLibraryDialog();
+  const key = `example/${id}`;
+  const generation = beginLayoutLoad(key);
+  const startedAt = performance.now();
+  const controller = new AbortController(); loadController = controller;
+  pendingExampleId = id;
+  showLoading(`Opening example ${id}…`);
+  try {
+    const response = await fetch(new URL(`../../api/examples/${encodeURIComponent(id)}`, import.meta.url), { signal: controller.signal });
+    if (!response.ok) throw responseError(await response.json().catch(() => ({})), `Example ${id} is unavailable`);
+    const raw = await response.json();
+    if (generation !== loadGeneration || controller.signal.aborted) return false;
+    const done = await activateLayout(raw, `${id}.json`, generation, startedAt);
+    if (done) currentExampleId = id;
+    return done;
+  } catch (error) {
+    if (generation !== loadGeneration || error?.name === 'AbortError') return false;
+    showLoadIssue(errorDetails(error).code ? error : codedError('E8006', `Example request failed: ${error.message}`, error)); return false;
+  } finally { pendingExampleId = ''; if (generation === loadGeneration) hideLoading(); finishLayoutLoad(generation, key); }
+}
+
+// `?viewState=` (a copied view link): applied once, after the first layout of the page loaded.
+let requestedViewStateApplied = false;
+function applyRequestedViewState() {
+  if (requestedViewStateApplied || !params.get('viewState') || !currentData) return;
+  requestedViewStateApplied = true;
+  const state = decodeViewState(params.get('viewState'));
+  if (state) applyViewState(state);
+}
+
+// ---- keyboard help ------------------------------------------------------------------------------
+function openKeyHelp() {
+  const dialog = byId('keyHelpDialog');
+  if (!dialog) return;
+  if (typeof dialog.showModal === 'function') dialog.showModal(); else dialog.hidden = false;
+  dialog.querySelector('button')?.focus();
+}
+
+function bindViewTools() {
+  byId('explodeScale')?.addEventListener('input', (event) => setExplode(event.target.value, false));
+  byId('explodeScale')?.addEventListener('change', (event) => setExplode(event.target.value, true));
+  byId('explodeBtn')?.addEventListener('click', toggleExplode);
+  byId('keyHelpBtn')?.addEventListener('click', openKeyHelp);
+  byId('closeKeyHelpBtn')?.addEventListener('click', () => byId('keyHelpDialog')?.close?.());
+  byId('saveBookmarkBtn')?.addEventListener('click', () => {
+    if (!currentData) return;
+    const input = byId('bookmarkName');
+    const name = (input?.value || '').trim() || `View ${readBookmarks().length + 1}`;
+    writeBookmarks([captureViewState(name), ...readBookmarks().filter((bookmark) => bookmark.name !== name)]);
+    if (input) input.value = '';
+    renderBookmarkList();
+    pickInfo.textContent = `Saved view ${name}`;
+  });
+  byId('bookmarkName')?.addEventListener('keydown', (event) => { if (event.key === 'Enter') { event.preventDefault(); byId('saveBookmarkBtn')?.click(); } });
+  byId('copyViewLinkBtn')?.addEventListener('click', () => { if (currentData) copyText(viewUrl(captureViewState('link'))); });
+  byId('bookmarksPanel')?.addEventListener('toggle', renderBookmarkList);
+  for (const button of document.querySelectorAll('[data-example-menu]')) {
+    const menu = byId(button.dataset.exampleMenu);
+    if (!menu) continue;
+    button.addEventListener('click', async (event) => {
+      event.stopPropagation();
+      const open = menu.hidden;
+      closeExampleMenus();
+      if (!open) return;
+      await renderExampleMenu(menu);
+      menu.hidden = false;
+      button.setAttribute('aria-expanded', 'true');
+      menu.querySelector('button')?.focus();
+    });
+    menu.addEventListener('keydown', (event) => {
+      const buttons = [...menu.querySelectorAll('button')];
+      const index = buttons.indexOf(document.activeElement);
+      if (event.key === 'Escape') { event.preventDefault(); event.stopPropagation(); closeExampleMenus(); button.focus(); }
+      else if (event.key === 'ArrowDown' || event.key === 'ArrowUp') { event.preventDefault(); buttons[(index + (event.key === 'ArrowDown' ? 1 : -1) + buttons.length) % buttons.length]?.focus(); }
+    });
+  }
+  window.addEventListener('click', (event) => { if (!event.target.closest?.('.example-menu, [data-example-menu]')) closeExampleMenus(); });
+}
+
+// ---- Selection outline (static frames only) -----------------------------------------------------
+// Selected / previewed records carry a mask flag next to their colour. On a still frame with a
+// selection, the layout surfaces are drawn once more into a mask target (same materials, a uniform
+// switches them to "write the flag") and a full-screen pass draws a crisp outline plus a short halo
+// where the mask ends. Nothing runs while moving or without a selection.
+const OUTLINE_KEY = 'vl3d.outline.v1';
+const outlineUniforms = { maskPass: { value: 0 } };
+let outlineEnabled = (() => { try { return localStorage.getItem(OUTLINE_KEY) !== 'off'; } catch { return true; } })();
+let outlineTarget = null;
+let outlineQuad = null;
+const outlineSize = new THREE.Vector2();
+const outlineClear = new THREE.Color();
+let lastOutlineMs = 0;
+
+function outlineWanted() {
+  return outlineEnabled && !fastMode && Boolean(currentData)
+    && (selectedNetKeys.size > 0 || selectedPhysicalShapeIndices.size > 0 || (selectedHierarchyPaths.size > 0 && !selectedHierarchyPaths.has(currentIndex?.rootPath))
+      || (selectedRenderRecord && selectedRenderRecord.kind !== 'pin') || previewRecords.size > 0);
+}
+
+function outlineMaterial() {
+  if (outlineQuad) return outlineQuad;
+  const material = new THREE.ShaderMaterial({
+    transparent: true, depthTest: false, depthWrite: false, toneMapped: false,
+    uniforms: { tMask: { value: null }, texel: { value: new THREE.Vector2() }, lineColor: { value: new THREE.Color() }, glow: { value: 0.55 } },
+    vertexShader: 'varying vec2 vUv; void main() { vUv = uv; gl_Position = vec4(position.xy, 0.0, 1.0); }',
+    fragmentShader: `
+      uniform sampler2D tMask; uniform vec2 texel; uniform vec3 lineColor; uniform float glow; varying vec2 vUv;
+      void main() {
+        float center = texture2D(tMask, vUv).r;
+        float nearMax = 0.0; float farSum = 0.0;
+        for (int i = 0; i < 8; i++) {
+          float angle = float(i) * 0.7853982;
+          vec2 direction = vec2(cos(angle), sin(angle));
+          nearMax = max(nearMax, texture2D(tMask, vUv + direction * texel * 1.6).r);
+          farSum += texture2D(tMask, vUv + direction * texel * 4.5).r;
+        }
+        float edge = nearMax * (1.0 - center);
+        float halo = farSum / 8.0 * (1.0 - center) * glow;
+        float alpha = max(edge * 0.95, halo * 0.55);
+        if (alpha < 0.01) discard;
+        gl_FragColor = vec4(lineColor, alpha);
+        #include <colorspace_fragment>
+      }`,
+  });
+  const mesh = new THREE.Mesh(new THREE.PlaneGeometry(2, 2), material);
+  mesh.frustumCulled = false;
+  const quadScene = new THREE.Scene();
+  quadScene.add(mesh);
+  outlineQuad = { material, scene: quadScene, camera: new THREE.OrthographicCamera(-1, 1, 1, -1, 0, 1) };
+  return outlineQuad;
+}
+
+function renderSelectionOutline() {
+  if (!outlineWanted()) return;
+  const startedAt = performance.now();
+  renderer.getDrawingBufferSize(outlineSize);
+  const width = Math.max(1, Math.round(outlineSize.x)), height = Math.max(1, Math.round(outlineSize.y));
+  if (!outlineTarget) outlineTarget = new THREE.WebGLRenderTarget(width, height, { depthBuffer: true });
+  else if (outlineTarget.width !== width || outlineTarget.height !== height) outlineTarget.setSize(width, height);
+  const hidden = [];
+  for (const child of scene.children) {
+    if (child !== layoutRoot && child.visible && !child.isLight && !child.isCamera) { child.visible = false; hidden.push(child); }
+  }
+  for (const object of [instanceRoot, pinRoot, ...edgeObjects]) if (object.visible) { object.visible = false; hidden.push(object); }
+  // Only batches that hold selected records are drawn (no occluders), so the outline also traces
+  // selected parts hidden behind other metal, and the pass costs a few draw calls.
+  let flagged = 0;
+  for (const batch of [...surfaceBatches, ...polygonBatches, ...connectorBatches]) {
+    if (!batch.mesh) continue;
+    if (!batch.flagCount) { if (batch.mesh.visible) { batch.mesh.visible = false; hidden.push(batch.mesh); } } else flagged += 1;
+  }
+  if (!flagged) { for (const object of hidden) object.visible = true; return; }
+  renderer.getClearColor(outlineClear);
+  const clearAlpha = renderer.getClearAlpha();
+  const autoClear = renderer.autoClear;
+  outlineUniforms.maskPass.value = 1;
+  try {
+    renderer.setRenderTarget(outlineTarget);
+    renderer.setClearColor(0x000000, 1);
+    renderer.clear(true, true, false);
+    renderer.render(scene, camera);
+    lastRenderCalls += renderer.info.render.calls;
+  } finally {
+    outlineUniforms.maskPass.value = 0;
+    renderer.setRenderTarget(null);
+    renderer.setClearColor(outlineClear, clearAlpha);
+    for (const object of hidden) object.visible = true;
+  }
+  const quad = outlineMaterial();
+  const ratio = renderer.getPixelRatio();
+  quad.material.uniforms.tMask.value = outlineTarget.texture;
+  quad.material.uniforms.texel.value.set(ratio / width, ratio / height);
+  quad.material.uniforms.lineColor.value.set(themeSelect?.value === 'light' ? 0x1b2430 : 0xfff6d5);
+  renderer.autoClear = false;
+  try { renderer.render(quad.scene, quad.camera); } finally { renderer.autoClear = autoClear; }
+  lastOutlineMs = performance.now() - startedAt;
+}
+
+// Compiles the outline shader and allocates its target in idle time after a load, so the first
+// selection does not pay for them.
+// Prepares the outline pass in idle time (after a load and after every resize or quality change):
+// links its shader, sizes the mask target to the drawing buffer and binds it once, so the first
+// selected frame does not pay for program linking or a target (re)allocation.
+let outlineWarmupPending = false;
+function scheduleOutlineWarmup() {
+  if (!outlineEnabled || outlineWarmupPending) return;
+  outlineWarmupPending = true;
+  const idle = window.requestIdleCallback ? (callback) => window.requestIdleCallback(callback, { timeout: 3000 }) : (callback) => window.setTimeout(callback, 200);
+  idle(() => {
+    outlineWarmupPending = false;
+    if (!currentData) return;
+    // The motion preview renders at a lower pixel ratio: size the target for the resting frame.
+    if (fastMode || controls.isInteracting()) { window.setTimeout(scheduleOutlineWarmup, 400); return; }
+    const quad = outlineMaterial();
+    renderer.getDrawingBufferSize(outlineSize);
+    const width = Math.max(1, Math.round(outlineSize.x)), height = Math.max(1, Math.round(outlineSize.y));
+    const fresh = !outlineTarget || outlineTarget.width !== width || outlineTarget.height !== height || !outlineQuad.warmed;
+    if (!fresh) return;
+    if (!outlineTarget) outlineTarget = new THREE.WebGLRenderTarget(width, height, { depthBuffer: true });
+    else if (outlineTarget.width !== width || outlineTarget.height !== height) outlineTarget.setSize(width, height);
+    quad.material.uniforms.tMask.value = outlineTarget.texture;
+    renderer.compile(quad.scene, quad.camera);
+    const clearColor = renderer.getClearColor(new THREE.Color());
+    const clearAlpha = renderer.getClearAlpha();
+    renderer.setRenderTarget(outlineTarget);
+    renderer.setClearColor(0x000000, 1);
+    renderer.clear(true, true, false);
+    // One real mask pass (nothing is flagged yet, so the mask stays empty) exercises the
+    // render-to-target path of the layout materials.
+    const hidden = [];
+    for (const child of scene.children) if (child !== layoutRoot && child.visible && !child.isLight && !child.isCamera) { child.visible = false; hidden.push(child); }
+    for (const object of [instanceRoot, pinRoot, ...edgeObjects]) if (object.visible) { object.visible = false; hidden.push(object); }
+    outlineUniforms.maskPass.value = 1;
+    try { renderer.render(scene, camera); } finally { outlineUniforms.maskPass.value = 0; for (const object of hidden) object.visible = true; }
+    // One real draw of the outline pass (into a 1x1 scratch target; the empty mask discards every
+    // fragment) links the program and binds the mask texture.
+    const scratch = new THREE.WebGLRenderTarget(1, 1, { depthBuffer: false });
+    renderer.setRenderTarget(scratch);
+    renderer.render(quad.scene, quad.camera);
+    renderer.setRenderTarget(null);
+    scratch.dispose();
+    renderer.setClearColor(clearColor, clearAlpha);
+    quad.warmed = true;
+  });
+}
+
+// Layered ghost: when the rest of the layout is faded around a selection, upper metals keep more of
+// their colour and their outlines than lower layers and vias, so the frame of the layout stays.
+let ghostLevels = null;
+function ghostAmount(layer, fill) {
+  if (!ghostLevels || ghostLevels.meta !== layerMeta) {
+    const metals = [...layerMeta.values()].filter((entry) => !isAuxiliaryLayer(entry) && !layerIsConnector(entry.name) && Number(entry.base) >= 0)
+      .sort((first, second) => Number(first.base) - Number(second.base));
+    const rank = new Map(metals.map((entry, index) => [entry.name, metals.length > 1 ? index / (metals.length - 1) : 1]));
+    ghostLevels = { meta: layerMeta, rank };
+  }
+  const name = normalizedLayerName(layer || '');
+  const rank = ghostLevels.rank.get(name);
+  // Vias/contacts/aux layers fade most; the top metal least. Outlines fade less than fills.
+  const base = rank === undefined ? 0.8 : 0.74 - 0.22 * rank;
+  return fill ? base : base - 0.18;
+}
+
+// Depth shading: lower layers slightly darker than upper ones (material tint per layer batch).
+const DEPTH_SHADING_KEY = 'vl3d.depthShading.v1';
+let depthShadingEnabled = (() => { try { return localStorage.getItem(DEPTH_SHADING_KEY) !== 'off'; } catch { return true; } })();
+function layerDepthTint(layerName, target) {
+  target.copy(surfaceTintColor);
+  if (!depthShadingEnabled) return target;
+  if (!ghostLevels || ghostLevels.meta !== layerMeta) ghostAmount('', true);
+  const rank = ghostLevels.rank.get(normalizedLayerName(layerName || ''));
+  const factor = rank === undefined ? 0.9 : 0.8 + 0.2 * rank;
+  return target.multiplyScalar(factor);
+}
+
+function applyDepthShading() {
+  for (const batch of [...surfaceBatches, ...polygonBatches, ...connectorBatches]) {
+    const material = batch.mesh?.material;
+    if (material && surfaceMaterials.has(material)) layerDepthTint(batch.layer, material.color);
+  }
+  requestRender();
+}
+
+// ---- hierarchy hover preview and breadcrumb -------------------------------------------------------
+let hierarchyHoverFrame = null;
+function bindHierarchyPreview() {
+  if (!hierarchyList) return;
+  hierarchyList.addEventListener('pointerover', (event) => {
+    const row = event.target.closest?.('.hierarchy-row');
+    const path = row?.dataset.path;
+    if (!path || path === currentIndex?.rootPath) return;
+    if (hierarchyHoverFrame) cancelAnimationFrame(hierarchyHoverFrame);
+    hierarchyHoverFrame = requestAnimationFrame(() => { hierarchyHoverFrame = null; setPreview({ kind: 'module', paths: new Set([path]) }); });
+  });
+  hierarchyList.addEventListener('pointerleave', () => {
+    if (hierarchyHoverFrame) cancelAnimationFrame(hierarchyHoverFrame);
+    hierarchyHoverFrame = null;
+    if (previewTarget?.kind === 'module') setPreview(null);
+  });
+  hierarchyList.addEventListener('focusin', (event) => {
+    const path = event.target.closest?.('.hierarchy-row')?.dataset.path;
+    if (path && path !== currentIndex?.rootPath) setPreview({ kind: 'module', paths: new Set([path]) });
+  });
+  hierarchyList.addEventListener('focusout', () => { if (previewTarget?.kind === 'module') setPreview(null); });
+  hierarchyList.addEventListener('click', () => { if (previewTarget?.kind === 'module') setPreview(null); });
+  const outline = byId('outlineToggle');
+  if (outline) {
+    outline.checked = outlineEnabled;
+    outline.addEventListener('change', () => { outlineEnabled = outline.checked; try { localStorage.setItem(OUTLINE_KEY, outlineEnabled ? 'on' : 'off'); } catch {} requestRender(); });
+  }
+  const depth = byId('depthShadingToggle');
+  if (depth) {
+    depth.checked = depthShadingEnabled;
+    depth.addEventListener('change', () => { depthShadingEnabled = depth.checked; try { localStorage.setItem(DEPTH_SHADING_KEY, depthShadingEnabled ? 'on' : 'off'); } catch {} applyDepthShading(); });
+  }
+}
+
+function renderBreadcrumb() {
+  const nav = byId('selectionBreadcrumb');
+  if (!nav) return;
+  const path = selectedRenderRecord?.kind === 'pin' ? selectedRenderRecord.pin.hierPath
+    : selectedInstancePath || selectedRenderRecord?.hierPath || '';
+  nav.textContent = '';
+  nav.hidden = !path || !currentIndex;
+  if (nav.hidden) return;
+  const parts = path.split('/');
+  parts.forEach((part, index) => {
+    const prefix = parts.slice(0, index + 1).join('/');
+    if (index) nav.append(Object.assign(document.createElement('span'), { className: 'crumb-sep', textContent: '›' }));
+    const button = document.createElement('button');
+    button.type = 'button';
+    button.textContent = part;
+    button.title = prefix === currentIndex.rootPath ? 'Top level' : prefix;
+    const known = prefix === currentIndex.rootPath || currentIndex.instancesByPath.has(prefix);
+    button.disabled = !known;
+    if (index === parts.length - 1) button.setAttribute('aria-current', 'true');
+    button.addEventListener('click', () => {
+      selectInstance(prefix, true);
+      const bbox = currentIndex.instancesByPath.get(prefix)?.bbox;
+      if (bbox) focusLayoutBBox(bbox, { animate: true });
+    });
+    button.addEventListener('pointerenter', () => { if (prefix !== currentIndex.rootPath) setPreview({ kind: 'module', paths: new Set([prefix]) }); });
+    button.addEventListener('pointerleave', () => { if (previewTarget?.kind === 'module') setPreview(null); });
+    nav.append(button);
+  });
+}
+
+// ---- Unified find: pins, modules, nets, text labels, layers and masters from one box ----------
+// Rows are entries from search-index.js. Arrow keys / pointer hover preview the active row in 3D
+// (no selection change, no camera move); Enter selects and flies; Ctrl/Cmd+Enter or the row's "+"
+// adds a net or module to the selection; Escape removes the preview and closes the list.
 let findMatches = [];
 let findActive = -1;
-const FIND_KIND_LABEL = { pin: 'Pin', module: 'Module', net: 'Net' };
+let findExpanded = new Set();
+let findLastResult = null;
+let findShowingRecents = false;
+const FIND_KIND_LABEL = { pin: 'Pin', module: 'Module', net: 'Net', label: 'Text', layer: 'Layer', master: 'Master' };
+const FIND_KIND_PLURAL = { pin: 'pins', module: 'modules', net: 'nets', label: 'labels', layer: 'layers', master: 'masters' };
+const FIND_RECENT_KEY = 'vl3d.findRecent.v1';
 
-function closeFindResults() {
+function readFindRecents() {
+  try {
+    const saved = JSON.parse(localStorage.getItem(FIND_RECENT_KEY) || '{}');
+    const list = saved?.[currentLayoutKey()];
+    return Array.isArray(list) ? list : [];
+  } catch { return []; }
+}
+
+function rememberFindEntry(entry) {
+  try {
+    const saved = JSON.parse(localStorage.getItem(FIND_RECENT_KEY) || '{}') || {};
+    const key = currentLayoutKey();
+    saved[key] = pushRecent(saved[key], entry, 8);
+    // Keep the store small: at most 24 layouts.
+    const keys = Object.keys(saved);
+    if (keys.length > 24) for (const old of keys.slice(0, keys.length - 24)) delete saved[old];
+    localStorage.setItem(FIND_RECENT_KEY, JSON.stringify(saved));
+  } catch {}
+}
+
+function searchExtras() {
+  const masters = new Map();
+  for (const instance of currentData?.instances || []) {
+    const key = masterIdentity(instance.master);
+    if (!key) continue;
+    const record = masters.get(key) || { key, cell: instance.master.cell, library: instance.master.library || '', count: 0 };
+    record.count += 1;
+    masters.set(key, record);
+  }
+  return {
+    labels: layoutLabels(),
+    layers: (currentData?.layers || []).map((layer) => ({ name: layer.name, shapeCount: (layer.shapeCount || 0) + (layer.connectorCount || 0), alias: displayLayerName(layer) })),
+    masters: [...masters.values()],
+  };
+}
+
+function closeFindResults(restorePreview = true) {
   findMatches = [];
   findActive = -1;
+  findShowingRecents = false;
   if (findResults) { findResults.hidden = true; findResults.textContent = ''; }
   findInput?.setAttribute('aria-expanded', 'false');
   findInput?.removeAttribute('aria-activedescendant');
+  if (restorePreview) setPreview(null);
+}
+
+function highlightedName(entry, query) {
+  const name = String(entry.name);
+  const ranges = query ? matchRanges(entry, query) : [];
+  if (!ranges.length) return escapeHtml(name);
+  let html = '';
+  let cursor = 0;
+  for (const [start, end] of ranges) {
+    html += escapeHtml(name.slice(cursor, start)) + `<mark>${escapeHtml(name.slice(start, end))}</mark>`;
+    cursor = end;
+  }
+  return html + escapeHtml(name.slice(cursor));
+}
+
+function findEntryDetail(entry) {
+  if (!entry.detail) return '';
+  if (entry.kind === 'net') return ` · ${entry.detail} shapes`;
+  if (entry.kind === 'label') return ` · ${entry.detail}`;
+  return ` · ${entry.detail}`;
 }
 
 function renderFindResults() {
   if (!findResults) return;
   findResults.textContent = '';
+  const result = findLastResult;
+  const query = result?.query;
+  if (findShowingRecents) {
+    const head = document.createElement('div');
+    head.className = 'find-head';
+    head.textContent = 'Recent';
+    findResults.append(head);
+  } else if (result) {
+    const head = document.createElement('div');
+    head.className = 'find-head';
+    const parts = SEARCH_KINDS.filter((kind) => result.counts[kind]).map((kind) => `${result.counts[kind]} ${result.counts[kind] === 1 ? FIND_KIND_PLURAL[kind].replace(/s$/, '') : FIND_KIND_PLURAL[kind]}`);
+    head.innerHTML = `<span>${result.total ? `${result.total}${result.capped ? '+' : ''} match${result.total === 1 ? '' : 'es'}` : 'No match'}${parts.length ? ` · ${escapeHtml(parts.join(' · '))}` : ''}</span>`;
+    // "Select all": every matching net (or module) at once, e.g. n:OUT*.
+    for (const kind of ['net', 'module']) {
+      const count = result.counts[kind];
+      if (count < 2 || (result.query.kind && result.query.kind !== kind)) continue;
+      if (!result.query.kind && !result.query.wildcard) continue;
+      const all = document.createElement('button');
+      all.type = 'button';
+      all.className = 'find-select-all';
+      all.dataset.kind = kind;
+      all.textContent = `Select all ${Math.min(count, FIND_SELECT_ALL_CAP)} ${FIND_KIND_PLURAL[kind]}`;
+      all.title = `Add every matching ${kind} to the selection (Ctrl+Shift+Enter)`;
+      all.addEventListener('mousedown', (event) => event.preventDefault());
+      all.addEventListener('click', () => selectAllFindMatches(kind));
+      head.append(all);
+    }
+    findResults.append(head);
+  }
   if (!findMatches.length) {
     const empty = document.createElement('div');
     empty.className = 'find-empty';
-    empty.textContent = 'No pin, module or net matches';
+    empty.textContent = findShowingRecents ? 'No recent finds for this layout' : 'No pin, module, net or label matches. Try fewer letters, * wildcards or a prefix (p: m: n: t: l: c:).';
     findResults.append(empty);
   }
+  let previousKind = '';
   findMatches.forEach((entry, index) => {
-    const row = document.createElement('button');
-    row.type = 'button';
+    if (!findShowingRecents && result && entry.kind !== previousKind && previousKind) appendFindMore(previousKind);
+    previousKind = entry.kind;
+    const row = document.createElement('div');
     row.className = `find-row kind-${entry.kind}${index === findActive ? ' active' : ''}`;
     row.id = `find-option-${index}`;
-    row.tabIndex = -1;
     row.setAttribute('role', 'option');
     row.setAttribute('aria-selected', String(index === findActive));
-    const detail = entry.detail ? ` · ${entry.kind === 'net' ? `${entry.detail} shapes` : entry.detail}` : '';
-    row.innerHTML = `<span class="find-kind">${FIND_KIND_LABEL[entry.kind]}</span><span class="find-name">${escapeHtml(entry.name)}</span><span class="find-scope">${escapeHtml(entry.scope + detail)}</span>`;
+    const scope = escapeHtml(entry.scope + findEntryDetail(entry));
+    row.innerHTML = `<span class="find-kind">${FIND_KIND_LABEL[entry.kind]}</span><span class="find-name">${highlightedName(entry, query)}</span><span class="find-scope">${scope}</span>`;
+    if (entry.kind === 'net' || entry.kind === 'module') {
+      const add = document.createElement('button');
+      add.type = 'button';
+      add.className = 'find-add';
+      add.tabIndex = -1;
+      add.textContent = '+';
+      add.title = `Add this ${entry.kind} to the selection (Ctrl+Enter)`;
+      add.setAttribute('aria-label', `Add ${entry.name} to the selection`);
+      add.addEventListener('mousedown', (event) => event.preventDefault());
+      add.addEventListener('click', (event) => { event.stopPropagation(); activateFindEntry(entry, { additive: true, keepOpen: true }); });
+      row.append(add);
+    }
     row.addEventListener('mousedown', (event) => event.preventDefault()); // keep focus in the input
-    row.addEventListener('click', () => activateFindEntry(entry));
+    row.addEventListener('click', (event) => activateFindEntry(entry, { additive: event.ctrlKey || event.metaKey }));
+    row.addEventListener('pointerenter', () => setPreviewFromEntry(entry));
     findResults.append(row);
   });
+  if (!findShowingRecents && result && previousKind) appendFindMore(previousKind);
   findResults.hidden = false;
   findInput?.setAttribute('aria-expanded', 'true');
   if (findActive >= 0) findInput?.setAttribute('aria-activedescendant', `find-option-${findActive}`);
   else findInput?.removeAttribute('aria-activedescendant');
+  findResults.querySelector('.find-row.active')?.scrollIntoView({ block: 'nearest' });
 }
 
-function updateFindResults() {
-  if (!(findInput?.value || '').trim()) { closeFindResults(); return; }
-  findMatches = querySearchIndex(searchIndex, findInput.value, 6);
+function appendFindMore(kind) {
+  const result = findLastResult;
+  if (!result || findExpanded.has(kind) || result.query.kind) return;
+  const hidden = result.counts[kind] - (result.shown?.[kind] || 0);
+  if (hidden <= 0) return;
+  const more = document.createElement('button');
+  more.type = 'button';
+  more.className = 'find-more';
+  more.textContent = `Show ${Math.min(hidden, 194)} more ${FIND_KIND_PLURAL[kind]}`;
+  more.addEventListener('mousedown', (event) => event.preventDefault());
+  more.addEventListener('click', () => { findExpanded.add(kind); updateFindResults(false); });
+  findResults.append(more);
+}
+
+const FIND_SELECT_ALL_CAP = 500;
+let findInputFrame = null;
+function scheduleFindResults() {
+  // Coalesce fast typing to one search per frame.
+  if (findInputFrame != null) return;
+  findInputFrame = requestAnimationFrame(() => { findInputFrame = null; updateFindResults(true); });
+}
+
+function updateFindResults(resetExpansion = true) {
+  const text = (findInput?.value || '').trim();
+  if (resetExpansion) findExpanded = new Set();
+  if (!text) {
+    // An empty, focused box lists the recent finds of this layout.
+    const recents = resolveRecents(searchIndex, readFindRecents());
+    findLastResult = null;
+    findShowingRecents = true;
+    findMatches = recents;
+    findActive = recents.length ? 0 : -1;
+    if (document.activeElement === findInput && currentData) renderFindResults();
+    else closeFindResults();
+    return;
+  }
+  findShowingRecents = false;
+  const startedAt = performance.now();
+  findLastResult = searchEntries(searchIndex, text, { perKind: 6, expanded: findExpanded, maxRows: 200 });
+  lastFindMs = performance.now() - startedAt;
+  findMatches = findLastResult.items.map((item) => item.entry);
   findActive = findMatches.length ? 0 : -1;
   renderFindResults();
 }
 
-function activateFindEntry(entry) {
+function setPreviewFromEntry(entry) {
+  if (!entry || !currentIndex) { setPreview(null); return; }
+  if (entry.kind === 'net') setPreview({ kind: 'net', netKeys: traceScopedNets(currentIndex, [entry.ref]), entry });
+  else if (entry.kind === 'module') setPreview({ kind: 'module', paths: new Set([entry.ref]), entry });
+  else if (entry.kind === 'pin') setPreview({ kind: 'pin', netKeys: entry.ref.netKey ? traceScopedNets(currentIndex, [entry.ref.netKey]) : new Set(), pin: entry.ref, entry });
+  else if (entry.kind === 'master') setPreview({ kind: 'master', paths: masterPaths(entry.ref), entry });
+  else if (entry.kind === 'layer') setPreview({ kind: 'layer', layer: normalizedLayerName(entry.ref), entry });
+  else if (entry.kind === 'label') setPreview({ kind: 'label', label: entry.ref, entry });
+  else setPreview(null);
+}
+
+function masterPaths(key) {
+  const paths = new Set();
+  for (const instance of currentData?.instances || []) if (masterIdentity(instance.master) === key) paths.add(instance.hierPath);
+  return paths;
+}
+
+function moveFindActive(step) {
+  if (!findMatches.length) return;
+  findActive = (findActive + step + findMatches.length) % findMatches.length;
+  renderFindResults();
+  setPreviewFromEntry(findMatches[findActive]);
+}
+
+function activateFindEntry(entry, options = {}) {
   if (!entry || !currentIndex) return;
-  closeFindResults();
+  const additive = options.additive === true && (entry.kind === 'net' || entry.kind === 'module');
+  rememberFindEntry(entry);
+  if (!options.keepOpen) closeFindResults(false);
+  setPreview(null);
+  if (!additive && findInput && !options.keepOpen) findInput.value = entry.name;
   focusDim = true;
-  if (findInput) findInput.value = entry.name;
+  if (additive) {
+    if (entry.kind === 'net') traceNet(entry.ref, true);
+    else selectInstance(entry.ref, false);
+    if (options.keepOpen) renderFindResults();
+    return;
+  }
   // A find result is a new focus: drop the previous module/net scope so lists, frames and fades agree.
   cancelPhysicalTrace(true);
   selectedNetKeys.clear();
@@ -5713,23 +8022,80 @@ function activateFindEntry(entry) {
     traceNet(entry.ref);
     const shapes = currentIndex.shapesByNet.get(entry.ref) || [];
     if (shapes.length) focusLayoutBBox(mergeBBoxes(shapes), { animate: true });
+  } else if (entry.kind === 'label') {
+    focusDim = false;
+    showLabelFlag(entry.ref, { fly: true });
+  } else if (entry.kind === 'master') {
+    highlightedMasterKey = entry.ref;
+    if (highlightSelect) highlightSelect.value = entry.ref;
+    refreshHighlightedMasterPaths();
+    updateAllColors();
+    const boxes = [...highlightedMasterPaths].map((path) => currentIndex.instancesByPath.get(path)).filter(Boolean);
+    const bbox = mergeBBoxes(boxes);
+    if (bbox) focusLayoutBBox(bbox, { animate: true });
+  } else if (entry.kind === 'layer') {
+    focusDim = false;
+    soloLayer(normalizedLayerName(entry.ref));
   }
+}
+
+function selectAllFindMatches(kind) {
+  const text = (findInput?.value || '').trim();
+  if (!text || !currentIndex) return;
+  const entries = allMatches(searchIndex, text, kind, FIND_SELECT_ALL_CAP);
+  if (!entries.length) return;
+  closeFindResults(false);
+  setPreview(null);
+  focusDim = true;
+  cancelPhysicalTrace(true);
+  if (kind === 'net') {
+    selectedHierarchyPaths.clear();
+    setNetRoots(entries.map((entry) => entry.ref));
+    selectedInstancePath = '';
+    selectedRenderRecord = null;
+    rebuildPinMarkers();
+    revealInspector();
+    updateAllColors();
+    const shapes = [];
+    for (const entry of entries) for (const shape of currentIndex.shapesByNet.get(entry.ref) || []) shapes.push(shape);
+    const bbox = mergeBBoxes(shapes);
+    if (bbox) focusLayoutBBox(bbox, { animate: true });
+  } else {
+    selectedHierarchyPaths = new Set(entries.map((entry) => entry.ref));
+    selectedInstancePath = entries[0].ref;
+    selectedRenderRecord = null;
+    rebuildPinMarkers();
+    revealInspector();
+    updateAllColors();
+    const bbox = mergeBBoxes(entries.map((entry) => currentIndex.instancesByPath.get(entry.ref)).filter(Boolean));
+    if (bbox) focusLayoutBBox(bbox, { animate: true });
+  }
+  pickInfo.textContent = `Selected ${entries.length} matching ${FIND_KIND_PLURAL[kind]}`;
 }
 
 function bindFindBox() {
   if (!findInput) return;
-  findInput.addEventListener('input', updateFindResults);
-  findInput.addEventListener('focus', () => { if (findInput.value.trim()) updateFindResults(); });
-  findInput.addEventListener('blur', () => window.setTimeout(closeFindResults, 120));
+  findInput.addEventListener('input', scheduleFindResults);
+  findInput.addEventListener('focus', () => updateFindResults(false));
+  findInput.addEventListener('blur', () => window.setTimeout(() => { if (document.activeElement !== findInput) closeFindResults(); }, 120));
   findInput.addEventListener('keydown', (event) => {
+    if (findInputFrame != null && (event.key === 'Enter' || event.key === 'ArrowDown' || event.key === 'ArrowUp')) {
+      cancelAnimationFrame(findInputFrame);
+      findInputFrame = null;
+      updateFindResults(true);
+    }
     if (event.key === 'ArrowDown' || event.key === 'ArrowUp') {
       if (!findMatches.length) return;
       event.preventDefault();
-      findActive = (findActive + (event.key === 'ArrowDown' ? 1 : -1) + findMatches.length) % findMatches.length;
-      renderFindResults();
+      moveFindActive(event.key === 'ArrowDown' ? 1 : -1);
     } else if (event.key === 'Enter') {
       event.preventDefault();
-      activateFindEntry(findMatches[Math.max(0, findActive)]);
+      if ((event.ctrlKey || event.metaKey) && event.shiftKey) {
+        const kind = findLastResult?.counts.net ? 'net' : 'module';
+        selectAllFindMatches(kind);
+        return;
+      }
+      activateFindEntry(findMatches[Math.max(0, findActive)], { additive: event.ctrlKey || event.metaKey, keepOpen: event.ctrlKey || event.metaKey });
     } else if (event.key === 'Escape') {
       event.preventDefault();
       event.stopPropagation();
@@ -5768,6 +8134,12 @@ async function main() {
   }
   edgeDetailSelect?.addEventListener('change', updateWireframeVisibility);
   bindFindBox();
+  bindPointingUx();
+  bindSectionControls();
+  bindMinimap();
+  bindViewTools();
+  bindHierarchyPreview();
+  bindSectionHandle();
   syncNavigationControls();
   restoreRememberedSettings();
   bindEvents();
@@ -5783,6 +8155,7 @@ async function main() {
   if (requestedKey && layoutCatalog.has(requestedKey)) {
     renderCatalogOptions('', requestedKey);
     await loadSelectedCell(false);
+    applyRequestedViewState();
     return;
   }
   if (!session && requestedKey) {
@@ -5797,8 +8170,16 @@ async function main() {
       if (cellSearch) cellSearch.disabled = false;
       renderCatalogOptions('', requestedKey);
       await loadSelectedCell(false);
+      applyRequestedViewState();
       return;
     }
+  }
+  const requestedExample = params.get('example');
+  if (requestedExample && /^[a-z0-9][a-z0-9-]{0,63}$/.test(requestedExample)) {
+    hideLoading();
+    await loadExample(requestedExample);
+    applyRequestedViewState();
+    return;
   }
   if (!session) renderCatalogOptions('', '');
   hideLoading();

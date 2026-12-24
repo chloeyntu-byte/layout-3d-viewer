@@ -12,9 +12,17 @@
       <main id="viewport" aria-label="3D layout workspace" tabindex="0">
         <canvas id="scene" aria-label="Interactive 3D layout viewport"></canvas>
         <canvas id="axisOverlay" aria-hidden="true"></canvas>
-        <div id="sceneGuide" class="scene-guide"><strong>Open a layout to begin</strong><span>Load a file or OA library, then select a module and one of its pins.</span><button id="openExampleBtn" type="button">Open example</button></div>
+        <div id="sceneGuide" class="scene-guide"><strong>Open a layout to begin</strong><span>Load a file or OA library, then select a module and one of its pins.</span><span class="guide-actions"><button id="openExampleBtn" type="button">Open example</button><button id="guideExamplesBtn" type="button" data-example-menu="guideExampleMenu" aria-haspopup="menu" aria-expanded="false">More examples ▾</button></span><div id="guideExampleMenu" class="example-menu" role="menu" aria-label="Examples" hidden></div></div>
         <div id="pinPulse" class="pin-pulse" hidden aria-hidden="true"><i></i><i></i></div>
         <div id="pinAnnotation" class="pin-annotation" hidden></div>
+        <div id="netLegend" class="net-legend" aria-label="Selected nets and view filters" hidden></div>
+        <div id="screenLabels" class="screen-labels"></div>
+        <div id="offscreenArrows" class="offscreen-arrows"></div>
+        <button id="sectionHandle" class="section-handle" type="button" hidden title="Drag to move the section plane (arrow keys when focused)" aria-label="Section plane handle; arrow keys move the plane">⇔</button>
+        <div id="findPreviewMarker" class="find-preview-marker" hidden aria-hidden="true"></div>
+        <div id="hoverTip" class="hover-tip" role="tooltip" hidden></div>
+        <div id="contextMenu" class="context-menu" role="menu" aria-label="Shape actions" hidden></div>
+        <div id="minimap" class="minimap" hidden><button id="minimapToggle" type="button" class="minimap-toggle" title="Top-view map (M): click or drag to move the view" aria-controls="minimapCanvas">Map</button><canvas id="minimapCanvas" tabindex="0" aria-label="Top-view minimap; arrow keys move the view"></canvas></div>
         <div id="selectionLegend" class="selection-legend" aria-label="Selection legend" hidden><span class="legend-module">▧ Module</span><span class="legend-route">═ Traced route</span><span class="legend-pin">◎ Selected pin</span><span id="hiddenRoutesNote"></span></div>
       </main>
       <nav id="workspaceTabs" class="workspace-tabs" aria-label="Workspace panels"><button id="explorerTab" type="button" aria-pressed="true">Explore layout</button><button id="pinsTab" type="button" aria-pressed="false">Pins &amp; trace</button></nav>
@@ -69,6 +77,7 @@
             <button id="openFileBtn" type="button" title="Open VL3D JSON or compressed JSON">
               Open JSON
             </button>
+            <span class="example-anchor"><button id="examplesBtn" type="button" data-example-menu="toolbarExampleMenu" aria-haspopup="menu" aria-expanded="false" title="Open a bundled example layout">Examples ▾</button><div id="toolbarExampleMenu" class="example-menu" role="menu" aria-label="Examples" hidden></div></span>
             <input
               id="fileInput"
               class="visually-hidden"
@@ -84,7 +93,7 @@
         <div class="view-toolbar">
           <div class="find-box">
             <span class="search-icon" aria-hidden="true"></span>
-            <input id="findAll" type="search" role="combobox" placeholder="Find pin, module or net  ( / )" aria-label="Find a pin, module or net" aria-autocomplete="list" aria-haspopup="listbox" aria-controls="findResults" aria-expanded="false" autocomplete="off" spellcheck="false" disabled />
+            <input id="findAll" type="search" role="combobox" placeholder="Find pin, module, net, label…  ( / )" title="Fuzzy search; * and ? wildcards; prefixes p: pin, m: module, n: net, t: label, l: layer, c: master. Arrows preview, Enter selects, Ctrl+Enter adds." aria-label="Find a pin, module or net" aria-autocomplete="list" aria-haspopup="listbox" aria-controls="findResults" aria-expanded="false" autocomplete="off" spellcheck="false" disabled />
             <div id="findResults" class="find-results" role="listbox" aria-label="Matches" hidden></div>
           </div>
           <div class="toolbar-cluster style-switch" role="group" aria-label="Render style">
@@ -99,6 +108,10 @@
             <button id="viewIsoBtn" type="button" title="Isometric perspective view">ISO</button>
             <button id="viewTopBtn" type="button" title="Top view">Top</button>
             <button id="viewSideBtn" type="button" title="Side view">Side</button>
+            <span class="toolbar-divider" aria-hidden="true"></span>
+            <button id="sectionBtn" type="button" aria-pressed="false" title="Section plane (S): cut the layout vertically; [ and ] move it">Section</button>
+            <button id="explodeBtn" type="button" aria-pressed="false" title="Pull the layers apart (E)">Explode</button>
+            <button id="keyHelpBtn" type="button" title="Keyboard and mouse help (?)" aria-label="Keyboard and mouse help">?</button>
           </div>
 
           <div class="toolbar-cluster global-visibility" aria-label="Global visibility">
@@ -165,6 +178,14 @@
             </select>
           </label>
 
+          <div class="toolbar-cluster pointing-options" aria-label="Pointing">
+            <label class="toggle compact-toggle" title="Tooltip with layer, net, module and size under the cursor"><input id="hoverInfoToggle" type="checkbox" checked /><span>Hover info</span></label>
+            <label class="toggle compact-toggle" title="Click a shape to select its net (or the shape when it has no net name); double click selects its module"><input id="clickSelectToggle" type="checkbox" checked /><span>Click selects</span></label>
+            <label class="toggle compact-toggle" title="Outline and halo around the selection on still frames"><input id="outlineToggle" type="checkbox" checked /><span>Outline</span></label>
+            <label class="toggle compact-toggle" title="Lower layers slightly darker than upper ones"><input id="depthShadingToggle" type="checkbox" checked /><span>Depth shading</span></label>
+            <label class="toggle compact-toggle" title="Floating names of large modules when zoomed out"><input id="moduleLabelsToggle" type="checkbox" checked /><span>Module names</span></label>
+            <label id="textLabelsControl" class="toggle compact-toggle" title="Text labels from the layout (stream import)" hidden><input id="textLabelsToggle" type="checkbox" /><span>Text labels</span></label>
+          </div>
           <details class="performance-details"><summary>Rendering details</summary><div id="performanceInfo" class="performance-chip">Renderer ready</div></details>
           </div>
         </details>
@@ -305,6 +326,37 @@
                   <input id="viaMerge" type="range" min="0" max="5" step="0.5" value="0" />
                 </label>
                 <div id="viaMergeValue" class="range-value">Exact vias</div>
+                <label class="range-row value-range">
+                  <span>Layer gap</span>
+                  <input id="explodeScale" type="range" min="0" max="4" step="0.1" value="0" title="Extra space between stacked layers (E animates)" />
+                  <output id="explodeValue" for="explodeScale">Off</output>
+                </label>
+              </div>
+            </details>
+
+            <details class="panel" id="sectionPanel">
+              <summary>
+                <span>Section</span>
+                <span class="summary-value">S · [ ]</span>
+              </summary>
+              <div class="panel-body section-panel">
+                <label class="toggle"><input id="sectionToggle" type="checkbox" /><span>Cut the layout with a vertical plane</span></label>
+                <div class="panel-actions"><button type="button" data-section-axis="0" title="Plane across x (normal along x)">X</button><button type="button" data-section-axis="90" title="Plane across y (normal along y)">Y</button><button id="sectionFlipBtn" type="button" data-section-control title="Keep the other side">Flip</button><button id="sectionAutoBtn" type="button" title="Cut straight across the longest run of the selected net, shape or module">Along selection</button></div>
+                <label class="range-row value-range"><span>Position</span><input id="sectionPosition" type="range" min="0" max="1000" step="1" value="500" data-section-control /><output id="sectionPositionValue" for="sectionPosition"></output></label>
+                <label class="range-row value-range"><span>Angle</span><input id="sectionAngle" type="range" min="0" max="179" step="1" value="0" data-section-control /><output id="sectionAngleValue" for="sectionAngle">0°</output></label>
+                <label class="toggle compact-toggle"><input id="sectionGhost" type="checkbox" checked data-section-control /><span>Ghost of the removed side</span></label>
+              </div>
+            </details>
+
+            <details class="panel" id="bookmarksPanel">
+              <summary>
+                <span>Saved views</span>
+                <span class="summary-value">Bookmarks</span>
+              </summary>
+              <div class="panel-body">
+                <div class="bookmark-save"><input id="bookmarkName" type="text" placeholder="View name" aria-label="Name for the saved view" autocomplete="off" /><button id="saveBookmarkBtn" type="button" title="Save camera, selection, layer visibility and section">Save</button></div>
+                <button id="copyViewLinkBtn" type="button" class="text-button" title="Copy a URL that reopens this layout in the current view">Copy link to this view</button>
+                <div id="bookmarkList" class="bookmark-list"></div>
               </div>
             </details>
           </div>
@@ -326,6 +378,7 @@
                 </div>
                 <span class="selection-indicator" aria-hidden="true"></span>
               </div>
+              <nav id="selectionBreadcrumb" class="breadcrumb" aria-label="Hierarchy path of the selection" hidden></nav>
               <div id="stackPositionNotice" class="technology-notice" role="status" hidden></div>
               <details id="selectionDetailDisclosure"><summary>Full path and geometry</summary><div id="selectionDetails" class="selection-details">Select a module to inspect its own pins.</div></details>
               <div id="selectionActions" class="selection-actions"></div>
@@ -366,7 +419,7 @@
               </div>
               <aside id="attitudePanel" class="attitude-panel" aria-label="View orientation">
                 <canvas id="attitudeCanvas" width="136" height="136"></canvas>
-              </aside><p class="list-note">F: fit layout · 1/2/3: ISO/Top/Side · arrows: pan · Escape: clear selection. Use Tab to reach controls.</p>
+              </aside><p class="list-note">F: fit layout · 1/2/3: ISO/Top/Side · arrows: pan · S: section · E: explode · I: isolate module · M: minimap · Escape: clear selection · ?: all keys. Use Tab to reach controls.</p>
             </details>
           </div>
         </details>
@@ -396,6 +449,38 @@
             <span>VL3D JSON or compressed JSON</span>
         </div>
       </div>
+
+      <dialog id="keyHelpDialog" class="key-help-dialog" aria-labelledby="keyHelpTitle">
+        <div class="dialog-heading"><div><span class="eyebrow">Help</span><h2 id="keyHelpTitle">Keyboard and mouse</h2></div><button id="closeKeyHelpBtn" class="dialog-close" type="button" aria-label="Close">×</button></div>
+        <div class="key-help-grid">
+          <section><h3>Find</h3><dl>
+            <dt>/</dt><dd>Focus the find box</dd>
+            <dt>↑ ↓</dt><dd>Move through results; the 3D view previews the active one</dd>
+            <dt>Enter</dt><dd>Select and fly there</dd>
+            <dt>Ctrl+Enter</dt><dd>Add the net or module to the selection</dd>
+            <dt>Ctrl+Shift+Enter</dt><dd>Select every matching net (or module)</dd>
+            <dt>Esc</dt><dd>Close the list and drop the preview</dd>
+            <dt>p: m: n: t: l: c:</dt><dd>Only pins, modules, nets, text labels, layers, master cells</dd>
+            <dt>* ?</dt><dd>Wildcards, e.g. <code>n:OUT*</code></dd>
+          </dl></section>
+          <section><h3>Pointing</h3><dl>
+            <dt>Click</dt><dd>Select the shape's net (or the shape when it has no net name)</dd>
+            <dt>Ctrl+click</dt><dd>Add the net</dd>
+            <dt>Double click</dt><dd>Select the module that owns the shape</dd>
+            <dt>Alt+click</dt><dd>Next shape down under the cursor</dd>
+            <dt>Right click · Shift+F10</dt><dd>Shape menu: net, module, layer, section, copy</dd>
+          </dl></section>
+          <section><h3>View</h3><dl>
+            <dt>F · 1 2 3</dt><dd>Fit · ISO / Top / Side</dd>
+            <dt>Arrows · PgUp/PgDn</dt><dd>Pan</dd>
+            <dt>S · [ ]</dt><dd>Section plane on/off · move it (Shift: faster)</dd>
+            <dt>E</dt><dd>Explode the layer stack</dd>
+            <dt>I · Shift+I</dt><dd>Show only / hide the selected module</dd>
+            <dt>M</dt><dd>Minimap</dd>
+            <dt>Esc</dt><dd>Clear the selection; again: restore layer solo / isolation</dd>
+          </dl></section>
+        </div>
+      </dialog>
 
       <dialog id="libraryDialog" class="library-dialog" aria-labelledby="libraryDialogTitle">
         <form id="libraryForm" method="dialog">

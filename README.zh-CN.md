@@ -13,7 +13,9 @@
 - 打开 schema-v2 版图 JSON（`.json` / `.json.gz`）和 GDSII / OASIS 流文件（优先 gdstk，KLayout 为可选回退），可附带你自己提供的 layer map / layer profile。
 - 可旋转的三维场景：真实透视相机、手动 Z 显示缩放，拖动时使用快速预览。
 - 层级浏览：搜索并高亮 instance 与 master，各层级独立的 pin，按层显示开关，以及 Instances / Wires + vias 总开关。
-- 统一搜索框可找 pin、模块和 net：视角飞到目标，其余几何淡化；选中的 pin 有光柱和脉冲光圈，选中的模块有外框。
+- 统一搜索框可找 pin、模块、net、文本标签、层和 master：模糊匹配（`vddcore` 能找到 `VDD_CORE`）、`*`/`?` 通配符和 `p:` `m:` `n:` `t:` `l:` `c:` 前缀；方向键在三维里先预亮结果，Enter 飞过去，Ctrl+Enter 追加 net，多条 net 用不同颜色并在视口角落列出可移除的图例。
+- 指哪认哪：悬停显示层 · net · 模块 · 尺寸，单击选 net（双击选模块，Alt+点击逐层下探），右键菜单可只看/隐藏该层；离屏箭头、俯视小地图和浮动模块名帮助定位。
+- 截面剖切（`S`）：剖面按层色封盖，另一侧可留幽灵，一键沿选中 net 放置；另有层间拉开（`E`）、模块隔离（`I`）、静止帧选中描边、视角书签与可分享的视角链接。
 - *Metal* 与 *Studio* 两种渲染风格（Studio 平涂明亮，适合演示和浅色背景）；过孔默认不画边线，密集版图更干净。
 - pin 追踪：**Physical geometry** 按几何接触并经已声明的 via 端点追踪（不需要 net 名）；**Named nets** 按层级作用域内的 net 名追踪。不完整或被截断的结果会明确标注。
 - pin 标签保留原名，并显示层、figure 编号和实例路径；*Locate pin*、*Fit routes*、*Module*、*Back* 是互相独立的视角操作。

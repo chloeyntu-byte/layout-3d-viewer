@@ -225,6 +225,25 @@ is loaded. API objects are frozen; event handlers run inside `try/catch`.
 | `camera.fit()` | same as *Fit layout* |
 | `camera.ray(clientX, clientY)` | `{ origin:[x,y,z], direction:[x,y,z] }` in world space through a viewport pixel (pointer-event client coordinates; `direction` normalised), for probes and section planes |
 | `camera.object()` | the viewer's `THREE.PerspectiveCamera`. Read-only by contract: use `camera.set` / `flyTo` to move it |
+| `selection.selectNets(netKeys)` | several named nets at once; each picked net gets its own colour and a removable chip in the viewport (switches the trace mode to Named nets). Added in 1.2.0 |
+
+### `api.view` (added in 1.2.0)
+
+The find box and the view tools of the viewer. Plain data in and out.
+
+| Member | Notes |
+|---|---|
+| `view.find(query, { limit?, perKind? })` | the viewer's search (fuzzy, `*`/`?` wildcards, `p:`/`m:`/`n:`/`t:`/`l:`/`c:` prefixes, see USAGE.md): `[{ kind, name, scope, detail, ref }]`, best first; `kind` is `pin`, `module`, `net`, `label`, `master` or `layer`. `ref` is the net key, module path, master key, layer name, `{ name, hierPath, figureIndex }` for pins or `{ text, layer, x, y }` for text labels |
+| `view.preview({ netKey } \| { hierPath } \| { layer } \| null)` | tints that net, module subtree or layer without changing the selection or the camera (the find box's preview); `null` removes it |
+| `view.netColors()` | `[{ netKey, color:'#rrggbb' }]` of a multi-net selection (empty for one net) |
+| `view.section()` / `view.setSection({ enabled?, angleDeg?, offset?, flip?, ghost? })` | the section plane: a vertical plane whose normal makes `angleDeg` with +x in the layout plane; the kept side is `cos·x + sin·y >= offset` (µm), the other side when `flip`; `ghost` draws the removed side faintly. `view.sectionAlongSelection()` places it across the longest straight run of the selected net, shape or module |
+| `view.isolate(hierPath \| null, { mode? })` | `mode: 'only'` (default) shows only that module's subtree, `'hide'` hides it; `null` restores |
+| `view.explode(amount?)` | extra gap between stacked layers (0–4, in average layer pitches); returns the current value |
+| `view.soloLayer(layer \| null)` | show only one layer; `null` restores the previous layer visibility |
+| `view.captureState()` / `view.applyState(state)` | the saved-view object (camera, Z scale, explode, hidden layers, selected nets/modules/pin, section, isolation) the *Saved views* panel stores and `?viewState=` carries; `applyState` returns `false` without a layout |
+
+Picks behind the section plane or inside a hidden module are skipped by the viewer's own pointing
+(tooltip, click, context menu); `pick` and `hover` events report the nearest drawn shape as before.
 
 ### `api.overlay`
 
@@ -345,6 +364,8 @@ Details worth knowing when you write an extension:
     `stack.extras()`, `stack.profileSource()` and `GET /api/profiles/source`, the `{python}` and
     `{extensionDir}` backend placeholders, and free-form `electrical` objects in
     `stack.layers()[].electrical`.
+20. Added in 1.2.0 with the find and view tools: `selection.selectNets()` and the `view`
+    namespace. The viewer's hover tooltip and the `hover` event share one pick per pointer position.
 
 ## Viewer integration
 

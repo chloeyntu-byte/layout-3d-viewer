@@ -18,6 +18,20 @@
 - Extension API: `hover` event on the indexed pick (throttled, only while subscribed).
 - GDSII/OASIS imports keep text labels in an optional top-level `labels` array; layer profiles accept `kind: "marker"`, a free-form per-layer `electrical` object and top-level `electricalExtras`.
 
+### Added (browser client: finding and 3D view)
+- Find box: fuzzy matching (separator-insensitive, word-boundary subsequences), `*`/`?` wildcards, `p:` `m:` `n:` `t:` `l:` `c:` kind prefixes, text labels / layers / master cells as results, totals per kind with *Show more*, match highlighting, recent finds per layout, arrow-key and hover preview in 3D (no selection change, no camera move), Ctrl+Enter / `+` to add, *Select all* matches. 100 000 entries search in a few milliseconds per keystroke (`public/src/search-index.js`).
+- Several selected nets get distinct perceptually even colours and removable legend chips.
+- Pointing: hover tooltip (layer · net · module · size), click selects the net or the unnamed shape (*Trace from shape*), double click selects the module, Alt+click walks down the shapes under the cursor, right-click / Shift+F10 menu (net, module, trace, layer solo/hide, section, copy).
+- Orientation: off-screen arrows to the selection, a top-view minimap (density, top-level modules, view footprint, selection; click/drag to move), floating module names by screen size, pin names of selected nets with leader lines, text-label flags that start a physical trace.
+- Hierarchy: hover preview, breadcrumb, *Only* / *Hide* module (`I`, Shift+`I`).
+- Section plane (`S`, `[` `]`): any angle, layer-coloured hatched cut faces, a ghost of the removed side, placement across the selected net's longest run.
+- Layer explode (`E`, *Layer gap*) with layer side labels; selection outline and halo on still frames; layered ghost fade; depth shading.
+- Saved views (camera, selection, layers, section, isolation) per layout, view links (`?viewState=`), examples menu with `GET /api/examples`, `GET /api/examples/<id>` and `?example=<id>`, keyboard help (`?`).
+- Extension API: `api.view` (find, preview, section, isolate, explode, layer solo, view state) and `selection.selectNets()`.
+
+### Changed (browser client)
+- The *Via LOD* label reads *Exact vias (physical trace)* in the physical trace mode, where connector merging does not apply.
+
 ### Performance (browser client)
 - Non-rectangular polygons and paths are merged into one mesh and one outline object per layer instead of one mesh, one material and one `EdgesGeometry` each (a 120 k-shape layout drops from ~2 750 to ~35 draw calls).
 - Selection, net, trace, module and master highlighting recolour only the records whose emphasis changes, found through net/shape/hierarchy indices; x-ray and focus fade repaint with typed-array fills. Colour uploads are limited to the changed span.
