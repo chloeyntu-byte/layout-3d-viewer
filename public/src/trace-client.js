@@ -86,7 +86,12 @@ export async function requestPhysicalTrace(payload, options = {}) {
   const decode = async (response) => {
     const data = await response.json();
     if (response.status === 413) throw new Error('This layout is too large for browser tracing. Open the JSON file in the desktop viewer to trace it locally.');
-    if (!response.ok) throw new Error(data.error?.message || data.message || 'Physical trace backend is unavailable');
+    if (!response.ok) {
+      const error = new Error(data.error?.message || data.message || 'Physical trace backend is unavailable');
+      error.code = data.error?.code || '';
+      error.status = response.status;
+      throw error;
+    }
     return data;
   };
   if (signal?.aborted) throw abortError();
@@ -94,13 +99,30 @@ export async function requestPhysicalTrace(payload, options = {}) {
   try {
     // Wait for the operation ID even if the user cancels during submission, so
     // cancellation can terminate the backend child instead of abandoning it.
-    const body = JSON.stringify(payload);
-    if (body.length > 64 * 1024 * 1024) throw new Error('This layout is too large for browser tracing. Open the JSON file in the desktop viewer to trace it locally.');
-    const response = await fetcher(new URL('traces', base), {
+    const submit = async (request) => decode(await fetcher(new URL('traces', base), {
       method: 'POST', headers: { 'content-type': 'application/json', prefer: 'respond-async' },
-      body,
-    });
-    const operation = await decode(response);
+      body: request,
+    }));
+    const { layoutKey, ...inline } = payload;
+    let operation = null;
+    if (layoutKey) {
+      // Server-provided layout: the server reads its own copy of the file, so the request stays small
+      // whatever the layout size. Unknown or changed server files fall back to the inline request.
+      try {
+        operation = await submit(JSON.stringify({
+          layoutKey, pins: inline.pins, scopePaths: inline.scopePaths ?? null,
+          ...(inline.limits ? { limits: inline.limits } : {}),
+          ...(Array.isArray(inline.layout?.shapes) ? { expectedShapeCount: inline.layout.shapes.length } : {}),
+        }));
+      } catch (error) {
+        if (!inline.layout || !/E8006$/.test(String(error.code || ''))) throw error;
+      }
+    }
+    if (!operation) {
+      const body = JSON.stringify(inline);
+      if (body.length > 64 * 1024 * 1024) throw new Error('This layout is too large for browser tracing. Open the JSON file in the desktop viewer to trace it locally.');
+      operation = await submit(body);
+    }
     operationId = operation.operationId;
     if (!operationId) throw new Error('Physical trace backend did not return an operation identifier');
     options.onOperation?.(operationId);

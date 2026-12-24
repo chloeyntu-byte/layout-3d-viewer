@@ -5,6 +5,7 @@ import { tmpdir } from 'node:os';
 import { dirname, join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { createHash } from 'node:crypto';
+import { TraceService } from '../../tools/trace_service.mjs';
 const root = resolve(dirname(fileURLToPath(import.meta.url)), '../..');
 const temporary = mkdtempSync(join(tmpdir(), 'vl3d-trace-api-test-'));
 const pause = (ms) => new Promise((done) => setTimeout(done, ms));
@@ -83,6 +84,45 @@ try {
   const linked = await result(normal.base, await post(normal.base, { path: linkedSource, pins: fixture().pins }));
   assert.equal(linked.state, 'succeeded', JSON.stringify(linked));
   assert.deepEqual(linked.result.shapeIndices, [0, 1], 'Read-only layout hard links are legitimate source inputs');
+  // Trace by server layout key: the server reads the file it serves for that key (no geometry in the request).
+  const dataDirectory = join(normal.directory, 'data');
+  const served = join(dataDirectory, 'served.json');
+  writeFileSync(served, JSON.stringify(fixture()));
+  writeFileSync(join(temporary, 'outside.json'), JSON.stringify(fixture()));
+  writeFileSync(join(dataDirectory, 'manifest.json'), JSON.stringify({ schemaVersion: 2, cells: [
+    { library: 'SYNTHETIC', cell: 'TOP', view: 'layout', path: 'data/served.json' },
+    { library: 'EVIL', cell: 'X', view: 'layout', path: 'data/../../outside.json' },
+  ] }));
+  const byKey = await result(normal.base, await post(normal.base, { layoutKey: 'SYNTHETIC/TOP/layout', pins: fixture().pins, expectedShapeCount: 3 }));
+  assert.equal(byKey.state, 'succeeded', JSON.stringify(byKey));
+  const inlineSame = await result(normal.base, await post(normal.base, { layout: fixture(), pins: fixture().pins }));
+  assert.deepEqual(byKey.result.shapeIndices, inlineSame.result.shapeIndices, 'key mode traces the same shapes as the inline request');
+  assert.equal(byKey.result.complete, inlineSame.result.complete);
+  assert.equal(byKey.result.sourceDigest, createHash('sha256').update(readFileSync(served)).digest('hex'), 'key mode digests the served file bytes');
+  for (const [body, status, code] of [
+    [{ layoutKey: 'SYNTHETIC/NOPE/layout', pins: fixture().pins }, 404, 'VL3D-E8006'],
+    [{ layoutKey: '../../etc/passwd', pins: fixture().pins }, 404, 'VL3D-E8006'],
+    [{ layoutKey: 'EVIL/X/layout', pins: fixture().pins }, 404, 'VL3D-E8006'],
+    [{ layoutKey: 'SYNTHETIC/TOP/layout', layout: fixture(), pins: fixture().pins }, 400, 'VL3D-E9003'],
+    [{ layoutKey: 'SYNTHETIC/TOP/layout', pins: fixture().pins, expectedShapeCount: -1 }, 400, 'VL3D-E9003'],
+  ]) {
+    response = await post(normal.base, body);
+    assert.equal(response.status, status, JSON.stringify(body));
+    assert.equal((await response.json()).error.code, code, JSON.stringify(body));
+  }
+  const stale = await result(normal.base, await post(normal.base, { layoutKey: 'SYNTHETIC/TOP/layout', pins: fixture().pins, expectedShapeCount: 4 }));
+  assert.equal(stale.state, 'failed', 'a changed server file is not traced as the displayed layout');
+  assert.equal(stale.error.code, 'VL3D-E7003', JSON.stringify(stale));
+  const keyLimited = await result(normal.base, await post(normal.base, { layoutKey: 'SYNTHETIC/TOP/layout', pins: fixture().pins, expectedShapeCount: 3, limits: { maxShapes: 2 } }));
+  assert.equal(keyLimited.state, 'succeeded', JSON.stringify(keyLimited));
+  assert.equal(keyLimited.result.complete, false, 'limits keep the incomplete semantics in key mode');
+  assert.match(String(keyLimited.result.reason), /^max/);
+  const service = new TraceService({ root, stateRoot: temporary, codedError: (status, code, message) => Object.assign(new Error(message), { status, code }) });
+  const minimal = { path: served, pins: fixture().pins };
+  assert.equal(service.normalize(minimal).limits.maxShapes, 200000, 'inline/path defaults unchanged');
+  assert.equal(service.normalize(minimal, { keyMode: true, resourceMode: 'balanced' }).limits.maxShapes, 500000, 'key mode uses the upper limit');
+  assert.equal(service.normalize(minimal, { keyMode: true, resourceMode: 'low' }).limits.maxShapes, 200000, 'low resource mode keeps the defaults');
+  assert.equal(service.normalize({ ...minimal, limits: { maxShapes: 10 } }, { keyMode: true }).limits.maxShapes, 10, 'explicit limits win');
   const limited = await result(normal.base, await post(normal.base, { layout: fixture(), pins: fixture().pins, limits: { maxResults: 1 } }));
   assert.equal(limited.state, 'succeeded', JSON.stringify(limited));
   assert.equal(limited.result.complete, false, 'Limited results must not be labelled complete');

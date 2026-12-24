@@ -14,7 +14,21 @@
 - Built-in *EM field* extension (`public/src/extensions/em-field/`, `public/src/analysis/em-core.js`, `docs/EM_OVERLAY.md`): coil recognition (device metadata or a winding heuristic, pins or path ends as ports), per-layer skin depth, t/δ and R_ac/R_dc with editable conductivity, a thin-sheet DC current solve (multigrid-preconditioned CG) with R_dc and a Neumann inductance estimate, magnetostatic Biot–Savart field volumes in a Web Worker shown as iso-shells, a depth-tested volume or a contour slice, skin-depth cross-sections, a strong-field neighbour list with heat-map highlighting, and click probes. Off by default; the on/off state is remembered per browser and `?em=1` switches it on. New synthetic example `examples/twin-coils.json` (generator `tools/make_example_twin_coils.py`): two coils for in-phase versus figure-8 drive.
 - Extension API: `pick` events carry `clientX`/`clientY`.
 - Extension API additions: `layout.instances()`, `layout.labels()`, `stack.extras()`, `stack.profileSource()` (`GET /api/profiles/source`), `{python}`/`{extensionDir}` placeholders in extension backends.
+- Physical tracing of layouts served by the local server sends only the layout key (`POST /api/traces` with `layoutKey`); the server traces its own copy of the file, so large layouts (hundreds of MB of JSON) no longer fail with "too large for browser tracing". Files opened in the browser are sent inline as before. A server file that no longer matches the displayed layout fails with `VL3D-E7003`.
+- Extension API: `hover` event on the indexed pick (throttled, only while subscribed).
 - GDSII/OASIS imports keep text labels in an optional top-level `labels` array; layer profiles accept `kind: "marker"`, a free-form per-layer `electrical` object and top-level `electricalExtras`.
+
+### Performance (browser client)
+- Non-rectangular polygons and paths are merged into one mesh and one outline object per layer instead of one mesh, one material and one `EdgesGeometry` each (a 120 k-shape layout drops from ~2 750 to ~35 draw calls).
+- Selection, net, trace, module and master highlighting recolour only the records whose emphasis changes, found through net/shape/hierarchy indices; x-ray and focus fade repaint with typed-array fills. Colour uploads are limited to the changed span.
+- Layout files are fetched (or read when dropped), gunzipped and parsed in a module worker (`public/src/layout-worker.js`) and handed to the page in slices, so the page no longer stalls for the whole `JSON.parse`; browsers without module workers use the previous reader.
+- Loading prepares the index and all GPU batches (record slots and colour arrays included) in slices next to the current layout (the page keeps painting, Cancel still keeps the current layout) and then swaps the scene in one short step; rectangles take an allocation-free fast path and records share per-layer colours.
+- Instanced outlines read the box batch's own transform buffer (no second per-instance copy); very large box batches are split into spatial tiles so off-screen tiles are culled.
+- Static frames no longer redraw the scale bar and orientation gizmo, read layout sizes or recount records.
+- `window.__VL3D_PICK(x, y)`: grid-indexed nearest-shape picking (exact for polygons), and `window.__VL3D_PERF` (load phases, renderer counters). `tools/bench_viewer.mjs` and `tools/make_stress_layout.py` measure all of this reproducibly.
+
+### Fixed
+- Instanced meshes' transform/colour GPU buffers are released when a layout is replaced; outline brightness follows a theme change immediately.
 
 ### Changed
 - Embedded previews (and the Studio palette) repeat metal colours every six layers instead of falling back to one grey above M6; the native client's metal palettes resolve exactly as before.

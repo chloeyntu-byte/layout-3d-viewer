@@ -2196,7 +2196,22 @@ async function handleApi(req, res, pathname, search = '') {
   }
   if (pathname === '/api/traces' && req.method === 'POST') {
     try {
-      const body = traceService.normalize(await readJsonBody(req, TRACE_REQUEST_MAX_BYTES));
+      const request = await readJsonBody(req, TRACE_REQUEST_MAX_BYTES);
+      let keyMode = false;
+      if (request.layoutKey != null) {
+        // Server-provided layout: trace the file the server serves for this key instead of a copy in the
+        // request body (large layouts exceed the request limit). Same key->path rules as /api/layouts/source.
+        if (request.layout != null || request.path != null) throw codedError(400, 'E9003', 'Provide a layoutKey, a layout object or a path, not several');
+        const key = typeof request.layoutKey === 'string' ? request.layoutKey : '';
+        const path = key && key.length <= 1024 && !/[\x00-\x1f]/.test(key) ? layoutSourceFile(key) : null;
+        if (!path) throw codedError(404, 'E8006', `No server-side layout file is known for ${key || 'an empty key'}`);
+        delete request.layoutKey;
+        request.path = path;
+        keyMode = true;
+      } else if (request.expectedShapeCount != null) {
+        delete request.expectedShapeCount;
+      }
+      const body = traceService.normalize(request, { keyMode, resourceMode: exportPolicy.resourceMode });
       const operation = createOperation('physical-trace', (record) => traceService.run(body, record));
       sendJson(res, 202, publicOperation(operation), { location: `/api/operations/${operation.id}` });
     } catch (error) {

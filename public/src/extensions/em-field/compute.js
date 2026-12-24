@@ -1,6 +1,6 @@
 // Client side of the EM worker, with an in-thread fallback (no Worker support,
 // blocked module workers, file:// pages).
-import { analyzeCoil, fieldVolume, volumeElements } from '../../analysis/em-core.js';
+import { analyzeCoil, fieldVolume, volumeElements, recognizeCoils, unpackShapes } from '../../analysis/em-core.js';
 
 function summarize(result) {
   return {
@@ -69,6 +69,10 @@ export class FieldCompute {
       const result = analyzeCoil(payload.shapes, payload.layers, payload.ports, payload.options || {});
       return { type: 'analysis', key: payload.key, elements: result.elements, cells: result.cells, summary: summarize(result) };
     }
+    if (payload.type === 'recognize') {
+      const coils = recognizeCoils({ shapes: unpackShapes(payload.packed), layers: payload.layers, devices: payload.devices, pins: payload.pins });
+      return { type: 'recognition', key: payload.key, coils: [...coils], stats: coils.stats };
+    }
     const sources = payload.cells ? volumeElements(payload.cells, payload.spec, { maxCount: payload.maxSources || null }) : payload.elements;
     const field = fieldVolume(sources, payload.spec);
     return { type: 'volume', key: payload.key, level: payload.level, field };
@@ -76,6 +80,11 @@ export class FieldCompute {
 
   analyze(key, shapes, layers, ports, options) {
     return this.request({ type: 'analyze', key, shapes, layers, ports, options });
+  }
+
+  // Packed shapes (createShapePacker) -> recognised coils; onProgress(fraction).
+  recognize(packed, layers, devices, pins, onProgress) {
+    return this.request({ type: 'recognize', key: 'recognize', packed, layers, devices, pins }, [packed.meta.buffer, packed.coords.buffer], onProgress);
   }
 
   // `cells`: the coil's cell elements; the worker bins them to the node spacing.

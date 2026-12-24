@@ -93,7 +93,7 @@ function listenerCount(type) {
 function emit(type, payload, onlyOwner = null) {
   const set = listeners.get(type);
   if (!set?.size) return;
-  const value = typeof payload === 'function' ? payload() : (payload ?? {});
+  const value = typeof payload === 'function' ? payload() : (payload === undefined ? {} : payload); // hover may report null
   for (const entry of [...set]) {
     if (onlyOwner != null && entry.owner !== onlyOwner) continue;
     try { entry.handler(value); } catch (error) { warn(`'${type}' handler of ${entry.owner || 'window.VL3D'} threw`, error); }
@@ -137,6 +137,14 @@ function layoutInfo() {
     bounds: { minX: bounds.minX, minY: bounds.minY, maxX: bounds.maxX, maxY: bounds.maxY },
     shapeCount: Array.isArray(data.shapes) ? data.shapes.length : 0,
   };
+}
+
+// Key of the current layout when the server has its file (not for files opened in the browser).
+// A stream import is published to the manifest under its library/cell/view; the server checks the
+// shape count, and an unknown key falls back to sending the layout inline.
+function serverLayoutKey() {
+  if (!layoutPresent || !loadedKey || loadedKey.startsWith('local/')) return null;
+  return loadedKey.startsWith('stream/') ? (bridge?.layoutKey() || null) : loadedKey;
 }
 
 function bboxCopy(bbox) {
@@ -476,7 +484,7 @@ async function physicalTrace(options = {}) {
   }
   const scopePaths = options.scope === 'selection' ? [...bridge.selection().instancePaths] : null;
   if (scopePaths && !scopePaths.length) throw codedError('E9003', 'trace.physical scope "selection" needs a selected module');
-  const result = await requestPhysicalTrace({ layout: raw, pins, scopePaths }, { signal: options.signal });
+  const result = await requestPhysicalTrace({ layout: raw, pins, scopePaths, layoutKey: serverLayoutKey() }, { signal: options.signal });
   return {
     status: result?.complete === true && result?.status === 'complete' ? 'complete' : String(result?.status || 'incomplete'),
     shapeIndices: Array.isArray(result?.shapeIndices) ? [...result.shapeIndices] : [],
@@ -666,7 +674,7 @@ function installShapeLayer(layer) {
     setLegend(previous.owner, previous.name, null);
   }
   shapeLayer = layer;
-  bridge?.setShapeColorOverride(layer ? shapeColorOverride : null);
+  bridge?.setShapeColorOverride(layer ? shapeColorOverride : null, true, layer ? layer.shaded : null);
   requestRender();
 }
 
@@ -693,6 +701,7 @@ function shapeScalars(owner, name, input = {}, options = {}) {
   const map = colormap(options.colormap || DEFAULT_COLORMAP);
   const mask = new Uint8Array(count);
   const colors = new Float32Array(count * 3);
+  const shaded = []; // indices actually coloured: lets the viewer recolour only these shapes
   const lut = map.lut;
   const top = LUT_SIZE - 1;
   let applied = 0;
@@ -704,11 +713,11 @@ function shapeScalars(owner, name, input = {}, options = {}) {
     const lutOffset = Math.round(t * top) * 3;
     const offset = index * 3;
     colors[offset] = lut[lutOffset]; colors[offset + 1] = lut[lutOffset + 1]; colors[offset + 2] = lut[lutOffset + 2];
-    if (!mask[index]) applied += 1;
+    if (!mask[index]) { applied += 1; shaded.push(index); }
     mask[index] = 1;
   }
   const legend = options.legend ? { title: options.legend.title || String(name), unit: options.legend.unit || '', min: range.min, max: range.max, colormap: options.colormap || DEFAULT_COLORMAP, log: range.log } : null;
-  installShapeLayer({ owner, name: String(name), mask, colors, count: applied, dimOthers: options.dimOthers === true, legendKey: legend ? scopedKey(owner, name) : null });
+  installShapeLayer({ owner, name: String(name), mask, colors, shaded, count: applied, dimOthers: options.dimOthers === true, legendKey: legend ? scopedKey(owner, name) : null });
   if (legend) setLegend(owner, name, legend);
   return { applied, min: range.min, max: range.max };
 }
@@ -721,6 +730,7 @@ function shapeColors(owner, name, input = {}, options = {}) {
   if (indices.length !== colorsIn.length) throw codedError('E9003', 'shapeColors needs indices and colors of equal length');
   const mask = new Uint8Array(count);
   const colors = new Float32Array(count * 3);
+  const shaded = []; // indices actually coloured: lets the viewer recolour only these shapes
   let applied = 0;
   for (let item = 0; item < indices.length; item += 1) {
     const index = indices[item];
@@ -728,10 +738,10 @@ function shapeColors(owner, name, input = {}, options = {}) {
     scratchColor.set(colorsIn[item]);
     const offset = index * 3;
     colors[offset] = scratchColor.r; colors[offset + 1] = scratchColor.g; colors[offset + 2] = scratchColor.b;
-    if (!mask[index]) applied += 1;
+    if (!mask[index]) { applied += 1; shaded.push(index); }
     mask[index] = 1;
   }
-  installShapeLayer({ owner, name: String(name), mask, colors, count: applied, dimOthers: options.dimOthers === true, legendKey: null });
+  installShapeLayer({ owner, name: String(name), mask, colors, shaded, count: applied, dimOthers: options.dimOthers === true, legendKey: null });
   return { applied };
 }
 
@@ -1047,7 +1057,11 @@ function subscribe(owner, type, handler) {
   if (!listeners.has(type)) listeners.set(type, new Set());
   const entry = { owner, handler };
   listeners.get(type).add(entry);
-  return () => { listeners.get(type)?.delete(entry); };
+  if (type === 'hover') syncHoverListener();
+  return () => {
+    listeners.get(type)?.delete(entry);
+    if (type === 'hover') syncHoverListener();
+  };
 }
 
 function viewState() {
@@ -1251,6 +1265,7 @@ function reportActivationFailure(name, error) {
 
 function disposeOwner(owner) {
   for (const set of listeners.values()) for (const entry of [...set]) if (entry.owner === owner) set.delete(entry);
+  syncHoverListener();
   for (const [key, entry] of [...overlayGroups]) if (entry.owner === owner) removeGroup(key);
   for (const [key, label] of [...labels]) if (label.owner === owner) removeLabel(key);
   for (const legend of [...legends.values()]) if (legend.owner === owner) setLegend(owner, legend.name, null);
@@ -1350,43 +1365,114 @@ function onViewChanged() {
   emitCoalesced('view:changed');
 }
 
-function onPick(event, pin = null) {
-  if (!listenerCount('pick') || !bridge || !viewData()) return;
-  const started = performance.now();
-  const canvas = bridge.canvas;
-  const rect = canvas.getBoundingClientRect();
-  const pointer = new THREE.Vector2(
-    ((event.clientX - rect.left) / Math.max(1, rect.width)) * 2 - 1,
-    -((event.clientY - rect.top) / Math.max(1, rect.height)) * 2 + 1,
-  );
-  const raycaster = new THREE.Raycaster();
-  raycaster.setFromCamera(pointer, bridge.camera);
-  const meshes = [];
-  for (const root of bridge.pickRoots()) {
-    if (!root.visible) continue;
-    root.traverseVisible((object) => { if (object.isMesh && (object.userData?.records || object.userData?.record)) meshes.push(object); });
-  }
-  const hit = raycaster.intersectObjects(meshes, false)[0] || null;
+// Shape under a viewport pixel (grid-indexed pickAt when the viewer offers it, else a raycast).
+function hitAt(clientX, clientY) {
   let record = null;
-  if (hit) record = hit.object.isInstancedMesh ? hit.object.userData.records?.[hit.instanceId] : hit.object.userData.record;
+  let worldPoint = null;
+  if (bridge.pickAt) {
+    // The viewer's grid-indexed pick: cost follows the cells under the cursor, not the shape count.
+    const hit = bridge.pickAt(clientX, clientY);
+    record = hit?.record || null;
+    worldPoint = hit?.worldPoint || null;
+  } else {
+    const rect = bridge.canvas.getBoundingClientRect();
+    const pointer = new THREE.Vector2(
+      ((clientX - rect.left) / Math.max(1, rect.width)) * 2 - 1,
+      -((clientY - rect.top) / Math.max(1, rect.height)) * 2 + 1,
+    );
+    const raycaster = new THREE.Raycaster();
+    raycaster.setFromCamera(pointer, bridge.camera);
+    const meshes = [];
+    for (const root of bridge.pickRoots()) {
+      if (!root.visible) continue;
+      root.traverseVisible((object) => { if (object.isMesh && (object.userData?.records || object.userData?.record)) meshes.push(object); });
+    }
+    const hit = raycaster.intersectObjects(meshes, false)[0] || null;
+    if (hit) record = hit.object.isInstancedMesh ? hit.object.userData.records?.[hit.instanceId] : hit.object.userData.record;
+    worldPoint = hit?.point || null;
+  }
   const member = record?.records?.length ? record.records[0] : record;
   const shape = member ? (member.shape || member.source) : null;
-  const point = hit ? fromWorld(hit.point) : null;
-  emit('pick', {
-    shapeIndex: Number.isInteger(shape?.shapeIndex) ? shape.shapeIndex : null,
-    layer: member?.layer || null,
-    netKey: member?.netKey || shape?.netKey || null,
-    hierPath: member?.hierPath ?? null,
-    point,
-    button: event.button,
+  return { record, member, shape, point: worldPoint ? fromWorld(worldPoint) : null };
+}
+
+function hitPayload(hit, event, started, extra = {}) {
+  return {
+    shapeIndex: Number.isInteger(hit.shape?.shapeIndex) ? hit.shape.shapeIndex : null,
+    layer: hit.member?.layer || null,
+    netKey: hit.member?.netKey || hit.shape?.netKey || null,
+    hierPath: hit.member?.hierPath ?? null,
+    point: hit.point,
+    button: extra.button ?? null,
     shiftKey: event.shiftKey === true,
     altKey: event.altKey === true,
     ctrlKey: event.ctrlKey === true || event.metaKey === true,
-    pin: pin ? pinRecord(pin) : null,
+    pin: extra.pin ? pinRecord(extra.pin) : null,
     clientX: event.clientX,
     clientY: event.clientY,
     pickMs: performance.now() - started,
-  });
+  };
+}
+
+function onPick(event, pin = null) {
+  if (!listenerCount('pick') || !bridge || !viewData()) return;
+  const started = performance.now();
+  emit('pick', hitPayload(hitAt(event.clientX, event.clientY), event, started, { button: event.button, pin }));
+}
+
+// ---- hover: pointermove is listened to only while somebody subscribes to 'hover' ---------------
+const HOVER_INTERVAL_MS = 34; // <= 30 Hz
+let hoverAttached = null;
+let hoverEvent = null;
+let hoverTimer = null;
+let hoverLastAt = 0;
+let hoverOnGeometry = false;
+
+function hoverBusy() {
+  return moving || bridge?.controls?.isInteracting?.() === true || (bridge?.fastMode?.() === true);
+}
+
+function runHover() {
+  hoverTimer = null;
+  hoverLastAt = performance.now();
+  const event = hoverEvent;
+  if (!event || !listenerCount('hover') || !bridge || !viewData() || hoverBusy()) return;
+  const started = performance.now();
+  const hit = hitAt(event.clientX, event.clientY);
+  if (hit.shape || hit.member) {
+    hoverOnGeometry = true;
+    emit('hover', hitPayload(hit, event, started));
+  } else if (hoverOnGeometry) {
+    hoverOnGeometry = false;
+    emit('hover', null);
+  }
+}
+
+function onHoverMove(event) {
+  hoverEvent = { clientX: event.clientX, clientY: event.clientY, shiftKey: event.shiftKey, altKey: event.altKey, ctrlKey: event.ctrlKey, metaKey: event.metaKey };
+  if (hoverTimer != null) return;
+  hoverTimer = setTimeout(runHover, Math.max(0, HOVER_INTERVAL_MS - (performance.now() - hoverLastAt)));
+}
+
+function onHoverLeave() {
+  hoverEvent = null;
+  if (hoverTimer != null) { clearTimeout(hoverTimer); hoverTimer = null; }
+  if (hoverOnGeometry) { hoverOnGeometry = false; emit('hover', null); }
+}
+
+function syncHoverListener() {
+  const canvas = bridge?.canvas;
+  const wanted = Boolean(canvas && listenerCount('hover'));
+  if (wanted && !hoverAttached) {
+    canvas.addEventListener('pointermove', onHoverMove, { passive: true });
+    canvas.addEventListener('pointerleave', onHoverLeave, { passive: true });
+    hoverAttached = canvas;
+  } else if (!wanted && hoverAttached) {
+    hoverAttached.removeEventListener('pointermove', onHoverMove);
+    hoverAttached.removeEventListener('pointerleave', onHoverLeave);
+    hoverAttached = null;
+    onHoverLeave();
+  }
 }
 
 function onAfterRender() {
@@ -1424,15 +1510,18 @@ const hooks = Object.freeze({
   beforeRender: (isMoving) => {
     if (isMoving === moving) return;
     if (overlayGroups.size) onMotion(isMoving); else moving = isMoving;
+    if (isMoving && hoverOnGeometry) { hoverOnGeometry = false; emit('hover', null); }
     emit('camera:motion', () => ({ moving: isMoving }));
   },
   boot: bootExtensions,
+  serverLayoutKey,
   viewerReady: () => viewerReadyResolve?.(),
 });
 
 export function attachViewer(viewerBridge) {
   bridge = viewerBridge;
   viewerBridge.scene.add(overlayRoot);
+  syncHoverListener();
   return hooks;
 }
 

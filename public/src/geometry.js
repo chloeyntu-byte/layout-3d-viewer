@@ -155,7 +155,13 @@ export function isAxisAlignedRectangle(footprint) {
   });
 }
 
-export function createPrismGeometry(footprint, holes = [], worldX = (x) => x, worldZ = (y) => -y) {
+const EDGE_THRESHOLD_DOT = Math.cos((26 * Math.PI) / 180);
+
+// Triangles (flat normals) and outline segments of one extruded footprint, unit height (y 0..1),
+// as plain arrays so many polygons can be packed into one merged BufferGeometry per layer.
+// Outlines follow THREE.EdgesGeometry(geometry, 26): every top and bottom ring edge, plus the
+// vertical edge at each corner that turns by more than 26 degrees.
+export function prismBuffers(footprint, holes = [], worldX = (x) => x, worldZ = (y) => -y) {
   const rings = [cleanedPoints(footprint), ...holes.map((hole) => cleanedPoints(hole))].filter((ring) => ring.length >= 3);
   if (!rings.length) return null;
   rings.forEach((ring, i) => { if ((polygonArea(ring) < 0) !== (i > 0)) ring.reverse(); });
@@ -166,9 +172,9 @@ export function createPrismGeometry(footprint, holes = [], worldX = (x) => x, wo
   const expected = Math.abs(polygonArea(rings[0])) - rings.slice(1).reduce((sum, ring) => sum + Math.abs(polygonArea(ring)), 0);
   const actual = triangles.reduce((sum, triangle) => sum + Math.abs(polygonArea(triangle.map((i) => points[i]))), 0);
   if (expected <= 0 || Math.abs(actual - expected) > Math.max(expected * 1e-8, 1e-24)) throw new Error('Cannot triangulate layout polygon without changing its area');
-  const vertices = [];
-  for (const point of points) vertices.push(worldX(point[0]), 0, worldZ(point[1]));
-  for (const point of points) vertices.push(worldX(point[0]), 1, worldZ(point[1]));
+  const vx = new Float64Array(pointCount);
+  const vz = new Float64Array(pointCount);
+  points.forEach((point, index) => { vx[index] = worldX(point[0]); vz[index] = worldZ(point[1]); });
   const indices = [];
   for (const triangle of triangles) {
     indices.push(triangle[2], triangle[1], triangle[0]);
@@ -182,12 +188,79 @@ export function createPrismGeometry(footprint, holes = [], worldX = (x) => x, wo
     }
     offset += ring.length;
   }
-  const indexed = new THREE.BufferGeometry();
-  indexed.setAttribute('position', new THREE.Float32BufferAttribute(vertices, 3));
-  indexed.setIndex(indices);
-  const geometry = indexed.toNonIndexed();
-  indexed.dispose();
-  geometry.computeVertexNormals();
+  const positions = new Float32Array(indices.length * 3);
+  const normals = new Float32Array(indices.length * 3);
+  for (let index = 0; index < indices.length; index += 1) {
+    const vertex = indices[index];
+    const base = vertex % pointCount;
+    positions[index * 3] = vx[base];
+    positions[index * 3 + 1] = vertex >= pointCount ? 1 : 0;
+    positions[index * 3 + 2] = vz[base];
+  }
+  // Same face normal as BufferGeometry.computeVertexNormals() on a non-indexed geometry.
+  for (let index = 0; index < positions.length; index += 9) {
+    const ax = positions[index], ay = positions[index + 1], az = positions[index + 2];
+    const bx = positions[index + 3], by = positions[index + 4], bz = positions[index + 5];
+    const cx = positions[index + 6], cy = positions[index + 7], cz = positions[index + 8];
+    const cbx = cx - bx, cby = cy - by, cbz = cz - bz;
+    const abx = ax - bx, aby = ay - by, abz = az - bz;
+    let nx = cby * abz - cbz * aby, ny = cbz * abx - cbx * abz, nz = cbx * aby - cby * abx;
+    const length = Math.hypot(nx, ny, nz) || 1;
+    nx /= length; ny /= length; nz /= length;
+    for (let corner = 0; corner < 3; corner += 1) {
+      normals[index + corner * 3] = nx; normals[index + corner * 3 + 1] = ny; normals[index + corner * 3 + 2] = nz;
+    }
+  }
+  const edges = [];
+  offset = 0;
+  for (const ring of rings) {
+    const count = ring.length;
+    for (let index = 0; index < count; index += 1) {
+      const a = offset + index; const b = offset + (index + 1) % count; const previous = offset + (index - 1 + count) % count;
+      edges.push(vx[a], 0, vz[a], vx[b], 0, vz[b], vx[a], 1, vz[a], vx[b], 1, vz[b]);
+      const inX = vx[a] - vx[previous], inZ = vz[a] - vz[previous];
+      const outX = vx[b] - vx[a], outZ = vz[b] - vz[a];
+      const dot = (inX * outX + inZ * outZ) / ((Math.hypot(inX, inZ) * Math.hypot(outX, outZ)) || 1);
+      if (dot <= EDGE_THRESHOLD_DOT) edges.push(vx[a], 0, vz[a], vx[a], 1, vz[a]);
+    }
+    offset += count;
+  }
+  return { positions, normals, edges: new Float32Array(edges) };
+}
+
+export function createPrismGeometry(footprint, holes = [], worldX = (x) => x, worldZ = (y) => -y) {
+  const buffers = prismBuffers(footprint, holes, worldX, worldZ);
+  if (!buffers) return null;
+  const geometry = new THREE.BufferGeometry();
+  geometry.setAttribute('position', new THREE.BufferAttribute(buffers.positions, 3));
+  geometry.setAttribute('normal', new THREE.BufferAttribute(buffers.normals, 3));
   geometry.computeBoundingSphere();
   return geometry;
+}
+
+// Bounding box of an axis-aligned rectangle given as 4 points (or 5 with the first repeated),
+// without allocating; null when the points are anything else, so callers fall back to the general
+// shapeFootprints() + isAxisAlignedRectangle() path. Equivalent to that path for clean rectangles.
+export function axisAlignedRectBBox(points) {
+  if (!Array.isArray(points)) return null;
+  let count = points.length;
+  if (count === 5) {
+    const first = points[0]; const last = points[4];
+    if (!Array.isArray(first) || !Array.isArray(last) || Number(first[0]) !== Number(last[0]) || Number(first[1]) !== Number(last[1])) return null;
+    count = 4;
+  }
+  if (count !== 4) return null;
+  let minX = Infinity, minY = Infinity, maxX = -Infinity, maxY = -Infinity, area = 0;
+  for (let index = 0; index < 4; index += 1) {
+    const a = points[index]; const b = points[(index + 1) % 4];
+    if (!Array.isArray(a) || !Array.isArray(b) || a.length < 2 || b.length < 2) return null;
+    const ax = Number(a[0]), ay = Number(a[1]), bx = Number(b[0]), by = Number(b[1]);
+    if (!Number.isFinite(ax) || !Number.isFinite(ay) || !Number.isFinite(bx) || !Number.isFinite(by)) return null;
+    if ((ax === bx) === (ay === by)) return null;
+    area += ax * by - bx * ay;
+    if (ax < minX) minX = ax; if (ax > maxX) maxX = ax;
+    if (ay < minY) minY = ay; if (ay > maxY) maxY = ay;
+  }
+  if (area === 0) return null;
+  return { min: [minX, minY], max: [maxX, maxY] };
 }

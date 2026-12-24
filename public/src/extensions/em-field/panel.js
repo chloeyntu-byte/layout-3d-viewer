@@ -103,7 +103,7 @@ export function buildPanel(session, body) {
     devices,
     el('div', { class: 'emf-row' }, [
       el('button', { text: 'Use selection', title: 'Treat the selected module, net or trace result as a coil', onclick: () => session.useSelection(), id: 'emfUseSelection' }),
-      el('button', { text: 'Re-detect', onclick: () => session.onLayout() }),
+      el('button', { text: 'Re-detect', onclick: () => session.redetect() }),
     ]),
   ]));
 
@@ -179,7 +179,10 @@ export function buildPanel(session, body) {
   function renderDevices() {
     devices.replaceChildren();
     if (!session.coils.length) {
-      devices.append(el('div', { class: 'emf-note', text: api.layout.info() ? 'No inductor-like conductor found. Select one and press “Use selection”.' : 'Load a layout.' }));
+      const text = !api.layout.info() ? 'Load a layout.'
+        : session.coilsKey !== session.layoutKey ? (session.recognizing ? 'Looking for inductors…' : 'Switch on “Show magnetic field” (or EM) to look for inductors, or select one and press “Use selection”.')
+          : 'No inductor-like conductor found. Select one and press “Use selection”.';
+      devices.append(el('div', { class: 'emf-note', text }));
       return;
     }
     for (const coil of session.coils) {

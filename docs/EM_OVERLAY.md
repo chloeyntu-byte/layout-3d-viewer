@@ -51,8 +51,21 @@ Open the **EM field · skin depth** panel (or press the **EM** toolbar button).
 
 The overlay starts switched off. The on/off state is remembered per browser
 (`api.storage`); add `em=1` to the viewer URL to switch it on for that page
-(`em=0` to keep it off). While it is off the extension subscribes to no
-per-frame or pick events, so it costs the viewer nothing.
+(`em=0` to keep it off). While it is off the extension does no work that
+grows with the layout: no coil recognition on load, no pick or per-frame
+listeners, nothing drawn.
+
+Coil recognition runs the first time the overlay is switched on for a layout
+(button, checkbox, `em=1` or the remembered state) and is cached per layout
+key (**Re-detect** repeats it). The page collects candidate shapes from
+`layout.viewData()` in slices of at most ~20 ms (top three metal layers and
+the vias between them, plus every conductor under a device declared as an
+inductor/transformer), packs them into typed arrays and recognises them in a
+Web Worker; the panel shows progress, and switching the overlay off or
+loading another layout cancels it. Groups are screened on a coarse raster and
+only promising ones get the full analysis and port search. On the synthetic
+one-million-shape stress layout recognition takes well under a second and no
+main-thread slice exceeds the budget.
 
 To try it, open `examples/octagon-inductor.json` (an inductor with a guard
 ring) or `examples/twin-coils.json` (two coils; set one phase to 180° to see a

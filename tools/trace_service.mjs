@@ -52,8 +52,11 @@ export class TraceService {
     this.cacheRoot = join(stateRoot, 'physical-traces');
     this.active = 0;
   }
-  normalize(body) {
+  // options.keyMode: the layout was resolved from a server layout key (the browser sent no geometry),
+  // so the defaults are the upper limits of the table unless the server runs in the low resource mode.
+  normalize(body, options = {}) {
     const fail = (message) => { throw this.codedError(400, 'E9003', message); };
+    const generous = options.keyMode === true && options.resourceMode !== 'low';
     if ((body.path != null) === (body.layout != null)) fail('Provide exactly one layout object or absolute JSON path');
     if (body.layout != null && (!body.layout || typeof body.layout !== 'object' || Array.isArray(body.layout)
         || !Array.isArray(body.layout.shapes) || !Array.isArray(body.layout.layers))) fail('Layout must contain shapes and layers arrays');
@@ -66,12 +69,14 @@ export class TraceService {
     const limits = {};
     for (const key of Object.keys(body.limits || {})) if (!Object.hasOwn(LIMITS, key)) fail(`Unsupported trace limit: ${key}`);
     for (const [key, [fallback, minimum, maximum]] of Object.entries(LIMITS)) {
-      const value = body.limits?.[key] ?? fallback;
+      const value = body.limits?.[key] ?? (generous ? maximum : fallback);
       if (typeof value !== 'number' || !Number.isInteger(value) || value < minimum || value > maximum) fail(`${key} must be an integer from ${minimum} to ${maximum}`);
       limits[key] = value;
     }
+    if (body.expectedShapeCount != null && (!Number.isInteger(body.expectedShapeCount) || body.expectedShapeCount < 0)) fail('expectedShapeCount must be a non-negative integer');
     return { ...(body.path != null ? { path: body.path } : { layout: body.layout }), pins: body.pins,
-      scopePaths: body.scopePaths || null, limits };
+      scopePaths: body.scopePaths || null, limits,
+      ...(body.expectedShapeCount != null ? { expectedShapeCount: body.expectedShapeCount } : {}) };
   }
   ensureCache() {
     if (!existsSync(this.cacheRoot)) mkdirSync(this.cacheRoot, { mode: 0o700 });
@@ -95,6 +100,13 @@ export class TraceService {
       for (const name of names) hash.update(`${directory}/${name}\0`).update(readFileSync(join(this.root, directory, name)));
     }
     return hash.digest('hex');
+  }
+  // A key-resolved file must still be the layout the browser shows; its shape count is the check.
+  assertExpectedShapes(body, result) {
+    if (body.expectedShapeCount == null) return;
+    const seen = result?.stats?.sourceShapes;
+    if (/^max/.test(String(result?.reason || '')) || !Number.isInteger(seen) || seen === body.expectedShapeCount) return;
+    throw this.codedError(409, 'E7003', `The server copy of this layout has ${seen} shapes but the viewer shows ${body.expectedShapeCount}; reload the layout before tracing`);
   }
   async run(body, operation) {
     if (!this.pythonExecutable) throw this.codedError(503, 'E1013', 'Physical tracing requires the Python runtime; run vl3d doctor');
@@ -124,6 +136,7 @@ export class TraceService {
         try {
           const cached = JSON.parse(this.readRegular(cachePath, RESULT_MAX, 'trace cache'));
           if (cached.complete === true && cached.sourceDigest === sourceDigest && cached.cacheKey === cacheKey) {
+            this.assertExpectedShapes(body, cached);
             operation.progress = { phase: 'complete', message: 'Using verified trace cache' };
             return { ...cached, cached: true };
           }
@@ -153,6 +166,7 @@ export class TraceService {
           || result.sourceDigest !== sourceDigest || typeof result.complete !== 'boolean') {
         throw this.codedError(500, 'E4002', 'Physical trace result did not match the source snapshot');
       }
+      this.assertExpectedShapes(body, result);
       const published = { ...result, cached: false, cacheKey };
       if (published.complete) atomicPrivate(cachePath, JSON.stringify(published));
       operation.progress = { phase: result.status, message: result.reason || 'Trace finished' };

@@ -168,6 +168,15 @@ function layoutDisplayName(data) {
 }
 
 export function buildLayoutIndex(data) {
+  const steps = buildLayoutIndexSteps(data);
+  let step = steps.next();
+  while (!step.done) step = steps.next();
+  return step.value;
+}
+
+// Same index, built as a generator that yields progress every few thousand shapes so a caller can
+// spread a large layout over several event-loop turns. The generator's return value is the index.
+export function* buildLayoutIndexSteps(data) {
   const startedAt = performance.now();
   const instances = Array.isArray(data.instances) ? data.instances : [];
   const shapes = Array.isArray(data.shapes) ? data.shapes : [];
@@ -188,7 +197,9 @@ export function buildLayoutIndex(data) {
     addMapList(childrenByPath, instance.parentPath, instance);
   }
 
-  for (const [shapeIndex, shape] of shapes.entries()) {
+  for (let shapeIndex = 0; shapeIndex < shapes.length; shapeIndex += 1) {
+    if ((shapeIndex & 8191) === 0) yield { label: 'Indexing nets and hierarchy', done: shapeIndex, total: shapes.length };
+    const shape = shapes[shapeIndex];
     shape.shapeIndex = shapeIndex;
     shape.hierPath = normalizedText(shape.hierPath);
     shape.layer = normalizedLayer(shape.layer);

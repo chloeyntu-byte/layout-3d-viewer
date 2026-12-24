@@ -1,7 +1,7 @@
 // Web Worker for the EM overlay: coil current solve and Biot-Savart volumes.
 // Stateless: every request carries its inputs, so the client can terminate a
 // stale job and start a fresh worker at any time.
-import { analyzeCoil, fieldVolume, volumeElements } from '../../analysis/em-core.js';
+import { analyzeCoil, fieldVolume, volumeElements, recognizeCoils, unpackShapes } from '../../analysis/em-core.js';
 
 self.onmessage = (event) => {
   const message = event.data || {};
@@ -11,6 +11,19 @@ self.onmessage = (event) => {
       const result = analyzeCoil(message.shapes, message.layers, message.ports, message.options || {});
       const { elements, cells } = result;
       self.postMessage({ type: 'analysis', job, key, elements, cells, summary: summarize(result) }, [elements.buffer, cells.buffer]);
+    } else if (message.type === 'recognize') {
+      const shapes = unpackShapes(message.packed);
+      let last = -1;
+      const coils = recognizeCoils({
+        shapes, layers: message.layers, devices: message.devices, pins: message.pins,
+        onProgress: (done, total) => {
+          const fraction = total ? done / total : 1;
+          if (fraction - last < 0.05 && fraction < 1) return;
+          last = fraction;
+          self.postMessage({ type: 'progress', job, key, fraction });
+        },
+      });
+      self.postMessage({ type: 'recognition', job, key, coils: [...coils], stats: coils.stats });
     } else if (message.type === 'volume') {
       let last = 0;
       const sources = message.cells ? volumeElements(message.cells, message.spec, { maxCount: message.maxSources || null }) : message.elements;

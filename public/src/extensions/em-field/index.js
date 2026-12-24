@@ -2,15 +2,20 @@
 // magnetostatic field overlay (volume, iso-shells or a contour slice).
 // Uses the extension host API v1 (docs/EXTENSION_API.md).
 import {
-  MU0, recognizeCoils, describeCoil, skinTable, skinDepthUm, layerConductivity, mohanInductanceH,
+  MU0, describeCoil, skinTable, skinDepthUm, layerConductivity, mohanInductanceH,
   combineMagnitude, percentile, affectedShapes, fieldAt, isMetalLayer, isViaLayer, autoPorts,
-  buildConductorGrid,
+  buildConductorGrid, topConductorLayers, createShapePacker,
 } from '../../analysis/em-core.js';
 import { FieldCompute } from './compute.js';
 import { FieldRenderer, COLORMAPS, colormapCss } from './render.js';
 import { buildPanel } from './panel.js';
 
 export const id = 'em-field';
+
+const INDUCTIVE = /inductor|transformer|balun|coil/i;
+const SLICE_MS = 20; // main-thread budget per slice while collecting shapes for recognition
+const cancelled = () => Object.assign(new Error('cancelled'), { cancelled: true });
+const nextTask = () => new Promise((resolve) => setTimeout(resolve, 0));
 
 const DEFAULTS = Object.freeze({
   frequencyHz: 5e9, mode: 'shells', thresholdDb: 40, opacity: 0.55, colormap: 'inferno', resolution: 64,
@@ -78,6 +83,10 @@ class EmFieldSession {
   constructor(api) {
     this.api = api;
     this.compute = new FieldCompute();
+    this.recognizer = new FieldCompute(); // separate worker: field jobs restart without killing recognition
+    this.coilCache = new Map();           // layout key -> recognised coils
+    this.coilsKey = null;                 // layout key whose coils are in this.coils
+    this.recognition = null;              // progress and timing of the last recognition
     this.unsubscribe = [];
     this.coils = [];
     this.drive = new Map();     // coil key -> { enabled, portA, portB, currentA, phaseDeg }
@@ -148,6 +157,7 @@ class EmFieldSession {
         };
       }),
       volume: v?.magnitude ? { dims: [...v.dims], level: v.level, peakT: v.peakT } : null,
+      recognized: this.coilsKey === this.layoutKey && this.coilsKey != null, recognition: this.recognition ? { ...this.recognition } : null,
       affected: this.affected.map((g) => ({ key: g.key, count: g.indices.length, peakT: g.peakT })),
       labels: this.labels.length, probe: this.lastProbe || null, timings: this.timings || null,
     };
@@ -164,22 +174,30 @@ class EmFieldSession {
   reset() {
     this.generation += 1;
     this.compute.reset();
+    this.cancelRecognition();
+    this.coilsKey = null;
     this.clearOverlays();
     this.coils = []; this.drive.clear(); this.analyses.clear(); this.fields.clear();
     this.affected = []; this.volume = null;
     this.panel.refresh();
   }
 
+  // Removes only what is there: with nothing drawn it touches neither the
+  // host's colour layer nor the renderer (no extra frame on large layouts).
   clearOverlays() {
     const { api } = this;
+    const drawn = this.renderer || this.labels.length || this.probeLabel || this.legendShown || this.highlighted;
+    if (!drawn) return;
     this.labels.forEach((label) => label.remove?.());
     this.labels = [];
     this.probeLabel?.remove?.(); this.probeLabel = null;
     this.renderer?.dispose();
     this.renderer = null;
     try { api.overlay.remove('field'); } catch { /* ignore */ }
-    try { api.overlay.legend('field', null); } catch { /* ignore */ }
-    try { api.overlay.clearShapes('em-affected'); } catch { /* ignore */ }
+    if (this.legendShown) { try { api.overlay.legend('field', null); } catch { /* ignore */ } }
+    if (this.highlighted) { try { api.overlay.clearShapes('em-affected'); } catch { /* ignore */ } }
+    this.legendShown = false;
+    this.highlighted = false;
     api.requestRender?.();
   }
 
@@ -189,42 +207,127 @@ class EmFieldSession {
     return this.api.stack.layers() || [];
   }
 
-  conductorShapes(layerNames) {
-    const result = [];
-    const seen = new Set();
-    for (const layer of layerNames) {
-      for (const shape of this.api.layout.shapes({ layer }) || []) {
-        if (seen.has(shape.index)) continue;
-        seen.add(shape.index);
-        result.push(shape);
-      }
-    }
-    return result;
-  }
-
+  // Nothing proportional to the layout size happens here: recognition waits
+  // until the field is switched on (button, ?em=1 or the remembered state).
   onLayout() {
     this.reset();
-    const started = performance.now();
-    const layers = this.layers();
-    const names = layers.filter((l) => isMetalLayer(l) || isViaLayer(l)).map((l) => l.name);
-    const devices = (this.api.layout.devices?.() || []).filter((d) => /inductor|transformer|balun|coil/i.test(String(d.kind || '')));
-    let shapes = this.conductorShapes(names);
-    // Device shapes may sit below the top metals; the layer queries above already cover every conductor.
-    const pins = this.api.layout.pins?.() || [];
-    try {
-      this.coils = recognizeCoils({ shapes, layers, devices, pins });
-    } catch (error) {
-      console.warn('EM field: recognition failed', error);
-      this.coils = [];
-    }
-    shapes = null;
-    this.recognitionMs = performance.now() - started;
-    this.coils.forEach((coil, k) => this.registerCoil(coil, k === 0 || (k < 4 && coil.confidence >= 0.9)));
-    this.panel.refresh();
-    // Switched on by ?em=1, or when it was on last time in this browser.
+    this.layoutKey = this.api.layout.info()?.key || '';
     const wanted = typeof location !== 'undefined' ? new URLSearchParams(location.search).get('em') : null;
     const remembered = this.load('showField') === true;
-    if (this.coils.length && (wanted ? wanted !== '0' : remembered)) this.setShowField(true, { remember: false });
+    if (wanted ? wanted !== '0' : remembered) this.setShowField(true, { remember: false });
+  }
+
+  redetect() {
+    this.coilCache.delete(this.layoutKey);
+    this.coilsKey = null;
+    this.coils = this.coils.filter((coil) => coil.source === 'selection');
+    if (this.showField) this.update();
+    else this.ensureCoils().catch((error) => { if (!error?.cancelled) console.warn('EM field: recognition failed', error); });
+  }
+
+  cancelRecognition() {
+    this.recognitionToken = null;
+    this.recognizing = null;
+    this.recognizer.reset();
+  }
+
+  // Recognised coils for the current layout (cached per layout key).
+  ensureCoils() {
+    const key = this.layoutKey;
+    if (this.coilsKey === key) return Promise.resolve(this.coils);
+    if (this.recognizing?.key === key) return this.recognizing.promise;
+    const token = {};
+    this.recognitionToken = token;
+    const promise = (async () => {
+      let coils = this.coilCache.get(key);
+      if (!coils) {
+        coils = await this.recognize(token);
+        if (this.recognitionToken !== token) throw cancelled();
+        this.coilCache.set(key, coils);
+        while (this.coilCache.size > 8) this.coilCache.delete(this.coilCache.keys().next().value);
+      }
+      const selected = this.coils.filter((coil) => coil.source === 'selection');
+      this.coils = [...selected, ...coils];
+      coils.forEach((coil, k) => this.registerCoil(coil, !selected.length && (k === 0 || (k < 4 && coil.confidence >= 0.9))));
+      this.coilsKey = key;
+      this.panel.refresh();
+      return this.coils;
+    })();
+    this.recognizing = { key, promise };
+    promise.finally(() => { if (this.recognizing?.promise === promise) this.recognizing = null; }).catch(() => {});
+    return promise;
+  }
+
+  // Collect the candidate shapes in short slices (top metals and their vias,
+  // plus every conductor under an inductive device), pack them into typed
+  // arrays and recognise in the worker.
+  async recognize(token) {
+    const { api } = this;
+    const started = performance.now();
+    const stats = { scanned: 0, candidates: 0, slices: 0, maxSliceMs: 0, collectMs: 0, workerMs: 0, totalMs: 0 };
+    this.recognition = { status: 'collecting', ...stats };
+    const check = () => { if (this.recognitionToken !== token) throw cancelled(); };
+    const { shapeFootprints } = await import('../../geometry.js');
+    check();
+    const layers = this.layers();
+    const top = topConductorLayers(layers, 3);
+    const conductor = new Set(layers.filter((l) => isMetalLayer(l) || isViaLayer(l)).map((l) => upper(l.name)));
+    const devices = (api.layout.devices?.() || []).filter((d) => INDUCTIVE.test(String(d.kind || '')));
+    const devicePaths = devices.map((d) => String(d.hierPath || '')).filter(Boolean);
+    const data = api.layout.viewData?.() || api.layout.data();
+    const list = data?.shapes || [];
+    const packer = createShapePacker();
+    let i = 0;
+    while (i < list.length) {
+      const sliceStart = performance.now();
+      while (i < list.length && performance.now() - sliceStart < SLICE_MS) {
+        const end = Math.min(list.length, i + 1024);
+        for (; i < end; i += 1) {
+          const shape = list[i];
+          const layer = upper(shape.layer);
+          if (!conductor.has(layer)) continue;
+          let group = '';
+          if (devicePaths.length) {
+            const path = String(shape.hierPath || '');
+            group = devicePaths.find((p) => path === p || path.startsWith(`${p}/`)) || '';
+          }
+          if (!group && !top.has(layer)) continue;
+          let footprints;
+          try { footprints = shapeFootprints(shape); } catch { continue; }
+          if (!footprints.length) continue;
+          packer.add({ index: Number.isInteger(shape.shapeIndex) ? shape.shapeIndex : i, layer, footprints, holes: shape.holes, group });
+          stats.candidates += 1;
+        }
+      }
+      stats.scanned = i;
+      stats.slices += 1;
+      stats.maxSliceMs = Math.max(stats.maxSliceMs, performance.now() - sliceStart);
+      if (list.length > 20000) this.setStatus(`Looking for inductors… ${Math.round((100 * i) / list.length)}%`);
+      await nextTask();
+      check();
+    }
+    const packStart = performance.now();
+    const packed = packer.finish();
+    const plainLayers = layers.map((l) => ({
+      name: l.name, semantic: l.semantic, kind: l.kind, zBottomUm: l.zBottomUm, zTopUm: l.zTopUm, thicknessUm: l.thicknessUm,
+      lowerLayer: l.lowerLayer, upperLayer: l.upperLayer, electrical: { ...(l.electrical || {}) },
+    }));
+    const pins = (api.layout.pins?.() || []).map((p) => ({ name: p.name, layer: p.layer, bbox: p.bbox, netKey: p.netKey, hierPath: p.hierPath }));
+    stats.maxSliceMs = Math.max(stats.maxSliceMs, performance.now() - packStart);
+    stats.collectMs = performance.now() - started;
+    this.recognition = { status: 'recognising', ...stats };
+    this.setStatus(`Recognising coils among ${stats.candidates} shapes…`);
+    const workerStart = performance.now();
+    const message = await this.recognizer.recognize(packed, plainLayers, devices, pins, (fraction) => {
+      if (this.recognitionToken === token) this.setStatus(`Recognising coils… ${Math.round(100 * fraction)}%`);
+    });
+    check();
+    stats.workerMs = performance.now() - workerStart;
+    stats.totalMs = performance.now() - started;
+    this.recognitionMs = stats.totalMs;
+    this.recognition = { status: 'done', ...stats, ...(message.stats || {}), coils: message.coils.length };
+    this.setStatus('');
+    return message.coils;
   }
 
   coilKey(coil) {
@@ -370,6 +473,7 @@ class EmFieldSession {
     else {
       this.generation += 1;
       this.compute.reset();
+      if (this.coilsKey !== this.layoutKey) this.cancelRecognition();
       this.clearOverlays();
       this.panel.refresh();
     }
@@ -385,6 +489,17 @@ class EmFieldSession {
     if (!this.showField) return;
     const generation = ++this.generation;
     this.compute.reset();
+    if (this.coilsKey !== this.layoutKey) {
+      try {
+        await this.ensureCoils();
+      } catch (error) {
+        if (error?.cancelled || generation !== this.generation) return;
+        console.warn('EM field: recognition failed', error);
+        this.setStatus(`Recognition failed: ${error.message}`);
+        return;
+      }
+      if (generation !== this.generation || !this.showField) return;
+    }
     const coils = this.activeCoils();
     if (!coils.length) { this.clearOverlays(); this.setStatus('No coil with two ports is enabled'); return; }
     const timings = {};
@@ -460,6 +575,7 @@ class EmFieldSession {
     this.renderer.setVolume({ magnitude, dims: volume.dims, mapping: volume.geometry, peakT });
     this.renderer.setOptions(this.rendererOptions());
     const scale = displayScale(peakT, this.settings.unit);
+    this.legendShown = true;
     this.api.overlay.legend('field', {
       title: `${this.settings.unit === 'A/m' ? '|H|' : '|B|'} at ${this.currentSummary()}`, unit: scale.unit,
       min: scale.factor * peakT * 10 ** (-60 / 20), max: scale.factor * peakT, colormap: this.settings.colormap, log: true,
@@ -551,7 +667,11 @@ class EmFieldSession {
     const { api } = this;
     this.labels.forEach((label) => label.remove?.());
     this.labels = [];
-    if (!this.renderer || !this.settings.showSkin) { this.renderer?.clearSections(); this.panel.refresh(); api.requestRender(); return; }
+    if (!this.renderer || !this.settings.showSkin) {
+      if (this.renderer) { this.renderer.clearSections(); api.requestRender(); }
+      this.panel.refresh();
+      return;
+    }
     const rows = new Map(this.skinRows().map((row) => [upper(row.name), row]));
     const sections = [];
     this.crossSections = [];
@@ -670,6 +790,7 @@ class EmFieldSession {
     if (!rows.length) { this.api.overlay.clearShapes('em-affected'); this.api.requestRender(); return; }
     const scale = displayScale(Math.max(...rows.map((row) => row.peakT)), this.settings.unit);
     const values = rows.map((row) => row.peakT * scale.factor);
+    this.highlighted = true;
     this.api.overlay.shapeScalars('em-affected', { indices: rows.map((row) => row.index), values }, {
       colormap: this.settings.colormap, log: true, dimOthers: true,
       min: Math.min(...values), max: Math.max(...values),
@@ -680,6 +801,7 @@ class EmFieldSession {
 
   clearHighlight() {
     this.api.overlay.clearShapes('em-affected');
+    this.highlighted = false;
     this.api.requestRender();
   }
 

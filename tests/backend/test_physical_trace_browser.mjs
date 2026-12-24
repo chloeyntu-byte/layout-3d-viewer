@@ -168,9 +168,15 @@ try {
   assert.deepEqual(requests.at(-1).layout, undeclaredVia);
 
   assert(requests.length >= 2);
+  // Served layouts are traced by layout key (the server reads its own copy); local browser files
+  // still submit their actual layout.
+  assert.equal(requests[0].layoutKey, 'SYNTHETIC/TOP/layout', 'A served layout is traced by its layout key');
+  assert.equal(requests[0].layout, undefined, 'A served layout is not uploaded again');
+  assert.equal(requests[0].expectedShapeCount, 3);
   for (const request of requests) {
-    assert(request.layout?.shapes, 'Local browser files must submit their actual layout');
     assert.equal(request.path, undefined, 'A browser filename must never be sent as a server path');
+    if (request.layoutKey) continue;
+    assert(request.layout?.shapes, 'Local browser files must submit their actual layout');
   }
   assert.deepEqual(errors, []);
   console.log('Physical trace browser flow passed: source evidence/digest preservation, public demo complete8, undeclared VIA exclusion, Escape/Visible cancellation, stale result suppression, pin markers, unnamed contacts and local upload');

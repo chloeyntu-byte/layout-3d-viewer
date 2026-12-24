@@ -328,6 +328,48 @@ assert.ok(memory.has('vl3d.ext.demo-ext.k'));
 assert.equal(scoped.backend.available, true);
 assert.equal(scoped.id, 'demo-ext');
 
+// hover: pointermove is attached only while somebody listens; throttled; null when leaving geometry;
+// nothing during the motion preview.
+{
+  const handlers = new Map();
+  const canvas = {
+    addEventListener: (type, handler) => handlers.set(type, handler),
+    removeEventListener: (type) => handlers.delete(type),
+    getBoundingClientRect: () => ({ left: 0, top: 0, width: 100, height: 100 }),
+  };
+  const bridgeObject = internals.bridge;
+  bridgeObject.canvas = canvas;
+  let picks = 0;
+  bridgeObject.pickAt = (x) => { picks += 1; return x < 50 ? { record: { shape: data.shapes[1], layer: 'V1', netKey: data.shapes[1].netKey, hierPath: data.shapes[1].hierPath }, worldPoint: new THREE.Vector3(0, 5, 0) } : null; };
+  assert.equal(handlers.size, 0, 'no pointermove listener without hover subscribers');
+  const hovers = [];
+  const off = api.on('hover', (payload) => hovers.push(payload));
+  assert.ok(handlers.has('pointermove') && handlers.has('pointerleave'), 'listener attached on first subscriber');
+  for (let step = 0; step < 10; step += 1) handlers.get('pointermove')({ clientX: 10 + step, clientY: 10 });
+  await new Promise((done) => setTimeout(done, 80));
+  assert.equal(picks, 1, 'ten moves inside one frame window cost one pick');
+  assert.equal(hovers.length, 1);
+  assert.equal(hovers[0].shapeIndex, 1);
+  assert.equal(hovers[0].clientX, 19, 'the latest pointer position is used');
+  assert.ok(hovers[0].point && Number.isFinite(hovers[0].point.zUm));
+  handlers.get('pointermove')({ clientX: 80, clientY: 10 });
+  await new Promise((done) => setTimeout(done, 60));
+  assert.equal(hovers.at(-1), null, 'leaving geometry reports null');
+  handlers.get('pointermove')({ clientX: 85, clientY: 10 });
+  await new Promise((done) => setTimeout(done, 60));
+  assert.equal(hovers.filter((entry) => entry === null).length, 1, 'null is reported once');
+  hooks.beforeRender(true);
+  const countBefore = hovers.length;
+  handlers.get('pointermove')({ clientX: 10, clientY: 10 });
+  await new Promise((done) => setTimeout(done, 60));
+  assert.equal(hovers.length, countBefore, 'no hover during the motion preview');
+  hooks.beforeRender(false);
+  off();
+  assert.equal(handlers.size, 0, 'listener detached with the last subscriber');
+  delete bridgeObject.pickAt;
+  bridgeObject.canvas = null;
+}
+
 // Extension registry: activate() return value (or exported handle) is reachable by id.
 const handled = await internals.activateExtension(`data:text/javascript,${encodeURIComponent("export const id = 'reg-a'; export function activate() { return { probe: 42 }; }")}`, { builtin: true });
 const exported = await internals.activateExtension(`data:text/javascript,${encodeURIComponent("export const id = 'reg-b'; export const handle = { kind: 'exported' }; export function activate() {}")}`, {});

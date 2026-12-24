@@ -1,9 +1,9 @@
 import { requestPhysicalTrace, traceResultSummary, traceDiagnostics } from './trace-client.js';
 import * as THREE from '../vendor/three.module.min.js';
 import { excludedShape, nonConductiveLayerName, hardNonConductiveLayerName, shapeFootprints, footprintBBox, isAxisAlignedRectangle,
-  createPrismGeometry as buildPrismGeometry } from './geometry.js';
+  prismBuffers, axisAlignedRectBBox } from './geometry.js';
 import {
-  buildLayoutIndex,
+  buildLayoutIndexSteps,
   hierarchyMatches,
   mergeBBoxes,
   netMatches,
@@ -349,17 +349,30 @@ let layerFillColors = new Map();
 let layerVisibility = new Map();
 let routingLayerGroups = new Map();
 let connectorLayerGroups = new Map();
+// Render data model (see docs in the "Render records" section below):
+//   record  - one drawn footprint / connector (or merged connector cluster) / instance overlay box;
+//             record.batch + record.slot address its colour in that batch's typed colour buffers.
+//   batch   - one draw unit: an InstancedMesh tile of boxes (+ instanced outline sharing its matrices)
+//             or a merged per-layer polygon mesh (+ merged outline) with per-record vertex ranges.
 let surfaceBatches = [];
+let polygonBatches = [];
 let connectorBatches = [];
-let polygonRecords = [];
 let instanceBatch = null;
 let edgeObjects = [];
 let surfaceMaterials = new Set();
-let colorTargetByRecord = new WeakMap();
-let styledColorRecords = new Set();
+// data.shapes index -> record, or record[] when a shape renders as several footprints. Connector
+// shapes merged by the via LOD point at their cluster record. O(1) recolouring by shape index.
+let shapeRecordIndex = [];
+let routingRecordsByPath = new Map();
+let connectorRecordsByPath = new Map();
+let instanceRecordsByMaster = new Map();
+let emphasizedRecords = new Set();
 let forceFullColorRefresh = true;
-let lastXrayColorMode = false;
-let lastDimColorMode = false;
+let lastColorBaseMode = 'normal';
+let pickIndexSerial = 0;
+let layoutBuilding = false;
+let cachedVisibleRecords = -1;
+const loadPhases = {};
 let selectedHierarchyPaths = new Set();
 let selectedNetKeys = new Set();
 let selectedPhysicalShapeIndices = new Set();
@@ -675,9 +688,9 @@ function defaultLayerVisibility(layer) {
   return layer?.stackSource !== 'unresolved' && layer?.defaultVisible !== false && !isAuxiliaryLayer(layer);
 }
 
-function layerIsConnector(name) {
+function layerIsConnector(name, metaMap = layerMeta) {
   const normalized = normalizedLayerName(name);
-  const meta = layerMeta.get(normalized);
+  const meta = metaMap.get(normalized);
   const semantic = layerSemantic(meta || { name: normalized });
   return semantic === 'via' || semantic === 'contact';
 }
@@ -1036,13 +1049,13 @@ function verticalUnit() {
   return 10;
 }
 
-function layerBaseY(layerName) {
-  const meta = layerMeta.get(normalizedLayerName(layerName));
+function layerBaseY(layerName, metaMap = layerMeta) {
+  const meta = metaMap.get(normalizedLayerName(layerName));
   return Number(meta?.base || 0) * Number(zScale?.value || 1) * verticalUnit();
 }
 
-function layerVisualHeight(layerName) {
-  const meta = layerMeta.get(normalizedLayerName(layerName));
+function layerVisualHeight(layerName, metaMap = layerMeta) {
+  const meta = metaMap.get(normalizedLayerName(layerName));
   return Math.max(1e-9, layerThickness(meta) * Number(zScale?.value || 1) * verticalUnit());
 }
 
@@ -1050,17 +1063,26 @@ function updateZScaleLabel() {
   if (zScaleValue) zScaleValue.textContent = `${(Number(zScale?.value || 1) * verticalUnit()).toFixed(1).replace(/\.0$/, '')}×`;
 }
 
+// Called on every camera update (clipping planes), so memoised on its inputs.
+let stackHeightMemo = { layers: null, meta: null, z: NaN, value: 1 };
 function stackHeight() {
   if (!currentData?.layers?.length) return 1;
-  return Math.max(...currentData.layers.map((layer) => layerBaseY(layer.name) + layerVisualHeight(layer.name)), 1);
+  const z = Number(zScale?.value || 1);
+  if (stackHeightMemo.layers === currentData.layers && stackHeightMemo.meta === layerMeta && stackHeightMemo.z === z) return stackHeightMemo.value;
+  let value = 1;
+  for (const layer of currentData.layers) value = Math.max(value, layerBaseY(layer.name) + layerVisualHeight(layer.name));
+  stackHeightMemo = { layers: currentData.layers, meta: layerMeta, z, value };
+  return value;
 }
 
-function rebuildLayerMeta() {
-  layerMeta = new Map();
-  layerFillColors = new Map();
+// Resolves the display stack for a layer list. With `assign` (the default) it becomes the live
+// layer metadata; without, it is a pure computation used to prepare a layout before it is shown.
+function rebuildLayerMeta(layers = currentData.layers || [], assign = true) {
+  const metaMap = new Map();
+  const fillColors = new Map();
   let base = 0;
   let auxiliaryDepth = 0;
-  for (const layer of currentData.layers || []) {
+  for (const layer of layers) {
     const name = normalizedLayerName(layer.name);
     let thickness = layerThickness(layer);
     const unresolvedStack = layer.stackSource === 'unresolved';
@@ -1083,20 +1105,29 @@ function rebuildLayerMeta() {
       color: sourceColor,
       fillColor: resolvedFillColor(name, sourceColor, layer),
     };
-    layerMeta.set(name, copy);
-    layerFillColors.set(name, new THREE.Color(copy.fillColor));
+    metaMap.set(name, copy);
+    fillColors.set(name, new THREE.Color(copy.fillColor));
     if (auxiliary) auxiliaryDepth += thickness * 0.14;
     else if (!parallelSpecialMetal) base = Math.max(base, copy.base + thickness);
-    if (!layerVisibility.has(name)) layerVisibility.set(name, defaultLayerVisibility(layer));
+    if (assign && !layerVisibility.has(name)) layerVisibility.set(name, defaultLayerVisibility(layer));
   }
+  if (assign) {
+    layerMeta = metaMap;
+    layerFillColors = fillColors;
+  }
+  return { meta: metaMap, fillColors };
 }
 
-function firstExistingLayer(names) {
-  return (names || []).map(normalizedLayerName).find((name) => layerMeta.has(name)) || '';
+function computeLayerMeta(layers) {
+  return rebuildLayerMeta(layers, false);
 }
 
-function existingMetalLayer(number) {
-  for (const [name, meta] of layerMeta) {
+function firstExistingLayer(names, metaMap = layerMeta) {
+  return (names || []).map(normalizedLayerName).find((name) => metaMap.has(name)) || '';
+}
+
+function existingMetalLayer(number, metaMap = layerMeta) {
+  for (const [name, meta] of metaMap) {
     if (layerSemantic(meta) === 'metal' && metalNumber(meta) === number) return name;
   }
   return '';
@@ -1114,28 +1145,28 @@ function existingConnectorLayer(lower, upper) {
   return layerMeta.has(inferred) ? inferred : '';
 }
 
-function connectorSpan(layerName) {
+function connectorSpan(layerName, metaMap = layerMeta) {
   const normalized = normalizedLayerName(layerName);
-  const meta = layerMeta.get(normalized) || {};
-  const ownHeight = layerVisualHeight(normalized);
+  const meta = metaMap.get(normalized) || {};
+  const ownHeight = layerVisualHeight(normalized, metaMap);
   if (meta.zBottomUm != null && meta.zTopUm != null && Number(meta.zTopUm) > Number(meta.zBottomUm)) {
-    return { bottom: layerBaseY(normalized), top: layerBaseY(normalized) + ownHeight };
+    return { bottom: layerBaseY(normalized, metaMap), top: layerBaseY(normalized, metaMap) + ownHeight };
   }
-  let bottom = layerBaseY(normalized);
+  let bottom = layerBaseY(normalized, metaMap);
   let top = bottom + ownHeight;
   if (meta.kind === 'contact') {
-    const lower = firstExistingLayer(meta.lowerLayers || ['DIFF', 'OD', 'ACTIVE', 'AA', 'POLY1', 'POLY', 'PO', 'GT']);
-    const upper = meta.upperLayer && layerMeta.has(normalizedLayerName(meta.upperLayer))
+    const lower = firstExistingLayer(meta.lowerLayers || ['DIFF', 'OD', 'ACTIVE', 'AA', 'POLY1', 'POLY', 'PO', 'GT'], metaMap);
+    const upper = meta.upperLayer && metaMap.has(normalizedLayerName(meta.upperLayer))
       ? normalizedLayerName(meta.upperLayer)
-      : existingMetalLayer(1);
-    if (lower) bottom = layerBaseY(lower) + layerVisualHeight(lower) * 0.96;
-    if (upper) top = layerBaseY(upper) + layerVisualHeight(upper) * 0.04;
+      : existingMetalLayer(1, metaMap);
+    if (lower) bottom = layerBaseY(lower, metaMap) + layerVisualHeight(lower, metaMap) * 0.96;
+    if (upper) top = layerBaseY(upper, metaMap) + layerVisualHeight(upper, metaMap) * 0.04;
   } else if (meta.kind === 'via') {
-    if (meta.lowerLayer && layerMeta.has(meta.lowerLayer)) {
-      bottom = layerBaseY(meta.lowerLayer) + layerVisualHeight(meta.lowerLayer) * 0.96;
+    if (meta.lowerLayer && metaMap.has(meta.lowerLayer)) {
+      bottom = layerBaseY(meta.lowerLayer, metaMap) + layerVisualHeight(meta.lowerLayer, metaMap) * 0.96;
     }
-    if (meta.upperLayer && layerMeta.has(meta.upperLayer)) {
-      top = layerBaseY(meta.upperLayer) + layerVisualHeight(meta.upperLayer) * 0.04;
+    if (meta.upperLayer && metaMap.has(meta.upperLayer)) {
+      top = layerBaseY(meta.upperLayer, metaMap) + layerVisualHeight(meta.upperLayer, metaMap) * 0.04;
     }
   }
   const minimum = Math.min(bottom, top);
@@ -1144,10 +1175,6 @@ function connectorSpan(layerName) {
 
 function isTextShape(shape) {
   return excludedShape(shape, layerMeta.get(normalizedLayerName(shape.layer)) || {});
-}
-
-function createPrismGeometry(footprint, holes = []) {
-  return buildPrismGeometry(footprint, holes, worldX, worldZ);
 }
 
 class SimpleOrbitControls {
@@ -1322,6 +1349,8 @@ const controls = new SimpleOrbitControls(camera, renderer.domElement);
 // extension-host hook: per-shape colour override installed by api.overlay.shapeScalars/shapeColors.
 // (record, baseColor, target) => true (final colour written to target) | THREE.Color (dimmed base) | null.
 let shapeColorOverride = null;
+// Shape indices the override colours (from the host); null = unknown, so every record is asked.
+let shapeOverrideIndices = null;
 // extension-host hook: the only bridge from viewer internals to public/src/extension-host.js. Getters and
 // callbacks only, so the host always reads live state; keep member names stable when refactoring.
 const extensionHooks = attachViewer({
@@ -1360,11 +1389,17 @@ const extensionHooks = attachViewer({
     controls.syncFromCamera(); controls.update(); requestRender();
   },
   pickRoots: () => [routingRoot, connectorRoot],
-  setShapeColorOverride: (override, refresh = true) => {
+  // `indices` (optional): the data.shapes indices the override colours. With it a colour layer costs
+  // O(coloured shapes) on top of one typed-array fill per batch; without it every record is asked.
+  setShapeColorOverride: (override, refresh = true, indices = null) => {
     shapeColorOverride = override;
+    shapeOverrideIndices = override && indices ? indices : null;
     forceFullColorRefresh = true;
     if (refresh && currentData) updateAllColors();
   },
+  // Grid-indexed nearest visible shape under a client position (see pickRecordAt), with the world
+  // hit point so the host can convert it with its own fromWorld().
+  pickAt: (clientX, clientY) => pickRecordAt(clientX, clientY),
   requestRender: () => requestRender(),
 });
 
@@ -1393,7 +1428,7 @@ function syncRenderDPR() {
 
 function setRoutingSurfaceVisibility(visible) {
   for (const batch of surfaceBatches) batch.mesh.visible = visible;
-  for (const entry of polygonRecords) entry.mesh.visible = visible;
+  for (const batch of polygonBatches) batch.mesh.visible = visible;
 }
 
 function beginFastMode() {
@@ -1501,12 +1536,17 @@ function renderFrame() {
     if (fastMode) endFastModeSoon(180);
   }
   extensionHooks.beforeRender(fastMode); // extension-host hook: hides opted-in overlay groups in fast mode
+  uploadPendingColors();
   renderer.render(scene, camera);
   lastRenderCalls = renderer.info.render.calls;
   lastRenderTriangles = renderer.info.render.triangles;
-  drawScaleOverlay();
+  // The 2D overlays depend only on the camera, the viewport and the theme: skip them on frames that
+  // re-render for other reasons (selection, colours, visibility).
+  if (overlayNeedsRedraw()) {
+    drawScaleOverlay();
+    drawAttitudeOverlay();
+  }
   drawSelectedPinAnnotation();
-  drawAttitudeOverlay();
   extensionHooks.afterRender(); // extension-host hook: labels re-placed only when the camera moved
   lastRenderMs = performance.now() - startedAt;
   renderSerial += 1;
@@ -1515,9 +1555,41 @@ function renderFrame() {
   if (controls.autoRotate) requestRender();
 }
 
+const overlayCameraKey = new Float64Array(34);
+let overlayThemeKey = '';
+let overlayDirty = true;
+function overlayNeedsRedraw() {
+  camera.updateMatrixWorld();
+  const world = camera.matrixWorld.elements;
+  const projection = camera.projectionMatrix.elements;
+  let changed = overlayDirty;
+  for (let index = 0; index < 16; index += 1) {
+    if (overlayCameraKey[index] !== world[index]) { overlayCameraKey[index] = world[index]; changed = true; }
+    if (overlayCameraKey[16 + index] !== projection[index]) { overlayCameraKey[16 + index] = projection[index]; changed = true; }
+  }
+  if (overlayCameraKey[32] !== viewportWidth || overlayCameraKey[33] !== viewportHeight) {
+    overlayCameraKey[32] = viewportWidth; overlayCameraKey[33] = viewportHeight; changed = true;
+  }
+  const themeKey = `${themeSelect?.value || ''}|${Boolean(currentBounds)}`;
+  if (themeKey !== overlayThemeKey) { overlayThemeKey = themeKey; changed = true; }
+  overlayDirty = false;
+  return changed;
+}
+
+// Viewport and overlay sizes are cached on resize: reading clientWidth/getBoundingClientRect inside
+// a frame forces a synchronous layout whenever the panels changed text since the last frame.
+let viewportWidth = 1;
+let viewportHeight = 1;
+let attitudeSize = 146;
+function measureViewport() {
+  viewportWidth = Math.max(1, viewport?.clientWidth || window.innerWidth);
+  viewportHeight = Math.max(1, viewport?.clientHeight || window.innerHeight);
+}
+
 function resizeRenderer() {
-  const width = Math.max(1, viewport?.clientWidth || window.innerWidth);
-  const height = Math.max(1, viewport?.clientHeight || window.innerHeight);
+  measureViewport();
+  const width = viewportWidth;
+  const height = viewportHeight;
   renderer.setPixelRatio(qualityPixelRatio());
   renderer.setSize(width, height, false);
   camera.aspect = width / height;
@@ -1528,8 +1600,10 @@ function resizeRenderer() {
 
 function resizeOverlayCanvases() {
   const ratio = Math.min(window.devicePixelRatio || 1, 2);
-  const width = viewport?.clientWidth || window.innerWidth;
-  const height = viewport?.clientHeight || window.innerHeight;
+  measureViewport();
+  overlayDirty = true;
+  const width = viewportWidth;
+  const height = viewportHeight;
   axisOverlay.width = Math.floor(width * ratio);
   axisOverlay.height = Math.floor(height * ratio);
   axisOverlay.style.width = `${width}px`;
@@ -1537,6 +1611,7 @@ function resizeOverlayCanvases() {
   axisContext.setTransform(ratio, 0, 0, ratio, 0, 0);
   if (!attitudeCanvas || !attitudeContext) return;
   const size = Math.round(attitudeCanvas.getBoundingClientRect().width || 146);
+  attitudeSize = size;
   attitudeCanvas.width = Math.floor(size * ratio);
   attitudeCanvas.height = Math.floor(size * ratio);
   attitudeContext.setTransform(ratio, 0, 0, ratio, 0, 0);
@@ -1556,6 +1631,8 @@ function disposeObject(object) {
   object.traverse((child) => {
     child.geometry?.dispose?.();
     disposeMaterial(child.material);
+    // Frees instanceMatrix/instanceColor GPU buffers, which geometry.dispose() does not cover.
+    if (child.isInstancedMesh) child.dispose();
   });
 }
 
@@ -1573,25 +1650,40 @@ function clearLayoutScene() {
   clearGroup(axisRoot);
   routingLayerGroups = new Map();
   connectorLayerGroups = new Map();
+  for (const batch of allColorBatches()) batch.disposed = true;
+  recordColorMemo.batch = null;
   surfaceBatches = [];
+  polygonBatches = [];
   connectorBatches = [];
-  polygonRecords = [];
   instanceBatch = null;
   edgeObjects = [];
   surfaceMaterials = new Set();
-  colorTargetByRecord = new WeakMap();
-  styledColorRecords = new Set();
+  shapeRecordIndex = [];
+  routingRecordsByPath = new Map();
+  connectorRecordsByPath = new Map();
+  instanceRecordsByMaster = new Map();
+  emphasizedRecords = new Set();
+  pendingColorUploads = new Set();
   forceFullColorRefresh = true;
-  lastXrayColorMode = false;
-  lastDimColorMode = false;
+  lastColorBaseMode = 'normal';
+  cachedVisibleRecords = -1;
+  pickIndexSerial += 1;
   lastColorUpdateMs = 0;
   renderedPinMarkerCount = 0;
   selectedRenderRecord = null;
 }
 
-function baseLayerColor(layerName, seed = '', partIndex = 0) {
-  const meta = layerMeta.get(normalizedLayerName(layerName));
-  return new THREE.Color(meta?.color || LAYER_COLORS[normalizedLayerName(layerName)] || '#8ecae6');
+// One shared, read-only colour per layer colour value (records used to own a THREE.Color each).
+const layerBaseColorCache = new Map();
+function baseLayerColor(layerName, metaMap = layerMeta) {
+  const name = normalizedLayerName(layerName);
+  const hex = metaMap.get(name)?.color || LAYER_COLORS[name] || '#8ecae6';
+  let color = layerBaseColorCache.get(hex);
+  if (!color) {
+    color = new THREE.Color(hex);
+    layerBaseColorCache.set(hex, color);
+  }
+  return color;
 }
 
 function createSurfaceMaterial(layerName) {
@@ -1680,7 +1772,10 @@ function applyRenderStyle(name, persist = true) {
   requestRender();
 }
 
-function createEdgeMaterial() {
+// Outline material. Instanced outlines read the box batch's own instanceMatrix attribute (shared
+// with the InstancedMesh, so there is no second per-instance transform copy); merged polygon
+// outlines are plain line lists. Both take a per-vertex/per-instance `edgeColor`.
+function createEdgeMaterial(instanced = true) {
   return new THREE.ShaderMaterial({
     transparent: true,
     toneMapped: false,
@@ -1691,26 +1786,105 @@ function createEdgeMaterial() {
       multiplier: { value: currentTheme().edgeMultiplier },
     },
     vertexShader: `
-      attribute vec3 instanceOffset;
-      attribute vec3 instanceScale;
-      attribute vec3 instanceColor;
-      varying vec3 edgeColor;
+      ${instanced ? 'attribute mat4 instanceMatrix;' : ''}
+      attribute vec3 edgeColor;
+      varying vec3 vEdgeColor;
       void main() {
-        edgeColor = instanceColor;
-        vec3 transformed = position * instanceScale + instanceOffset;
-        gl_Position = projectionMatrix * modelViewMatrix * vec4(transformed, 1.0);
+        vEdgeColor = edgeColor;
+        gl_Position = projectionMatrix * modelViewMatrix * (${instanced ? 'instanceMatrix * ' : ''}vec4(position, 1.0));
       }
     `,
     fragmentShader: `
       uniform float opacity;
       uniform float multiplier;
-      varying vec3 edgeColor;
+      varying vec3 vEdgeColor;
       void main() {
-        gl_FragColor = vec4(clamp(edgeColor * multiplier, 0.0, 1.0), opacity);
+        gl_FragColor = vec4(clamp(vEdgeColor * multiplier, 0.0, 1.0), opacity);
         #include <colorspace_fragment>
       }
     `,
   });
+}
+
+// ---- Render records, batches and colour buffers -------------------------------------------------
+//
+// record  { kind:'shape'|'connector'|'instance', shape|source|instance, bbox, layer, hierPath, netKey,
+//           masterKey, baseColor (shared per layer, read-only), batch, slot, records? (via cluster) }
+// batch   { kind:'shape-batch'|'connector-batch'|'instance-batch'|'polygon-batch', layer, records,
+//           mesh, edgeObject, fill/edge (colour BufferAttributes), vertexStart/vertexCount and
+//           edgeStart/edgeCount (polygon batches: per-record vertex ranges) }
+// shapeRecordIndex[shapeIndex] -> record | record[]  (O(1) colour override by data.shapes index)
+// Box batches with more than TILE_SPLIT_THRESHOLD records are split into spatial tiles so the
+// renderer's frustum culling can drop off-screen tiles.
+//
+// Colours: emphasis (selection, net, trace, module, master highlight) is resolved through indices
+// (shapesByNet -> shapeRecordIndex, hierarchy path -> records), never by scanning all records.
+// A full repaint (x-ray / focus fade switching, palette, theme) is a typed-array fill per batch.
+const BUILD_SLICE_MS = 40;
+const TILE_SPLIT_THRESHOLD = 65536;
+const TILE_TARGET = 32768;
+const INSTANCE_OVERLAY_COLOR = new THREE.Color(0xb9c2bd);
+const FALLBACK_RECORD_COLOR = new THREE.Color(0x8ecae6);
+const BOX_EDGE_POSITIONS = (() => {
+  const box = new THREE.BoxGeometry(1, 1, 1);
+  const edges = new THREE.EdgesGeometry(box);
+  const positions = Float32Array.from(edges.getAttribute('position').array);
+  box.dispose();
+  edges.dispose();
+  return positions;
+})();
+const EMPHASIS_PATH = 1;
+const EMPHASIS_NET = 2;
+const EMPHASIS_MASTER = 4;
+const EMPHASIS_EXACT = 8;
+const fillScratchColor = new THREE.Color();
+let pendingColorUploads = new Set();
+
+function emphasisMask(record) {
+  if (!record.records?.length) {
+    // Single record (everything except via clusters): no member array or closures.
+    let mask = 0;
+    if (selectedHierarchyPaths.size > 0 && pathUnderSelection(record.hierPath, selectedHierarchyPaths)) mask |= EMPHASIS_PATH;
+    if ((record.netKey && selectedNetKeys.has(record.netKey)) || physicalRecordMatch(record)) mask |= EMPHASIS_NET;
+    if (highlightedMasterKey && (record.masterKey === highlightedMasterKey
+      || pathUnderSelection(record.hierPath, highlightedMasterPaths))) mask |= EMPHASIS_MASTER;
+    if (selectedRenderRecord === record) mask |= EMPHASIS_EXACT;
+    return mask;
+  }
+  const members = record.records;
+  let mask = 0;
+  if (selectedHierarchyPaths.size > 0 && members.some((member) => pathUnderSelection(member.hierPath, selectedHierarchyPaths))) mask |= EMPHASIS_PATH;
+  if (members.some((member) => (member.netKey && selectedNetKeys.has(member.netKey)) || physicalRecordMatch(member))) mask |= EMPHASIS_NET;
+  if (highlightedMasterKey && members.some((member) => (
+    member.masterKey === highlightedMasterKey
+    || pathUnderSelection(member.hierPath, highlightedMasterPaths)
+  ))) mask |= EMPHASIS_MASTER;
+  if (selectedRenderRecord === record) mask |= EMPHASIS_EXACT;
+  return mask;
+}
+
+function selectionFilterActive() {
+  return selectedHierarchyPaths.size > 0 || selectedNetKeys.size > 0 || selectedPhysicalShapeIndices.size > 0 || Boolean(highlightedMasterKey);
+}
+
+// The colour every non-emphasised record of a batch gets in the current mode.
+function colorBaseMode() {
+  const activeFilter = selectionFilterActive();
+  if (xrayToggle?.checked && activeFilter) return 'xray';
+  if (focusDim && activeFilter) return 'dim';
+  return 'normal';
+}
+
+function styleColor(baseColor, mask, mode, target) {
+  target.copy(baseColor || FALLBACK_RECORD_COLOR);
+  const emphasised = (mask & (EMPHASIS_PATH | EMPHASIS_NET | EMPHASIS_MASTER)) !== 0;
+  if (!emphasised && mode === 'xray') target.multiplyScalar(0.2);
+  else if (!emphasised && mode === 'dim') target.lerp(focusBackgroundColor.set(currentTheme().background), 0.62);
+  if (mask & EMPHASIS_MASTER) target.lerp(selectionPathColor, 0.46);
+  if (mask & EMPHASIS_PATH) target.lerp(selectionPathColor, 0.72);
+  if (mask & EMPHASIS_NET) target.lerp(selectionNetColor, 0.82);
+  if (mask & EMPHASIS_EXACT) target.lerp(exactSelectionColor, 0.86);
+  return target;
 }
 
 function styledRecordColor(record, baseColor, fill = false) {
@@ -1719,26 +1893,11 @@ function styledRecordColor(record, baseColor, fill = false) {
     if (override === true) return temporaryColor;
     if (override) baseColor = override;
   }
-  const members = record.records?.length ? record.records : [record];
-  const activeFilter = selectedHierarchyPaths.size > 0 || selectedNetKeys.size > 0 || selectedPhysicalShapeIndices.size > 0 || highlightedMasterKey;
-  const pathMatch = selectedHierarchyPaths.size > 0
-    && members.some((member) => pathUnderSelection(member.hierPath, selectedHierarchyPaths));
-  const netMatch = members.some((member) => (member.netKey && selectedNetKeys.has(member.netKey)) || physicalRecordMatch(member));
-  const masterMatch = Boolean(highlightedMasterKey && members.some((member) => (
-    member.masterKey === highlightedMasterKey
-    || pathUnderSelection(member.hierPath, highlightedMasterPaths)
-  )));
-  temporaryColor.copy(baseColor || record.baseColor || new THREE.Color(0x8ecae6));
-  if (xrayToggle?.checked && activeFilter && !pathMatch && !netMatch && !masterMatch) {
-    temporaryColor.multiplyScalar(0.2);
-  } else if (focusDim && activeFilter && !pathMatch && !netMatch && !masterMatch) {
-    temporaryColor.lerp(focusBackgroundColor.set(currentTheme().background), 0.62);
-  }
-  if (masterMatch) temporaryColor.lerp(selectionPathColor, 0.46);
-  if (pathMatch) temporaryColor.lerp(selectionPathColor, 0.72);
-  if (netMatch) temporaryColor.lerp(selectionNetColor, 0.82);
-  if (selectedRenderRecord === record) temporaryColor.lerp(exactSelectionColor, 0.86);
-  return temporaryColor;
+  return styleColor(baseColor || record.baseColor, emphasisMask(record), colorBaseMode(), temporaryColor);
+}
+
+function recordFillBase(record) {
+  return record.layer ? layerFillColors.get(normalizedLayerName(record.layer)) || record.baseColor : record.baseColor;
 }
 
 function recordStyleColor(record) {
@@ -1746,192 +1905,338 @@ function recordStyleColor(record) {
 }
 
 function recordFillStyleColor(record) {
-  const fillColor = record.layer
-    ? layerFillColors.get(normalizedLayerName(record.layer))
-    : record.baseColor;
-  return styledRecordColor(record, fillColor, true); // extension-host hook: `true` marks the fill (tinted) colour
+  return styledRecordColor(record, recordFillBase(record), true); // extension-host hook: `true` marks the fill (tinted) colour
 }
 
-function createInstancedEdges(records, matrixForRecord) {
-  const boxGeometry = new THREE.BoxGeometry(1, 1, 1);
-  const baseEdges = new THREE.EdgesGeometry(boxGeometry);
-  boxGeometry.dispose();
-  const geometry = new THREE.InstancedBufferGeometry();
-  geometry.setAttribute('position', baseEdges.getAttribute('position').clone());
-  const offsets = new Float32Array(records.length * 3);
-  const scales = new Float32Array(records.length * 3);
-  const colors = new Float32Array(records.length * 3);
-  geometry.setAttribute('instanceOffset', new THREE.InstancedBufferAttribute(offsets, 3));
-  geometry.setAttribute('instanceScale', new THREE.InstancedBufferAttribute(scales, 3));
-  geometry.setAttribute('instanceColor', new THREE.InstancedBufferAttribute(colors, 3));
-  geometry.instanceCount = records.length;
-  baseEdges.dispose();
-  const edgeObject = new THREE.LineSegments(geometry, createEdgeMaterial());
-  edgeObject.frustumCulled = false;
-  edgeObject.userData.records = records;
-  edgeObject.userData.matrixForRecord = matrixForRecord;
-  edgeObject.userData.edgeObject = true;
-  edgeObjects.push(edgeObject);
-  updateInstancedEdgeMatrices(edgeObject);
-  return edgeObject;
+function markColorDirty(batch, which, start, end) {
+  const range = which === 'fill' ? batch.fillDirty : batch.edgeDirty;
+  if (start < range[0]) range[0] = start;
+  if (end > range[1]) range[1] = end;
+  pendingColorUploads.add(batch);
 }
 
-function decomposeMatrix(matrix, offset, scale) {
-  const elements = matrix.elements;
-  offset.set(elements[12], elements[13], elements[14]);
-  scale.set(
-    Math.hypot(elements[0], elements[1], elements[2]),
-    Math.hypot(elements[4], elements[5], elements[6]),
-    Math.hypot(elements[8], elements[9], elements[10]),
-  );
-}
-
-function updateInstancedEdgeMatrices(edgeObject) {
-  const records = edgeObject.userData.records || [];
-  const matrixForRecord = edgeObject.userData.matrixForRecord;
-  const offsetAttribute = edgeObject.geometry.getAttribute('instanceOffset');
-  const scaleAttribute = edgeObject.geometry.getAttribute('instanceScale');
-  const offset = new THREE.Vector3();
-  const scale = new THREE.Vector3();
-  records.forEach((record, index) => {
-    const matrix = matrixForRecord(record, temporaryMatrix);
-    decomposeMatrix(matrix, offset, scale);
-    offsetAttribute.setXYZ(index, offset.x, offset.y, offset.z);
-    scaleAttribute.setXYZ(index, scale.x, scale.y, scale.z);
-  });
-  offsetAttribute.needsUpdate = true;
-  scaleAttribute.needsUpdate = true;
-}
-
-function updateBatchColors(batch) {
-  const meshColors = batch.mesh?.instanceColor;
-  const edgeColors = batch.edgeObject?.geometry.getAttribute('instanceColor');
-  const meshArray = meshColors?.array;
-  const edgeArray = edgeColors?.array;
-  batch.records.forEach((record, index) => {
-    const offset = index * 3;
-    if (meshArray) {
-      const fillColor = recordFillStyleColor(record);
-      meshArray[offset] = fillColor.r;
-      meshArray[offset + 1] = fillColor.g;
-      meshArray[offset + 2] = fillColor.b;
+function writeBatchSlot(batch, slot, fill, edge) {
+  const fillArray = batch.fill?.array;
+  const edgeArray = batch.edge?.array;
+  if (batch.vertexStart) {
+    if (fillArray && fill) {
+      const start = batch.vertexStart[slot] * 3;
+      const end = start + batch.vertexCount[slot] * 3;
+      for (let offset = start; offset < end; offset += 3) {
+        fillArray[offset] = fill.r; fillArray[offset + 1] = fill.g; fillArray[offset + 2] = fill.b;
+      }
+      markColorDirty(batch, 'fill', start, end);
     }
-    if (edgeArray) {
-      const edgeColor = recordStyleColor(record);
-      edgeArray[offset] = edgeColor.r;
-      edgeArray[offset + 1] = edgeColor.g;
-      edgeArray[offset + 2] = edgeColor.b;
+    if (edgeArray && edge) {
+      const start = batch.edgeStart[slot] * 3;
+      const end = start + batch.edgeCount[slot] * 3;
+      for (let offset = start; offset < end; offset += 3) {
+        edgeArray[offset] = edge.r; edgeArray[offset + 1] = edge.g; edgeArray[offset + 2] = edge.b;
+      }
+      markColorDirty(batch, 'edge', start, end);
     }
-  });
-  if (meshColors) meshColors.needsUpdate = true;
-  if (edgeColors) edgeColors.needsUpdate = true;
-}
-
-function registerBatchColorTargets(batch) {
-  batch.records.forEach((record, index) => colorTargetByRecord.set(record, { batch, index }));
-  if (batch.mesh?.instanceColor) batch.mesh.instanceColor.setUsage(THREE.DynamicDrawUsage);
-  const edgeColors = batch.edgeObject?.geometry.getAttribute('instanceColor');
-  if (edgeColors) edgeColors.setUsage(THREE.DynamicDrawUsage);
-}
-
-function recordHasEmphasis(record) {
-  if (selectedRenderRecord === record) return true;
-  const members = record.records?.length ? record.records : [record];
-  if (selectedHierarchyPaths.size > 0 && members.some((member) => pathUnderSelection(member.hierPath, selectedHierarchyPaths))) return true;
-  if (members.some((member) => (member.netKey && selectedNetKeys.has(member.netKey)) || physicalRecordMatch(member))) return true;
-  return Boolean(highlightedMasterKey && members.some((member) => (
-    member.masterKey === highlightedMasterKey
-    || pathUnderSelection(member.hierPath, highlightedMasterPaths)
-  )));
-}
-
-function visitColorRecords(visitor) {
-  for (const batch of surfaceBatches) for (const record of batch.records) visitor(record);
-  for (const batch of connectorBatches) for (const record of batch.records) visitor(record);
-  for (const record of instanceBatch?.records || []) visitor(record);
-  for (const entry of polygonRecords) visitor(entry.record);
-}
-
-function writeRecordColor(record, dirtyBatches) {
-  const target = colorTargetByRecord.get(record);
-  if (!target) return;
-  if (target.polygon) {
-    target.polygon.mesh.material.color.copy(recordFillStyleColor(record)).multiply(surfaceTintColor);
-    target.polygon.edge.material.color.copy(recordStyleColor(record)).multiplyScalar(currentTheme().edgeMultiplier);
     return;
   }
-  const meshColors = target.batch.mesh?.instanceColor;
-  const edgeColors = target.batch.edgeObject?.geometry.getAttribute('instanceColor');
-  const offset = target.index * 3;
-  if (meshColors) {
-    const fillColor = recordFillStyleColor(record);
-    meshColors.array[offset] = fillColor.r;
-    meshColors.array[offset + 1] = fillColor.g;
-    meshColors.array[offset + 2] = fillColor.b;
+  const offset = slot * 3;
+  if (fillArray && fill) {
+    fillArray[offset] = fill.r; fillArray[offset + 1] = fill.g; fillArray[offset + 2] = fill.b;
+    markColorDirty(batch, 'fill', offset, offset + 3);
   }
-  if (edgeColors) {
-    const edgeColor = recordStyleColor(record);
-    edgeColors.array[offset] = edgeColor.r;
-    edgeColors.array[offset + 1] = edgeColor.g;
-    edgeColors.array[offset + 2] = edgeColor.b;
+  if (edgeArray && edge) {
+    edgeArray[offset] = edge.r; edgeArray[offset + 1] = edge.g; edgeArray[offset + 2] = edge.b;
+    markColorDirty(batch, 'edge', offset, offset + 3);
   }
-  dirtyBatches.add(target.batch);
 }
 
-function flushBatchColors(batches) {
-  for (const batch of batches) {
-    if (batch.mesh?.instanceColor) batch.mesh.instanceColor.needsUpdate = true;
-    const edgeColors = batch.edgeObject?.geometry.getAttribute('instanceColor');
-    if (edgeColors) edgeColors.needsUpdate = true;
+// Colours one record from the current selection state (exactly the old per-record rule). Records of
+// one batch share their base colours, so consecutive records with the same mask reuse the colours.
+const recordColorMemo = { batch: null, mask: -1, mode: '', fill: new THREE.Color(), edge: new THREE.Color() };
+// Extension colour layer (shapeColorOverride, see styledRecordColor): `true` means the host wrote
+// the final colour into target; a colour replaces the base before the selection styling.
+const NO_SHAPE_RECORD = Object.freeze({ kind: 'shape', shape: null, source: null, records: null });
+function overrideStyledColor(record, baseColor, fill, mask, mode, target) {
+  const override = shapeColorOverride(record, baseColor, target, fill);
+  if (override === true) return target;
+  return styleColor(override || baseColor, mask, mode, target);
+}
+
+function writeRecordColor(record, mode = colorBaseMode()) {
+  const batch = record.batch;
+  if (!batch || batch.disposed) return;
+  const mask = emphasisMask(record);
+  if (shapeColorOverride) {
+    const fill = overrideStyledColor(record, recordFillBase(record), true, mask, mode, fillScratchColor);
+    const edge = batch.edge ? overrideStyledColor(record, record.baseColor, false, mask, mode, recordColorMemo.edge) : null;
+    writeBatchSlot(batch, record.slot, fill, edge);
+    return;
   }
+  const memo = recordColorMemo;
+  if (memo.batch !== batch || memo.mask !== mask || memo.mode !== mode || batch.kind === 'instance-batch') {
+    styleColor(recordFillBase(record), mask, mode, memo.fill);
+    if (batch.edge) styleColor(record.baseColor, mask, mode, memo.edge);
+    memo.batch = batch; memo.mask = mask; memo.mode = mode;
+  }
+  writeBatchSlot(batch, record.slot, memo.fill, batch.edge ? memo.edge : null);
+}
+
+function fillArrayWith(array, color) {
+  if (!array) return;
+  const { r, g, b } = color;
+  for (let offset = 0; offset < array.length; offset += 3) {
+    array[offset] = r; array[offset + 1] = g; array[offset + 2] = b;
+  }
+}
+
+// Repaints a whole batch in the non-emphasised colour of the mode; emphasised records follow.
+function paintBatchBase(batch, mode) {
+  const sample = batch.records[0];
+  if (!sample) return;
+  // With an extension colour layer, uncoloured shapes may be dimmed: ask it about a shapeless record.
+  const base = (color, fill, target) => (shapeColorOverride
+    ? overrideStyledColor(NO_SHAPE_RECORD, color, fill, 0, mode, target)
+    : styleColor(color, 0, mode, target));
+  fillArrayWith(batch.fill?.array, base(recordFillBase(sample), true, fillScratchColor));
+  if (batch.edge) fillArrayWith(batch.edge.array, base(sample.baseColor, false, temporaryColor));
+  if (batch.fill) markColorDirty(batch, 'fill', 0, batch.fill.array.length);
+  if (batch.edge) markColorDirty(batch, 'edge', 0, batch.edge.array.length);
+}
+
+// Uploads only the changed span of each colour buffer, once per frame.
+function uploadPendingColors() {
+  for (const batch of pendingColorUploads) {
+    if (batch.disposed) continue;
+    for (const [attribute, range] of [[batch.fill, batch.fillDirty], [batch.edge, batch.edgeDirty]]) {
+      if (!attribute || range[1] <= range[0]) continue;
+      attribute.clearUpdateRanges();
+      if (range[1] - range[0] < attribute.array.length) attribute.addUpdateRange(range[0], range[1] - range[0]);
+      attribute.needsUpdate = true;
+      range[0] = Infinity;
+      range[1] = -Infinity;
+    }
+  }
+  pendingColorUploads = new Set();
+}
+
+function allColorBatches() {
+  const batches = [...surfaceBatches, ...polygonBatches, ...connectorBatches];
+  if (instanceBatch) batches.push(instanceBatch);
+  return batches;
+}
+
+function addIndexedRecords(target, value) {
+  if (!value) return;
+  if (Array.isArray(value)) for (const record of value) target.add(record);
+  else target.add(value);
+}
+
+// Every record emphasisMask() could flag, found through the indices instead of a full scan.
+function collectEmphasizedRecords() {
+  const records = new Set();
+  if (selectedRenderRecord?.batch) records.add(selectedRenderRecord);
+  for (const key of selectedNetKeys) {
+    for (const shape of currentIndex?.shapesByNet.get(key) || []) addIndexedRecords(records, shapeRecordIndex[shape.shapeIndex]);
+  }
+  for (const shapeIndex of selectedPhysicalShapeIndices) addIndexedRecords(records, shapeRecordIndex[shapeIndex]);
+  const pathSets = [];
+  if (selectedHierarchyPaths.size) pathSets.push(selectedHierarchyPaths);
+  if (highlightedMasterKey && highlightedMasterPaths.size) pathSets.push(highlightedMasterPaths);
+  if (pathSets.length) {
+    for (const byPath of [routingRecordsByPath, connectorRecordsByPath]) {
+      for (const [path, list] of byPath) {
+        if (pathSets.some((paths) => pathUnderSelection(path, paths))) for (const record of list) records.add(record);
+      }
+    }
+  }
+  if (highlightedMasterKey) for (const record of instanceRecordsByMaster.get(highlightedMasterKey) || []) records.add(record);
+  return records;
+}
+
+function addRecordToPathIndex(index, path, record) {
+  let list = index.get(path);
+  if (!list) { list = []; index.set(path, list); }
+  if (list[list.length - 1] !== record) list.push(record);
+}
+
+function setShapeRecord(index, shapeIndex, record) {
+  if (!Number.isInteger(shapeIndex)) return;
+  const current = index[shapeIndex];
+  if (!current) index[shapeIndex] = record;
+  else if (Array.isArray(current)) current.push(record);
+  else index[shapeIndex] = [current, record];
+}
+
+// Box transforms, written straight into instanceMatrix arrays (column-major scale + translation).
+function writeBoxMatrix(array, offset, sizeX, sizeY, sizeZ, x, y, z) {
+  array[offset] = sizeX; array[offset + 1] = 0; array[offset + 2] = 0; array[offset + 3] = 0;
+  array[offset + 4] = 0; array[offset + 5] = sizeY; array[offset + 6] = 0; array[offset + 7] = 0;
+  array[offset + 8] = 0; array[offset + 9] = 0; array[offset + 10] = sizeZ; array[offset + 11] = 0;
+  array[offset + 12] = x; array[offset + 13] = y; array[offset + 14] = z; array[offset + 15] = 1;
 }
 
 function shapeMatrix(record, target = new THREE.Matrix4()) {
   const size = boxSize(record.bbox);
   const center = boxCenter(record.bbox);
-  target.makeScale(size.x, 1, size.y);
-  target.setPosition(worldX(center.x), 0.5, worldZ(center.y));
+  writeBoxMatrix(target.elements, 0, size.x, 1, size.y, worldX(center.x), 0.5, worldZ(center.y));
   return target;
 }
 
 function connectorMatrix(record, target = new THREE.Matrix4()) {
-  const size = boxSize(record.bbox);
-  const center = boxCenter(record.bbox);
   const span = connectorSpan(record.layer);
   const height = Math.max(0.01, span.top - span.bottom);
-  target.makeScale(size.x, height, size.y);
-  target.setPosition(worldX(center.x), span.bottom + height / 2, worldZ(center.y));
+  const size = boxSize(record.bbox);
+  const center = boxCenter(record.bbox);
+  writeBoxMatrix(target.elements, 0, size.x, height, size.y, worldX(center.x), span.bottom + height / 2, worldZ(center.y));
   return target;
 }
 
 function instanceMatrix(record, target = new THREE.Matrix4()) {
+  const height = stackHeight();
   const size = boxSize(record.bbox);
   const center = boxCenter(record.bbox);
-  const height = stackHeight();
-  target.makeScale(size.x, height, size.y);
-  target.setPosition(worldX(center.x), height / 2, worldZ(center.y));
+  writeBoxMatrix(target.elements, 0, size.x, height, size.y, worldX(center.x), height / 2, worldZ(center.y));
   return target;
 }
 
-function createInstancedBatch(records, layerName, matrixForRecord, kind) {
+// Splits large record lists into spatially coherent tiles (frustum culling granularity).
+function tileRecords(records) {
+  if (records.length <= TILE_SPLIT_THRESHOLD) return [records];
+  let minX = Infinity, minY = Infinity, maxX = -Infinity, maxY = -Infinity;
+  for (const record of records) {
+    const x = (record.bbox.min[0] + record.bbox.max[0]) / 2;
+    const y = (record.bbox.min[1] + record.bbox.max[1]) / 2;
+    if (x < minX) minX = x; if (x > maxX) maxX = x;
+    if (y < minY) minY = y; if (y > maxY) maxY = y;
+  }
+  const side = Math.ceil(Math.sqrt(records.length / TILE_TARGET));
+  const spanX = Math.max(maxX - minX, 1e-9) / side;
+  const spanY = Math.max(maxY - minY, 1e-9) / side;
+  const tiles = Array.from({ length: side * side }, () => []);
+  for (const record of records) {
+    const x = (record.bbox.min[0] + record.bbox.max[0]) / 2;
+    const y = (record.bbox.min[1] + record.bbox.max[1]) / 2;
+    const column = Math.min(side - 1, Math.floor((x - minX) / spanX));
+    const row = Math.min(side - 1, Math.floor((y - minY) / spanY));
+    tiles[row * side + column].push(record);
+  }
+  return tiles.filter((tile) => tile.length);
+}
+
+// A batch object with its records' slots assigned and colour arrays painted in the plain mode, made
+// while preparing so the commit only wraps finished arrays in GPU objects.
+function preparedBatch(kind, layer, records, fillLength, edgeLength, fillBase, edgeBase) {
+  const batch = {
+    kind, layer, records, mesh: null, edgeObject: null, fill: null, edge: null,
+    fillArray: new Float32Array(fillLength), edgeArray: edgeLength ? new Float32Array(edgeLength) : null,
+    fillDirty: [Infinity, -Infinity], edgeDirty: [Infinity, -Infinity],
+  };
+  fillArrayWith(batch.fillArray, fillBase || FALLBACK_RECORD_COLOR);
+  if (batch.edgeArray) fillArrayWith(batch.edgeArray, edgeBase || FALLBACK_RECORD_COLOR);
+  for (let slot = 0; slot < records.length; slot += 1) {
+    records[slot].batch = batch;
+    records[slot].slot = slot;
+  }
+  return batch;
+}
+
+function boxTile(records, plan, span, kind, layer) {
+  const matrices = new Float32Array(records.length * 16);
+  const height = span ? Math.max(0.01, span.top - span.bottom) : 1;
+  const y = span ? span.bottom + height / 2 : 0.5;
+  let minX = Infinity, minY = Infinity, maxX = -Infinity, maxY = -Infinity;
+  for (let index = 0; index < records.length; index += 1) {
+    const bbox = records[index].bbox;
+    writeBoxMatrix(matrices, index * 16, bbox.max[0] - bbox.min[0], height, bbox.max[1] - bbox.min[1],
+      (bbox.min[0] + bbox.max[0]) / 2 - plan.centerX, y, -((bbox.min[1] + bbox.max[1]) / 2 - plan.centerY));
+    if (bbox.min[0] < minX) minX = bbox.min[0]; if (bbox.max[0] > maxX) maxX = bbox.max[0];
+    if (bbox.min[1] < minY) minY = bbox.min[1]; if (bbox.max[1] > maxY) maxY = bbox.max[1];
+  }
+  // World-space bounds of the unit boxes, so no per-instance bounding pass is needed at commit.
+  const bounds = new THREE.Box3(
+    new THREE.Vector3(minX - plan.centerX, y - height / 2, -(maxY - plan.centerY)),
+    new THREE.Vector3(maxX - plan.centerX, y + height / 2, -(minY - plan.centerY)),
+  );
+  const base = records[0]?.baseColor;
+  const batch = preparedBatch(kind, layer, records, records.length * 3, records.length * 3, plan.fillColors.get(layer) || base, base);
+  return { records, matrices, bounds, batch };
+}
+
+function createInstancedEdges(mesh, records, connector, colorArray = new Float32Array(records.length * 3)) {
+  const geometry = new THREE.InstancedBufferGeometry();
+  geometry.setAttribute('position', new THREE.Float32BufferAttribute(BOX_EDGE_POSITIONS, 3));
+  geometry.setAttribute('instanceMatrix', mesh.instanceMatrix);
+  const colors = new THREE.InstancedBufferAttribute(colorArray, 3);
+  colors.setUsage(THREE.DynamicDrawUsage);
+  geometry.setAttribute('edgeColor', colors);
+  geometry.instanceCount = records.length;
+  geometry.boundingSphere = mesh.boundingSphere ? mesh.boundingSphere.clone() : null;
+  const edgeObject = new THREE.LineSegments(geometry, createEdgeMaterial(true));
+  edgeObject.frustumCulled = Boolean(geometry.boundingSphere);
+  edgeObject.userData.records = records;
+  edgeObject.userData.edgeObject = true;
+  edgeObject.userData.connector = connector;
+  edgeObjects.push(edgeObject);
+  return edgeObject;
+}
+
+// InstancedMesh with prepared matrices (created with count 0 so three does not allocate and fill
+// an identity matrix buffer that would be replaced immediately).
+function preparedInstancedMesh(geometry, material, matrices, count, bounds = null, colors = new Float32Array(count * 3)) {
+  const mesh = new THREE.InstancedMesh(geometry, material, 0);
+  mesh.instanceMatrix = new THREE.InstancedBufferAttribute(matrices, 16);
+  mesh.count = count;
+  mesh.instanceColor = new THREE.InstancedBufferAttribute(colors, 3);
+  mesh.instanceColor.setUsage(THREE.DynamicDrawUsage);
+  if (bounds) {
+    mesh.boundingBox = bounds.clone();
+    mesh.boundingSphere = bounds.getBoundingSphere(new THREE.Sphere());
+  } else {
+    mesh.computeBoundingSphere();
+  }
+  return mesh;
+}
+
+function createInstancedBatch(tile, layerName, kind) {
+  const { batch, records } = tile;
   if (!records.length) return null;
   const geometry = new THREE.BoxGeometry(1, 1, 1);
   const material = createSurfaceMaterial(layerName);
-  const mesh = new THREE.InstancedMesh(geometry, material, records.length);
-  mesh.instanceMatrix.setUsage(THREE.DynamicDrawUsage);
-  records.forEach((record, index) => {
-    mesh.setMatrixAt(index, matrixForRecord(record, temporaryMatrix));
-    mesh.setColorAt(index, record.baseColor);
-  });
-  mesh.instanceMatrix.needsUpdate = true;
-  if (mesh.instanceColor) mesh.instanceColor.needsUpdate = true;
-  mesh.computeBoundingSphere();
+  const mesh = preparedInstancedMesh(geometry, material, tile.matrices, records.length, tile.bounds, batch.fillArray);
   mesh.userData = { kind, records };
-  const edgeObject = createInstancedEdges(records, matrixForRecord);
-  edgeObject.userData.connector = kind === 'connector-batch';
-  const batch = { mesh, edgeObject, records, layer: layerName, matrixForRecord, kind };
-  registerBatchColorTargets(batch);
-  updateBatchColors(batch);
+  const edgeObject = createInstancedEdges(mesh, records, kind === 'connector-batch', batch.edgeArray);
+  batch.mesh = mesh;
+  batch.edgeObject = edgeObject;
+  batch.fill = mesh.instanceColor;
+  batch.edge = edgeObject.geometry.getAttribute('edgeColor');
+  return batch;
+}
+
+// One merged mesh (and one outline object) for every non-rectangular footprint on a layer.
+function createPolygonBatch(layerName, polygon) {
+  const { batch, positions, normals, edges } = polygon;
+  const records = batch.records;
+  if (!records.length) return null;
+  const geometry = new THREE.BufferGeometry();
+  geometry.setAttribute('position', new THREE.BufferAttribute(positions, 3));
+  geometry.setAttribute('normal', new THREE.BufferAttribute(normals, 3));
+  const fill = new THREE.BufferAttribute(batch.fillArray, 3);
+  fill.setUsage(THREE.DynamicDrawUsage);
+  geometry.setAttribute('color', fill);
+  geometry.computeBoundingSphere();
+  const material = createSurfaceMaterial(layerName);
+  material.vertexColors = true;
+  const mesh = new THREE.Mesh(geometry, material);
+  mesh.userData = { kind: 'polygon-batch', records };
+  const edgeGeometry = new THREE.BufferGeometry();
+  edgeGeometry.setAttribute('position', new THREE.BufferAttribute(edges, 3));
+  const edge = new THREE.BufferAttribute(batch.edgeArray, 3);
+  edge.setUsage(THREE.DynamicDrawUsage);
+  edgeGeometry.setAttribute('edgeColor', edge);
+  edgeGeometry.computeBoundingSphere();
+  const edgeObject = new THREE.LineSegments(edgeGeometry, createEdgeMaterial(false));
+  edgeObject.userData.edgeObject = true;
+  edgeObject.userData.records = records;
+  edgeObjects.push(edgeObject);
+  Object.assign(batch, { mesh, edgeObject, fill, edge });
   return batch;
 }
 
@@ -1947,63 +2252,175 @@ function ensureLayerGroup(root, groups, layerName) {
   return group;
 }
 
-function buildRoutingGeometry() {
-  const buckets = new Map();
-  for (const shape of currentData.shapes || []) {
+// A build plan holds everything derived from a layout that does not touch the live scene. It is
+// filled by generator passes (so loading can yield to the UI between slices) and then committed.
+function createBuildPlan(data, bounds, metaMap, fillColors) {
+  return {
+    data,
+    meta: metaMap,
+    fillColors,
+    centerX: bounds.centerX,
+    centerY: bounds.centerY,
+    layerClass: new Map(),
+    shapeRecordIndex: new Array(Array.isArray(data.shapes) ? data.shapes.length : 0),
+    routingRecordsByPath: new Map(),
+    rectTiles: new Map(),
+    polygons: new Map(),
+    routingRecordCount: 0,
+    connector: null,
+  };
+}
+
+function planLayerClass(plan, rawLayer) {
+  let value = plan.layerClass.get(rawLayer);
+  if (value !== undefined) return value;
+  const layer = normalizedLayerName(rawLayer);
+  value = layerIsConnector(layer, plan.meta) ? 'connector' : (plan.meta.has(layer) ? 'routing' : '');
+  plan.layerClass.set(rawLayer, value);
+  return value;
+}
+
+function* prepareRoutingRecords(plan) {
+  const shapes = plan.data.shapes || [];
+  const rects = new Map();
+  const polygons = new Map();
+  const wx = (value) => value - plan.centerX;
+  const wz = (value) => -(value - plan.centerY);
+  const addRecord = (record, shapeIndex) => {
+    setShapeRecord(plan.shapeRecordIndex, shapeIndex, record);
+    addRecordToPathIndex(plan.routingRecordsByPath, record.hierPath, record);
+    plan.routingRecordCount += 1;
+  };
+  const newRecord = (shape, layer, partIndex, bbox, footprint) => ({
+    kind: 'shape',
+    shape,
+    partIndex,
+    bbox,
+    footprint,
+    layer,
+    hierPath: shape.hierPath || '',
+    ownerCell: shape.ownerCell || '',
+    masterCell: '',
+    masterKey: '',
+    netKey: shape.netKey || '',
+    baseColor: baseLayerColor(layer, plan.meta),
+    batch: null,
+    slot: -1,
+  });
+  for (let shapeIndex = 0; shapeIndex < shapes.length; shapeIndex += 1) {
+    if ((shapeIndex & 4095) === 0) yield { label: 'Building routing geometry', done: shapeIndex, total: shapes.length };
+    const shape = shapes[shapeIndex];
+    if (planLayerClass(plan, shape.layer) !== 'routing') continue;
     const layer = normalizedLayerName(shape.layer);
-    if (!layerMeta.has(layer) || layerIsConnector(layer) || isTextShape(shape)) continue;
-    const footprints = shapeFootprints(shape);
-    footprints.forEach((footprint, partIndex) => {
-      const bbox = footprintBBox(footprint);
-      const record = {
-        kind: 'shape',
-        shape,
-        partIndex,
-        bbox,
-        footprint,
-        layer,
-        hierPath: shape.hierPath || '',
-        ownerCell: shape.ownerCell || '',
-        masterCell: '',
-        masterKey: '',
-        netKey: shape.netKey || '',
-        baseColor: baseLayerColor(layer, `${shape.hierPath}|${shape.net}|${shape.type}`, partIndex),
-      };
-      if (!shape.holes?.length && isAxisAlignedRectangle(footprint)) {
-        if (!buckets.has(layer)) buckets.set(layer, []);
-        buckets.get(layer).push(record);
-      } else {
-        const geometry = createPrismGeometry(footprint, shape.holes || []);
-        if (!geometry) return;
-        const material = createSurfaceMaterial(layer);
-        material.vertexColors = false;
-        material.color.copy(recordFillStyleColor(record)).multiply(surfaceTintColor);
-        const mesh = new THREE.Mesh(geometry, material);
-        mesh.userData = { kind: 'polygon', record };
-        const edge = new THREE.LineSegments(new THREE.EdgesGeometry(geometry, 26), new THREE.LineBasicMaterial({
-          color: record.baseColor.clone().multiplyScalar(currentTheme().edgeMultiplier),
-          transparent: true,
-          opacity: 0.72,
-          depthWrite: false,
-          toneMapped: false,
-        }));
-        edge.userData.edgeObject = true;
-        edgeObjects.push(edge);
-        const group = ensureLayerGroup(routingRoot, routingLayerGroups, layer);
-        group.add(mesh, edge);
-        const polygon = { mesh, edge, record };
-        polygonRecords.push(polygon);
-        colorTargetByRecord.set(record, { polygon });
+    if (excludedShape(shape, plan.meta.get(layer) || {})) continue;
+    const type = String(shape.type || '').toLowerCase();
+    const holes = shape.holes?.length ? shape.holes : null;
+    let fastBox = null;
+    if (!holes && type !== 'path' && type !== 'pathseg') {
+      const points = shape.points;
+      if (Array.isArray(points) && points.length >= 3) fastBox = axisAlignedRectBBox(points);
+      else if (shape.bbox && shape.bbox.max[0] > shape.bbox.min[0] && shape.bbox.max[1] > shape.bbox.min[1]) {
+        fastBox = { min: [shape.bbox.min[0], shape.bbox.min[1]], max: [shape.bbox.max[0], shape.bbox.max[1]] };
       }
+    }
+    if (fastBox) {
+      const known = shape.bbox;
+      const bbox = known && known.min[0] === fastBox.min[0] && known.min[1] === fastBox.min[1]
+        && known.max[0] === fastBox.max[0] && known.max[1] === fastBox.max[1] ? known : fastBox;
+      const record = newRecord(shape, layer, 0, bbox, null);
+      let list = rects.get(layer);
+      if (!list) { list = []; rects.set(layer, list); }
+      list.push(record);
+      addRecord(record, shape.shapeIndex);
+      continue;
+    }
+    shapeFootprints(shape).forEach((footprint, partIndex) => {
+      const bbox = footprintBBox(footprint);
+      if (!holes && isAxisAlignedRectangle(footprint)) {
+        const record = newRecord(shape, layer, partIndex, bbox, null);
+        let list = rects.get(layer);
+        if (!list) { list = []; rects.set(layer, list); }
+        list.push(record);
+        addRecord(record, shape.shapeIndex);
+        return;
+      }
+      const buffers = prismBuffers(footprint, shape.holes || [], wx, wz);
+      if (!buffers) return;
+      const record = newRecord(shape, layer, partIndex, bbox, footprint);
+      let list = polygons.get(layer);
+      if (!list) { list = []; polygons.set(layer, list); }
+      list.push({ record, buffers });
+      addRecord(record, shape.shapeIndex);
     });
   }
-  for (const [layer, records] of buckets) {
-    const batch = createInstancedBatch(records, layer, shapeMatrix, 'shape-batch');
+  for (const [layer, records] of rects) {
+    yield { label: 'Packing routing batches', done: 0, total: 1 };
+    plan.rectTiles.set(layer, tileRecords(records).map((tile) => boxTile(tile, plan, null, 'shape-batch', layer)));
+  }
+  for (const [layer, entries] of polygons) {
+    yield { label: 'Merging polygons', done: 0, total: 1 };
+    let vertexTotal = 0;
+    let edgeTotal = 0;
+    for (const entry of entries) {
+      vertexTotal += entry.buffers.positions.length;
+      edgeTotal += entry.buffers.edges.length;
+    }
+    const records = entries.map((entry) => entry.record);
+    const base = records[0]?.baseColor;
+    const batch = preparedBatch('polygon-batch', layer, records, vertexTotal, edgeTotal, plan.fillColors.get(layer) || base, base);
+    Object.assign(batch, {
+      vertexStart: new Uint32Array(entries.length),
+      vertexCount: new Uint32Array(entries.length),
+      edgeStart: new Uint32Array(entries.length),
+      edgeCount: new Uint32Array(entries.length),
+    });
+    const merged = {
+      batch,
+      positions: new Float32Array(vertexTotal),
+      normals: new Float32Array(vertexTotal),
+      edges: new Float32Array(edgeTotal),
+      vertexStart: batch.vertexStart,
+      vertexCount: batch.vertexCount,
+      edgeStart: batch.edgeStart,
+      edgeCount: batch.edgeCount,
+    };
+    let vertexOffset = 0;
+    let edgeOffset = 0;
+    entries.forEach((entry, slot) => {
+      const { positions, normals, edges } = entry.buffers;
+      merged.positions.set(positions, vertexOffset);
+      merged.normals.set(normals, vertexOffset);
+      merged.edges.set(edges, edgeOffset);
+      merged.vertexStart[slot] = vertexOffset / 3;
+      merged.vertexCount[slot] = positions.length / 3;
+      merged.edgeStart[slot] = edgeOffset / 3;
+      merged.edgeCount[slot] = edges.length / 3;
+      vertexOffset += positions.length;
+      edgeOffset += edges.length;
+    });
+    plan.polygons.set(layer, merged);
+  }
+}
+
+function commitRoutingPlan(plan) {
+  for (const [layer, tiles] of plan.rectTiles) {
+    for (const tile of tiles) {
+      const batch = createInstancedBatch(tile, layer, 'shape-batch');
+      if (!batch) continue;
+      const group = ensureLayerGroup(routingRoot, routingLayerGroups, layer);
+      group.add(batch.mesh, batch.edgeObject);
+      surfaceBatches.push(batch);
+    }
+  }
+  for (const [layer, polygon] of plan.polygons) {
+    const batch = createPolygonBatch(layer, polygon);
     if (!batch) continue;
     const group = ensureLayerGroup(routingRoot, routingLayerGroups, layer);
     group.add(batch.mesh, batch.edgeObject);
-    surfaceBatches.push(batch);
+    polygonBatches.push(batch);
   }
+  shapeRecordIndex = plan.shapeRecordIndex;
+  routingRecordsByPath = plan.routingRecordsByPath;
   updateRoutingLayerTransforms();
 }
 
@@ -2018,6 +2435,9 @@ function connectorRecordFromShape(shape) {
     masterCell: '',
     masterKey: '',
     netKey: shape.netKey || '',
+    baseColor: null,
+    batch: null,
+    slot: -1,
   };
 }
 
@@ -2034,13 +2454,18 @@ function connectorRecordFromInstance(instance) {
     masterCell: instance.master?.cell || '',
     masterKey: masterIdentity(instance.master),
     netKey: '',
+    baseColor: null,
+    batch: null,
+    slot: -1,
   };
 }
 
-function collectConnectorRecords() {
+function collectConnectorRecords(plan = null) {
   const records = [];
-  for (const shape of currentData.shapes || []) {
-    if (!layerIsConnector(shape.layer) || !shape.bbox || isTextShape(shape)) continue;
+  const metaMap = plan?.meta || layerMeta;
+  for (const shape of (plan?.data || currentData).shapes || []) {
+    const connector = plan ? planLayerClass(plan, shape.layer) === 'connector' : layerIsConnector(shape.layer);
+    if (!connector || !shape.bbox || excludedShape(shape, metaMap.get(normalizedLayerName(shape.layer)) || {})) continue;
     records.push(connectorRecordFromShape(shape));
   }
   return records;
@@ -2053,6 +2478,23 @@ function viaMergeSize() {
 function currentLayoutKey() {
   if (!currentData) return '';
   return `${currentData.library || ''}/${currentData.cell || ''}/${currentData.view || 'layout'}`;
+}
+
+function layoutKeyOf(data) {
+  return `${data.library || ''}/${data.cell || ''}/${data.view || 'layout'}`;
+}
+
+// The via LOD grid applyAutomaticViaLod() will choose for `data`, without changing any state.
+function automaticViaLodFor(data, metaMap) {
+  const key = layoutKeyOf(data);
+  if (viaMergeOverrides.has(key)) return clamp(Number(viaMergeOverrides.get(key)), 0, 5);
+  if (initialViaMergeOverride != null) return clamp(Number(initialViaMergeOverride), 0, 5);
+  const connectorCount = data.layers.reduce((total, layer) => (
+    total + (layerIsConnector(layer.name, metaMap)
+      ? Number(layer.shapeCount || 0) + Number(layer.connectorCount || 0)
+      : 0)
+  ), 0);
+  return connectorCount >= 300000 ? 5 : connectorCount >= 100000 ? 4 : 0;
 }
 
 function applyAutomaticViaLod() {
@@ -2068,26 +2510,24 @@ function applyAutomaticViaLod() {
     initialViaMergeOverride = null;
     return;
   }
-  const connectorCount = currentData.layers.reduce((total, layer) => (
-    total + (layerIsConnector(layer.name)
-      ? Number(layer.shapeCount || 0) + Number(layer.connectorCount || 0)
-      : 0)
-  ), 0);
-  viaMerge.value = connectorCount >= 300000 ? '5' : connectorCount >= 100000 ? '4' : '0';
+  viaMerge.value = String(automaticViaLodFor(currentData, layerMeta));
 }
 
-function aggregateConnectorRecords(records) {
-  if (physicalMode()) return records;
-  const grid = viaMergeSize();
+function aggregateConnectorRecords(records, grid = viaMergeSize(), physical = physicalMode()) {
+  if (physical) return records;
   if (grid <= 0) return records;
-  const groups = new Map();
+  // layer|semantic -> numeric grid cell -> cluster (no per-record key strings).
+  const scopes = new Map();
+  const clusters = [];
   for (const record of records) {
-    const center = boxCenter(record.bbox);
-    const gridX = Math.floor(center.x / grid);
-    const gridY = Math.floor(center.y / grid);
+    const gridX = Math.floor(((record.bbox.min[0] + record.bbox.max[0]) / 2) / grid);
+    const gridY = Math.floor(((record.bbox.min[1] + record.bbox.max[1]) / 2) / grid);
     const semanticKey = record.netKey || record.masterCell || record.ownerCell || 'connector';
-    const key = `${record.layer}|${semanticKey}|${gridX}|${gridY}`;
-    let group = groups.get(key);
+    const scopeKey = `${record.layer}|${semanticKey}`;
+    let scope = scopes.get(scopeKey);
+    if (!scope) { scope = new Map(); scopes.set(scopeKey, scope); }
+    const cellKey = gridX * 4194304 + gridY;
+    let group = scope.get(cellKey);
     if (!group) {
       group = {
         ...record,
@@ -2098,7 +2538,8 @@ function aggregateConnectorRecords(records) {
         mergedCount: 0,
         records: [],
       };
-      groups.set(key, group);
+      scope.set(cellKey, group);
+      clusters.push(group);
     }
     group.bbox.min[0] = Math.min(group.bbox.min[0], record.bbox.min[0]);
     group.bbox.min[1] = Math.min(group.bbox.min[1], record.bbox.min[1]);
@@ -2107,44 +2548,129 @@ function aggregateConnectorRecords(records) {
     group.mergedCount += 1;
     group.records.push(record);
   }
-  return [...groups.values()];
+  return clusters;
+}
+
+function* prepareConnectorRecords(plan, grid, physical) {
+  yield { label: 'Building via and contact geometry', done: 0, total: 1 };
+  const sourceRecords = collectConnectorRecords(plan);
+  yield { label: 'Merging vias', done: 0, total: 1 };
+  const displayRecords = aggregateConnectorRecords(sourceRecords, grid, physical);
+  const byPath = new Map();
+  const buckets = new Map();
+  const index = plan.shapeRecordIndex;
+  for (const record of displayRecords) {
+    record.baseColor = baseLayerColor(record.layer, plan.meta);
+    let list = buckets.get(record.layer);
+    if (!list) { list = []; buckets.set(record.layer, list); }
+    list.push(record);
+    for (const member of record.records?.length ? record.records : [record]) {
+      const shapeIndex = member.source?.shapeIndex;
+      if (Number.isInteger(shapeIndex)) index[shapeIndex] = record;
+      addRecordToPathIndex(byPath, member.hierPath, record);
+    }
+  }
+  const layers = new Map();
+  for (const [layer, records] of buckets) {
+    yield { label: 'Packing via batches', done: 0, total: 1 };
+    const span = connectorSpan(layer, plan.meta);
+    layers.set(layer, { span, tiles: tileRecords(records).map((tile) => boxTile(tile, plan, span, 'connector-batch', layer)) });
+  }
+  plan.connector = { grid, physical, sourceCount: sourceRecords.length, displayCount: displayRecords.length, displayRecords, byPath, layers };
 }
 
 function clearConnectorGeometry() {
   const connectorEdges = new Set(connectorBatches.map((batch) => batch.edgeObject).filter(Boolean));
-  for (const batch of connectorBatches) surfaceMaterials.delete(batch.mesh?.material);
+  for (const batch of connectorBatches) {
+    surfaceMaterials.delete(batch.mesh?.material);
+    batch.disposed = true;
+    for (const record of batch.records) {
+      for (const member of record.records?.length ? record.records : [record]) {
+        const shapeIndex = member.source?.shapeIndex;
+        if (Number.isInteger(shapeIndex) && shapeRecordIndex[shapeIndex] === record) shapeRecordIndex[shapeIndex] = undefined;
+      }
+    }
+  }
   clearGroup(connectorRoot);
   edgeObjects = edgeObjects.filter((object) => !connectorEdges.has(object));
   connectorLayerGroups = new Map();
   connectorBatches = [];
-  styledColorRecords.clear();
+  connectorRecordsByPath = new Map();
+  emphasizedRecords = new Set([...emphasizedRecords].filter((record) => record.kind !== 'connector'));
   forceFullColorRefresh = true;
+  cachedVisibleRecords = -1;
+  pickIndexSerial += 1;
+}
+
+function commitConnectorPlan(plan) {
+  clearConnectorGeometry();
+  const prepared = plan.connector;
+  // A full load adopts the plan's index (connector entries already in it); a connector-only
+  // rebuild copies its entries into the live index.
+  if (plan.shapeRecordIndex !== shapeRecordIndex) {
+    for (const record of prepared.displayRecords) {
+      for (const member of record.records?.length ? record.records : [record]) {
+        const shapeIndex = member.source?.shapeIndex;
+        if (Number.isInteger(shapeIndex)) shapeRecordIndex[shapeIndex] = record;
+      }
+    }
+  }
+  connectorRecordsByPath = prepared.byPath;
+  for (const [layer, { span, tiles }] of prepared.layers) {
+    const group = ensureLayerGroup(connectorRoot, connectorLayerGroups, layer);
+    group.userData.baseSpan = span;
+    for (const tile of tiles) {
+      const batch = createInstancedBatch(tile, layer, 'connector-batch');
+      if (!batch) continue;
+      batch.span = span;
+      group.add(batch.mesh, batch.edgeObject);
+      connectorBatches.push(batch);
+    }
+  }
+  updateViaMergeLabel(prepared.displayCount, prepared.sourceCount);
 }
 
 function buildConnectorGeometry() {
-  clearConnectorGeometry();
-  const sourceRecords = collectConnectorRecords();
-  const displayRecords = aggregateConnectorRecords(sourceRecords);
-  const buckets = new Map();
-  for (const record of displayRecords) {
-    record.baseColor = baseLayerColor(record.layer, `${record.hierPath}|${record.netKey}|connector`, record.mergedCount || 0);
-    if (!buckets.has(record.layer)) buckets.set(record.layer, []);
-    buckets.get(record.layer).push(record);
+  if (!currentData) return;
+  const plan = createBuildPlan(currentData, currentBounds, layerMeta, layerFillColors);
+  runBuildSync(prepareConnectorRecords(plan, viaMergeSize(), physicalMode()));
+  commitConnectorPlan(plan);
+  schedulePickIndexWarmup();
+}
+
+function runBuildSync(generator) {
+  while (!generator.next().done) { /* run to completion */ }
+}
+
+const nextMacrotask = (() => {
+  const channel = new MessageChannel();
+  const queue = [];
+  channel.port1.onmessage = () => queue.shift()?.();
+  return () => new Promise((resolve) => { queue.push(resolve); channel.port2.postMessage(0); });
+})();
+
+// Runs a build generator in slices of ~BUILD_SLICE_MS, yielding to the event loop in between so the
+// page keeps painting the progress text and stays cancelable. Returns false when superseded.
+async function runBuildSliced(generator, generation, prefix = '') {
+  let sliceStartedAt = performance.now();
+  for (let step = generator.next(); !step.done; step = generator.next()) {
+    if (performance.now() - sliceStartedAt < BUILD_SLICE_MS) continue;
+    const progress = step.value;
+    if (progress?.label && loadingText) {
+      const percent = progress.total > 1 ? ` · ${Math.round((progress.done / progress.total) * 100)}%` : '';
+      loadingText.textContent = `${prefix}${progress.label}${percent}`;
+    }
+    await nextMacrotask();
+    if (generation !== loadGeneration) return false;
+    sliceStartedAt = performance.now();
   }
-  for (const [layer, records] of buckets) {
-    const batch = createInstancedBatch(records, layer, connectorMatrix, 'connector-batch');
-    if (!batch) continue;
-    const group = ensureLayerGroup(connectorRoot, connectorLayerGroups, layer);
-    group.userData.baseSpan = connectorSpan(layer);
-    group.add(batch.mesh, batch.edgeObject);
-    connectorBatches.push(batch);
-  }
-  updateViaMergeLabel(displayRecords.length, sourceRecords.length);
+  return generation === loadGeneration;
 }
 
 function buildInstanceGeometry() {
   clearGroup(instanceRoot);
   instanceRoot.scale.set(1, 1, 1);
+  instanceRecordsByMaster = new Map();
   const records = [];
   for (const instance of currentData.instances || []) {
     if (!instance.bbox || inferConnectorLayerFromInstance(instance)) continue;
@@ -2157,10 +2683,21 @@ function buildInstanceGeometry() {
       masterCell: instance.master?.cell || '',
       masterKey: masterIdentity(instance.master),
       netKey: '',
-      baseColor: new THREE.Color(0xb9c2bd),
+      baseColor: INSTANCE_OVERLAY_COLOR,
+      batch: null,
+      slot: -1,
     });
   }
   if (!records.length) return;
+  const height = stackHeight();
+  const matrices = new Float32Array(records.length * 16);
+  records.forEach((record, index) => {
+    const bbox = record.bbox;
+    writeBoxMatrix(matrices, index * 16, bbox.max[0] - bbox.min[0], height, bbox.max[1] - bbox.min[1],
+      worldX((bbox.min[0] + bbox.max[0]) / 2), height / 2, worldZ((bbox.min[1] + bbox.max[1]) / 2));
+    addRecordToPathIndex(routingRecordsByPath, record.hierPath, record);
+    if (record.masterKey) addRecordToPathIndex(instanceRecordsByMaster, record.masterKey, record);
+  });
   const geometry = new THREE.BoxGeometry(1, 1, 1);
   const material = new THREE.MeshBasicMaterial({
     color: 0xffffff,
@@ -2170,26 +2707,18 @@ function buildInstanceGeometry() {
     opacity: 0.34,
     depthWrite: false,
   });
-  const mesh = new THREE.InstancedMesh(geometry, material, records.length);
-  mesh.instanceMatrix.setUsage(THREE.DynamicDrawUsage);
-  records.forEach((record, index) => {
-    mesh.setMatrixAt(index, instanceMatrix(record, temporaryMatrix));
-    mesh.setColorAt(index, record.baseColor);
-  });
-  mesh.instanceMatrix.needsUpdate = true;
-  mesh.computeBoundingSphere();
+  const batch = preparedBatch('instance-batch', '', records, records.length * 3, 0, INSTANCE_OVERLAY_COLOR, null);
+  const mesh = preparedInstancedMesh(geometry, material, matrices, records.length, null, batch.fillArray);
   mesh.userData = { kind: 'instance-batch', records };
   instanceRoot.add(mesh);
   instanceRoot.visible = instancesToggle?.checked === true;
-  instanceBatch = {
+  instanceBatch = Object.assign(batch, {
     mesh,
-    records,
     matrixForRecord: instanceMatrix,
-    kind: 'instance-batch',
-    baseHeight: stackHeight(),
-  };
-  registerBatchColorTargets(instanceBatch);
-  updateBatchColors(instanceBatch);
+    baseHeight: height,
+    fill: mesh.instanceColor,
+    edge: null,
+  });
 }
 
 function updateRoutingLayerTransforms() {
@@ -2249,37 +2778,30 @@ function scheduleLayerTransformPreview() {
 
 function updateAllColors() {
   const startedAt = performance.now();
-  const activeFilter = selectedHierarchyPaths.size > 0 || selectedNetKeys.size > 0 || selectedPhysicalShapeIndices.size > 0 || highlightedMasterKey;
-  const xrayColorMode = Boolean(xrayToggle?.checked && activeFilter);
-  // Focus fade recolours the whole background only when it switches on or off; while it stays on, only
-  // records whose emphasis changes need new colours, so moving between pins stays incremental.
-  const dimColorMode = Boolean(focusDim && activeFilter && !xrayColorMode);
-  const dimChanged = dimColorMode !== lastDimColorMode;
-  lastDimColorMode = dimColorMode;
-  if (forceFullColorRefresh || xrayColorMode || lastXrayColorMode || dimChanged) {
-    for (const batch of [...surfaceBatches, ...connectorBatches]) updateBatchColors(batch);
-    if (instanceBatch) updateBatchColors(instanceBatch);
-    for (const entry of polygonRecords) {
-      entry.mesh.material.color.copy(recordFillStyleColor(entry.record)).multiply(surfaceTintColor);
-      entry.edge.material.color.copy(recordStyleColor(entry.record)).multiplyScalar(currentTheme().edgeMultiplier);
+  recordColorMemo.batch = null; // theme, palette and selection colours may have changed
+  // Base mode (plain / x-ray / focus fade) decides the colour of everything not emphasised. When it
+  // changes, every batch is refilled (typed-array fill); otherwise only records whose emphasis may
+  // have changed are rewritten: the previous and the new emphasised sets, found through indices.
+  const mode = colorBaseMode();
+  const next = collectEmphasizedRecords();
+  if (forceFullColorRefresh || mode !== lastColorBaseMode) {
+    const batches = allColorBatches();
+    for (const batch of batches) paintBatchBase(batch, mode);
+    if (shapeColorOverride && !shapeOverrideIndices) {
+      for (const batch of batches) for (const record of batch.records) writeRecordColor(record, mode);
+    } else if (shapeColorOverride) {
+      const coloured = new Set();
+      for (const shapeIndex of shapeOverrideIndices) addIndexedRecords(coloured, shapeRecordIndex[shapeIndex]);
+      for (const record of coloured) if (!next.has(record)) writeRecordColor(record, mode);
     }
-    styledColorRecords = new Set();
-    if (!xrayColorMode) visitColorRecords((record) => {
-      if (recordHasEmphasis(record)) styledColorRecords.add(record);
-    });
+    for (const record of next) writeRecordColor(record, mode);
     forceFullColorRefresh = false;
   } else {
-    const nextStyledRecords = new Set();
-    visitColorRecords((record) => {
-      if (recordHasEmphasis(record)) nextStyledRecords.add(record);
-    });
-    const dirtyRecords = new Set([...styledColorRecords, ...nextStyledRecords]);
-    const dirtyBatches = new Set();
-    for (const record of dirtyRecords) writeRecordColor(record, dirtyBatches);
-    flushBatchColors(dirtyBatches);
-    styledColorRecords = nextStyledRecords;
+    for (const record of emphasizedRecords) if (!next.has(record)) writeRecordColor(record, mode);
+    for (const record of next) writeRecordColor(record, mode);
   }
-  lastXrayColorMode = xrayColorMode;
+  emphasizedRecords = next;
+  lastColorBaseMode = mode;
   refreshSelectionPanelState();
   updateInspector();
   extensionHooks.inspectorUpdated(); // extension-host hook: 'selection:changed' + extension selection actions
@@ -2351,6 +2873,7 @@ function rebuildGridAndAxes() {
 function updateLayerVisibility(layerName, visible) {
   const normalized = normalizedLayerName(layerName);
   layerVisibility.set(normalized, visible);
+  cachedVisibleRecords = -1;
   if (routingLayerGroups.has(normalized)) routingLayerGroups.get(normalized).visible = visible;
   if (connectorLayerGroups.has(normalized)) connectorLayerGroups.get(normalized).visible = visible;
   extensionHooks.layersChanged(); // extension-host hook (coalesced per task)
@@ -2621,7 +3144,8 @@ async function startPhysicalTrace() {
   try {
     // Send the actual in-memory layout, including local drag/drop files. A local
     // filename is never interpreted as a server filesystem path.
-    const result = await requestPhysicalTrace({ layout: electricalData, pins, scopePaths }, {
+    // extension-host hook: layoutKey lets the server trace its own copy of a served layout (no size limit).
+    const result = await requestPhysicalTrace({ layout: electricalData, pins, scopePaths, layoutKey: extensionHooks.serverLayoutKey() }, {
       signal: controller.signal,
       onProgress: (progress) => {
         if (generation === physicalTraceGeneration) {
@@ -2888,24 +3412,279 @@ function addModuleFrames() {
   pinRoot.add(frame);
 }
 
-function pinScreenPoint(pin) {
+function pinScreenPoint(pin, rect = canvas.getBoundingClientRect()) {
   const projected = pinPosition(pin).project(camera);
   if (Math.abs(projected.x) > 1 || Math.abs(projected.y) > 1 || projected.z < -1 || projected.z > 1) return null;
-  const rect = canvas.getBoundingClientRect();
   return { x: rect.left + (projected.x + 1) * rect.width / 2, y: rect.top + (1 - projected.y) * rect.height / 2 };
 }
 
 function hitTestPin(clientX, clientY) {
   if (!currentData || pinsToggle?.checked === false) return null;
   let nearest = null, distance = 7;
+  const rect = canvas.getBoundingClientRect();
   for (const pin of visiblePinRecords()) {
-    const point = pinScreenPoint(pin);
+    const point = pinScreenPoint(pin, rect);
     if (!point) continue;
     const delta = Math.hypot(point.x - clientX, point.y - clientY);
     if (delta <= distance) { nearest = pin; distance = delta; }
   }
   return nearest;
 }
+
+// ---- Shape picking ------------------------------------------------------------------------------
+// Each batch gets a lazily built uniform grid (CSR arrays) over its records' layout bboxes. A pick
+// walks the grid cells crossed by the ray inside each visible layer's height band (DDA), so the cost
+// follows the cells under the cursor, not the number of shapes. Polygons are tested exactly as
+// extruded footprints (caps + side walls, holes by even-odd rule); boxes with a slab test.
+const PICK_LARGE_CELL_SPAN = 64;
+const pickRaycaster = new THREE.Raycaster();
+const pickNdc = new THREE.Vector2();
+const pickInverse = new THREE.Matrix4();
+const pickOrigin = new THREE.Vector3();
+const pickDirection = new THREE.Vector3();
+const pickLinear = new THREE.Matrix3();
+let pickStampSerial = 0;
+
+function batchPickGrid(batch) {
+  if (batch.pickGrid && batch.pickGrid.serial === pickIndexSerial) return batch.pickGrid;
+  const records = batch.records;
+  let minX = Infinity, minY = Infinity, maxX = -Infinity, maxY = -Infinity;
+  for (const record of records) {
+    const bbox = record.bbox;
+    if (bbox.min[0] < minX) minX = bbox.min[0]; if (bbox.max[0] > maxX) maxX = bbox.max[0];
+    if (bbox.min[1] < minY) minY = bbox.min[1]; if (bbox.max[1] > maxY) maxY = bbox.max[1];
+  }
+  const width = Math.max(maxX - minX, 1e-9);
+  const height = Math.max(maxY - minY, 1e-9);
+  const cells = clamp(Math.ceil(records.length / 4), 1, 262144);
+  const nx = clamp(Math.round(Math.sqrt((cells * width) / height)), 1, 1024);
+  const ny = clamp(Math.round(cells / nx), 1, 1024);
+  const sx = width / nx;
+  const sy = height / ny;
+  const cellRange = (bbox) => [
+    clamp(Math.floor((bbox.min[0] - minX) / sx), 0, nx - 1), clamp(Math.floor((bbox.max[0] - minX) / sx), 0, nx - 1),
+    clamp(Math.floor((bbox.min[1] - minY) / sy), 0, ny - 1), clamp(Math.floor((bbox.max[1] - minY) / sy), 0, ny - 1),
+  ];
+  const offsets = new Uint32Array(nx * ny + 1);
+  const large = [];
+  for (let index = 0; index < records.length; index += 1) {
+    const [x0, x1, y0, y1] = cellRange(records[index].bbox);
+    if ((x1 - x0 + 1) * (y1 - y0 + 1) > PICK_LARGE_CELL_SPAN) { large.push(index); continue; }
+    for (let y = y0; y <= y1; y += 1) for (let x = x0; x <= x1; x += 1) offsets[y * nx + x + 1] += 1;
+  }
+  for (let cell = 0; cell < nx * ny; cell += 1) offsets[cell + 1] += offsets[cell];
+  const cursor = offsets.slice(0, nx * ny);
+  const items = new Uint32Array(offsets[nx * ny]);
+  for (let index = 0; index < records.length; index += 1) {
+    const [x0, x1, y0, y1] = cellRange(records[index].bbox);
+    if ((x1 - x0 + 1) * (y1 - y0 + 1) > PICK_LARGE_CELL_SPAN) continue;
+    for (let y = y0; y <= y1; y += 1) for (let x = x0; x <= x1; x += 1) items[cursor[y * nx + x]++] = index;
+  }
+  batch.pickGrid = { serial: pickIndexSerial, minX, minY, maxX, maxY, sx, sy, nx, ny, offsets, items, large, stamp: new Uint32Array(records.length) };
+  return batch.pickGrid;
+}
+
+// Ray (layout x/y + vertical) against an axis-aligned prism; returns the entry parameter or Infinity.
+function rayBoxParameter(ray, minX, minY, maxX, maxY, y0, y1) {
+  let near = ray.t0;
+  let far = ray.t1;
+  for (const [origin, direction, low, high] of [[ray.px, ray.vx, minX, maxX], [ray.py, ray.vy, minY, maxY], [ray.oy, ray.dy, y0, y1]]) {
+    if (Math.abs(direction) < 1e-15) {
+      if (origin < low || origin > high) return Infinity;
+      continue;
+    }
+    let first = (low - origin) / direction;
+    let second = (high - origin) / direction;
+    if (first > second) [first, second] = [second, first];
+    if (first > near) near = first;
+    if (second < far) far = second;
+    if (near > far) return Infinity;
+  }
+  return near;
+}
+
+function pointInRings(x, y, rings) {
+  let inside = false;
+  for (const ring of rings) {
+    for (let index = 0, previous = ring.length - 1; index < ring.length; previous = index, index += 1) {
+      const a = ring[index];
+      const b = ring[previous];
+      if ((a[1] > y) !== (b[1] > y) && x < ((b[0] - a[0]) * (y - a[1])) / (b[1] - a[1]) + a[0]) inside = !inside;
+    }
+  }
+  return inside;
+}
+
+function rayPrismParameter(ray, rings, y0, y1) {
+  let best = Infinity;
+  if (Math.abs(ray.dy) > 1e-15) {
+    for (const level of [y0, y1]) {
+      const t = (level - ray.oy) / ray.dy;
+      if (t >= ray.t0 && t <= ray.t1 && t < best && pointInRings(ray.px + ray.vx * t, ray.py + ray.vy * t, rings)) best = t;
+    }
+  }
+  for (const ring of rings) {
+    for (let index = 0; index < ring.length; index += 1) {
+      const a = ring[index];
+      const b = ring[(index + 1) % ring.length];
+      const ex = b[0] - a[0];
+      const ey = b[1] - a[1];
+      const denominator = ray.vx * ey - ray.vy * ex;
+      if (Math.abs(denominator) < 1e-15) continue;
+      const qx = a[0] - ray.px;
+      const qy = a[1] - ray.py;
+      const t = (qx * ey - qy * ex) / denominator;
+      const u = (qx * ray.vy - qy * ray.vx) / denominator;
+      if (u < 0 || u > 1 || t < ray.t0 || t > ray.t1 || t >= best) continue;
+      const height = ray.oy + ray.dy * t;
+      if (height >= y0 && height <= y1) best = t;
+    }
+  }
+  return best;
+}
+
+function recordPickParameter(batch, record, ray, y0, y1) {
+  const bbox = record.bbox;
+  const boxT = rayBoxParameter(ray, bbox.min[0], bbox.min[1], bbox.max[0], bbox.max[1], y0, y1);
+  if (!Number.isFinite(boxT) || batch.kind !== 'polygon-batch' || !record.footprint) return boxT;
+  const rings = [record.footprint, ...(record.shape?.holes || [])].filter((ring) => Array.isArray(ring) && ring.length >= 3);
+  return rayPrismParameter(ray, rings, y0, y1);
+}
+
+function pickBatch(batch, worldRay, best) {
+  const group = batch.mesh.parent;
+  if (!group) return best;
+  group.updateWorldMatrix(true, false);
+  pickInverse.copy(group.matrixWorld).invert();
+  pickOrigin.copy(worldRay.origin).applyMatrix4(pickInverse);
+  // Not normalised: the ray parameter stays the world distance in every layer's local frame.
+  pickDirection.copy(worldRay.direction).applyMatrix3(pickLinear.setFromMatrix4(pickInverse));
+  const y0 = batch.kind === 'connector-batch' ? batch.span.bottom : 0;
+  const y1 = batch.kind === 'connector-batch' ? batch.span.top : 1;
+  const ray = { px: pickOrigin.x + currentBounds.centerX, py: currentBounds.centerY - pickOrigin.z, oy: pickOrigin.y,
+    vx: pickDirection.x, vy: -pickDirection.z, dy: pickDirection.y, t0: 0, t1: best.t };
+  // Clip to the band of this layer, then to the grid rectangle.
+  if (Math.abs(ray.dy) < 1e-15) {
+    if (ray.oy < y0 || ray.oy > y1) return best;
+  } else {
+    const first = (y0 - ray.oy) / ray.dy;
+    const second = (y1 - ray.oy) / ray.dy;
+    ray.t0 = Math.max(ray.t0, Math.min(first, second));
+    ray.t1 = Math.min(ray.t1, Math.max(first, second));
+  }
+  if (ray.t0 > ray.t1) return best;
+  const grid = batchPickGrid(batch);
+  const span = { t0: ray.t0, t1: ray.t1, oy: 0, dy: 0, px: ray.px, py: ray.py, vx: ray.vx, vy: ray.vy };
+  const gridEntry = rayBoxParameter({ ...span }, grid.minX, grid.minY, grid.maxX, grid.maxY, 0, 0);
+  pickStampSerial = (pickStampSerial + 1) >>> 0 || 1;
+  const stamp = grid.stamp;
+  let found = best;
+  const test = (index) => {
+    if (stamp[index] === pickStampSerial) return;
+    stamp[index] = pickStampSerial;
+    const record = batch.records[index];
+    const t = recordPickParameter(batch, record, ray, y0, y1);
+    if (t < found.t) found = { t, record, batch };
+  };
+  for (const index of grid.large) test(index);
+  if (!Number.isFinite(gridEntry)) return found;
+  // Amanatides-Woo traversal of the cells the ray crosses, nearest first.
+  let t = gridEntry;
+  const startX = ray.px + ray.vx * t;
+  const startY = ray.py + ray.vy * t;
+  let cellX = clamp(Math.floor((startX - grid.minX) / grid.sx), 0, grid.nx - 1);
+  let cellY = clamp(Math.floor((startY - grid.minY) / grid.sy), 0, grid.ny - 1);
+  const stepX = ray.vx > 0 ? 1 : -1;
+  const stepY = ray.vy > 0 ? 1 : -1;
+  const deltaX = Math.abs(ray.vx) < 1e-15 ? Infinity : grid.sx / Math.abs(ray.vx);
+  const deltaY = Math.abs(ray.vy) < 1e-15 ? Infinity : grid.sy / Math.abs(ray.vy);
+  let nextX = Math.abs(ray.vx) < 1e-15 ? Infinity : (grid.minX + (cellX + (stepX > 0 ? 1 : 0)) * grid.sx - ray.px) / ray.vx;
+  let nextY = Math.abs(ray.vy) < 1e-15 ? Infinity : (grid.minY + (cellY + (stepY > 0 ? 1 : 0)) * grid.sy - ray.py) / ray.vy;
+  for (let guard = 0; guard < grid.nx + grid.ny + 4; guard += 1) {
+    if (t > found.t || t > ray.t1) break;
+    const cell = cellY * grid.nx + cellX;
+    for (let item = grid.offsets[cell]; item < grid.offsets[cell + 1]; item += 1) test(grid.items[item]);
+    if (nextX < nextY) {
+      t = nextX; nextX += deltaX; cellX += stepX;
+      if (cellX < 0 || cellX >= grid.nx) break;
+    } else {
+      t = nextY; nextY += deltaY; cellY += stepY;
+      if (cellY < 0 || cellY >= grid.ny) break;
+    }
+  }
+  return found;
+}
+
+// Builds the pick grids one batch per idle period after a (re)build, so the first hover/click does
+// not pay for indexing the whole layout.
+let pickWarmupHandle = null;
+function schedulePickIndexWarmup() {
+  if (pickWarmupHandle != null) return;
+  const idle = window.requestIdleCallback
+    ? (callback) => window.requestIdleCallback(callback, { timeout: 2000 })
+    : (callback) => window.setTimeout(() => callback({ timeRemaining: () => 8 }), 60);
+  const step = (deadline) => {
+    pickWarmupHandle = null;
+    const pending = [...surfaceBatches, ...polygonBatches, ...connectorBatches]
+      .filter((batch) => !batch.disposed && !(batch.pickGrid && batch.pickGrid.serial === pickIndexSerial));
+    for (const batch of pending) {
+      batchPickGrid(batch);
+      if (deadline.timeRemaining() < 4) break;
+    }
+    if (pending.some((batch) => !(batch.pickGrid && batch.pickGrid.serial === pickIndexSerial))) pickWarmupHandle = idle(step);
+  };
+  pickWarmupHandle = idle(step);
+}
+
+// Nearest visible routing/connector record under a client (CSS pixel) position, or null.
+function pickRecordAt(clientX, clientY) {
+  if (!currentData || !currentBounds || routingToggle?.checked === false) return null;
+  const startedAt = performance.now();
+  const rect = canvas.getBoundingClientRect();
+  pickNdc.set(((clientX - rect.left) / rect.width) * 2 - 1, -((clientY - rect.top) / rect.height) * 2 + 1);
+  camera.updateMatrixWorld();
+  pickRaycaster.setFromCamera(pickNdc, camera);
+  let best = { t: Infinity, record: null, batch: null };
+  for (const batch of [...surfaceBatches, ...polygonBatches, ...connectorBatches]) {
+    if (batch.disposed || layerVisibility.get(batch.layer) === false) continue;
+    best = pickBatch(batch, pickRaycaster.ray, best);
+  }
+  lastPickMs = performance.now() - startedAt;
+  if (!best.record) return null;
+  const point = pickRaycaster.ray.at(best.t, new THREE.Vector3());
+  const record = best.record;
+  const shape = record.shape || record.source;
+  const unit = Number(zScale?.value || 1) * verticalUnit();
+  return {
+    record,
+    shapeIndex: Number.isInteger(shape?.shapeIndex) ? shape.shapeIndex : -1,
+    layer: record.layer,
+    netKey: record.netKey || '',
+    hierPath: record.hierPath || '',
+    memberCount: record.records?.length || 1,
+    distance: best.t,
+    point: { x: point.x + currentBounds.centerX, y: currentBounds.centerY - point.z, zUm: unit > 0 ? point.y / unit : 0 },
+    worldPoint: point,
+  };
+}
+
+// Automation/inspection hook (additive): plain data, no live objects.
+window.__VL3D_PICK = (clientX, clientY) => {
+  const hit = pickRecordAt(clientX, clientY);
+  if (!hit) return null;
+  const { record, worldPoint, ...summary } = hit;
+  return summary;
+};
+
+// Load-phase timings and renderer counters for benchmarks (additive, read-only snapshot).
+window.__VL3D_PERF = {
+  get load() { return { ...loadPhases }; },
+  renderer() {
+    return { calls: renderer.info.render.calls, triangles: renderer.info.render.triangles, geometries: renderer.info.memory.geometries,
+      textures: renderer.info.memory.textures, programs: renderer.info.programs?.length || 0,
+      batches: { shape: surfaceBatches.length, polygon: polygonBatches.length, connector: connectorBatches.length, instance: instanceBatch ? 1 : 0 } };
+  },
+};
 
 // Inspection hook returns screen coordinates only; tracing still uses raw figures.
 window.__VL3D_PIN_SCREEN_POINTS = () => visiblePinRecords().map((pin) => ({ figureIndex: pin.figureIndex, terminal: pin.terminal, hierPath: pin.hierPath, ...pinScreenPoint(pin) }));
@@ -2916,7 +3695,7 @@ function drawSelectedPinAnnotation() {
   pinAnnotation.hidden = !pin || pinsToggle?.checked === false;
   if (pinAnnotation.hidden) { if (pinPulse) pinPulse.hidden = true; pulsePinKey = ''; return; }
   const projected = pinPosition(pin).project(camera);
-  const width = viewport.clientWidth, height = viewport.clientHeight;
+  const width = viewportWidth, height = viewportHeight;
   const offscreen = Math.abs(projected.x) > 1 || Math.abs(projected.y) > 1 || projected.z < -1 || projected.z > 1;
   const layerHidden = layerVisibility.get(pin.layer) === false || routingToggle?.checked === false;
   pinAnnotation.title = `${pin.terminal}\n${pin.hierPath} · ${pin.layer}`;
@@ -3151,8 +3930,11 @@ function clearAllSelection() {
 }
 
 function selectedNetShapes() {
-  const shapes = (currentData?.shapes || []).filter((shape) => selectedPhysicalShapeIndices.has(shape.shapeIndex));
-  for (const key of selectedNetKeys) shapes.push(...(currentIndex?.shapesByNet.get(key) || []));
+  // Indexed lookup (was a filter over every shape on each inspector refresh).
+  const shapes = [...selectedPhysicalShapeIndices].sort((first, second) => first - second)
+    .map((index) => currentData?.shapes?.[index]).filter((shape) => shape && shape.shapeIndex != null);
+  // A loop, not push(...list): a net with ~100k+ shapes overflows the argument limit.
+  for (const key of selectedNetKeys) for (const shape of currentIndex?.shapesByNet.get(key) || []) shapes.push(shape);
   return shapes;
 }
 
@@ -3340,20 +4122,23 @@ function updatePerformanceInfo(force = false) {
   performanceInfo.textContent = `${mode} · load ${Math.round(lastLoadMs)} ms · build ${Math.round(lastGeometryBuildMs)} ms · render ${fmt(lastRenderMs)} ms · ${lastRenderCalls} calls · ${lastRenderTriangles.toLocaleString()} tris${lastColorUpdateMs ? ` · color ${fmt(lastColorUpdateMs)} ms` : ''}${lastPickMs ? ` · pick ${fmt(lastPickMs)} ms` : ''}`;
 }
 
+// Cached: invalidated (cachedVisibleRecords = -1) by builds and visibility / display toggles.
 function visibleRecordCount() {
+  if (cachedVisibleRecords >= 0) return cachedVisibleRecords;
   let total = 0;
   if (routingToggle?.checked !== false) {
-    for (const batch of surfaceBatches) {
+    for (const batch of [...surfaceBatches, ...polygonBatches, ...connectorBatches]) {
       if (layerVisibility.get(batch.layer) !== false) total += batch.records.length;
-    }
-    for (const batch of connectorBatches) {
-      if (layerVisibility.get(batch.layer) !== false) total += batch.records.length;
-    }
-    for (const entry of polygonRecords) {
-      if (layerVisibility.get(entry.record.layer) !== false) total += 1;
     }
   }
   if (instancesToggle?.checked === true) total += instanceBatch?.records.length || 0;
+  cachedVisibleRecords = total;
+  return total;
+}
+
+function recordCount(batches) {
+  let total = 0;
+  for (const batch of batches) total += batch.records.length;
   return total;
 }
 
@@ -3381,8 +4166,8 @@ function updatePublicState() {
     cell: currentData.cell,
     view: currentData.view,
     source: currentSourceName,
-    shapeMeshes: surfaceBatches.reduce((total, batch) => total + batch.records.length, 0) + polygonRecords.length,
-    connectorMeshes: connectorBatches.reduce((total, batch) => total + batch.records.length, 0),
+    shapeMeshes: recordCount(surfaceBatches) + recordCount(polygonBatches),
+    connectorMeshes: recordCount(connectorBatches),
     totalShapes: currentData.shapeCount ?? currentData.shapes.length,
     sourceShapeCount: currentData.sourceShapeCount ?? currentData.shapeCount ?? currentData.shapes.length,
     layers: currentData.layers.length,
@@ -3400,7 +4185,7 @@ function updatePublicState() {
     physicalTraceShapes: selectedPhysicalShapeIndices.size,
     physicalTraceShapeIndices: tracedIndexSample(),
     camera: { position: camera.position.toArray(), target: controls.target.toArray() },
-    viewport: { width: viewport?.clientWidth || 0, height: viewport?.clientHeight || 0 },
+    viewport: { width: viewportWidth, height: viewportHeight },
     selectedPin: selectedRenderRecord?.kind === 'pin' ? { terminal: selectedRenderRecord.pin.terminal, hierPath: selectedRenderRecord.pin.hierPath, figureIndex: selectedRenderRecord.pin.figureIndex, bbox: selectedRenderRecord.pin.bbox } : null,
     instanceOverlays: instanceBatch?.records.length || 0,
     drawCalls: lastRenderCalls,
@@ -3428,7 +4213,7 @@ function updatePublicState() {
 }
 
 function drawScaleOverlay() {
-  const width = viewport?.clientWidth || window.innerWidth, height = viewport?.clientHeight || window.innerHeight;
+  const width = viewportWidth, height = viewportHeight;
   axisContext.clearRect(0, 0, width, height);
   if (!currentBounds) return;
   const theme = currentTheme();
@@ -3470,9 +4255,8 @@ function attitudePoint(direction, radius, center) {
 
 function drawAttitudeOverlay() {
   if (!attitudeCanvas || !attitudeContext) return;
-  const rect = attitudeCanvas.getBoundingClientRect();
-  const width = rect.width || 146;
-  const height = rect.height || 146;
+  const width = attitudeSize || 146;
+  const height = attitudeSize || 146;
   const center = { x: width / 2, y: height / 2 };
   const radius = Math.min(width, height) * 0.35;
   const context = attitudeContext;
@@ -4181,8 +4965,85 @@ function selectedManifestEntry() {
   return manifest?.cells?.find((entry) => entryKey(entry) === value) || null;
 }
 
+let lastFetchTiming = null;
+
+// Reads and parses a layout in a module worker (public/src/layout-worker.js); the page receives the
+// shapes in slices, each deserialised in its own task, instead of one long JSON.parse. Resolves to
+// the parsed value. Rejects with `workerUnavailable` when no worker could run, so callers fall back
+// to reading on the page.
+function readLayoutInWorker(request, signal, onProgress) {
+  let worker;
+  try {
+    worker = new Worker(new URL('./layout-worker.js', import.meta.url), { type: 'module' });
+  } catch (cause) {
+    return Promise.reject(Object.assign(new Error(cause.message), { workerUnavailable: true }));
+  }
+  return new Promise((resolve, reject) => {
+    let data = null;
+    let shapes = null;
+    let received = 0;
+    let started = false;
+    const finish = (settle, value) => {
+      worker.terminate();
+      signal?.removeEventListener('abort', abort);
+      settle(value);
+    };
+    const abort = () => finish(reject, new DOMException('Layout loading was canceled', 'AbortError'));
+    if (signal?.aborted) { abort(); return; }
+    signal?.addEventListener('abort', abort, { once: true });
+    worker.onerror = (event) => {
+      event.preventDefault?.();
+      finish(reject, Object.assign(new Error(event.message || 'Layout reader failed'), { workerUnavailable: !started }));
+    };
+    worker.onmessage = ({ data: message }) => {
+      started = true;
+      if (message.type === 'header') {
+        data = message.data;
+        if (message.shapeCount >= 0) {
+          shapes = new Array(message.shapeCount);
+          data.shapes = shapes;
+        }
+      } else if (message.type === 'shapes') {
+        const { items, offset } = message;
+        for (let index = 0; index < items.length; index += 1) shapes[offset + index] = items[index];
+        received += items.length;
+        onProgress?.(received, shapes.length);
+      } else if (message.type === 'done') {
+        finish(resolve, data);
+      } else if (message.type === 'error') {
+        finish(reject, Object.assign(new Error(message.message), { stage: message.stage, status: message.status }));
+      }
+    };
+    worker.postMessage(request);
+  });
+}
+
+function showReadProgress(label) {
+  return (done, total) => {
+    if (loadingText && total > 0) loadingText.textContent = `${label} · ${Math.round((done / total) * 100)}%`;
+  };
+}
+
 async function fetchLayout(entry, signal) {
+  const requestedAt = performance.now();
+  const url = new URL(`../${entry.path}`, import.meta.url);
+  try {
+    const data = await readLayoutInWorker({ url: url.href }, signal, showReadProgress(`Reading ${entry.cell || entry.path}`));
+    lastFetchTiming = { readMs: performance.now() - requestedAt, reader: 'worker' };
+    return data;
+  } catch (error) {
+    if (error?.name === 'AbortError') throw error;
+    if (error?.stage === 'status') throw codedError('E8006', `Layout fetch failed for ${entry.path} (${error.status})`);
+    if (error?.stage === 'fetch') throw codedError('E8006', `Layout fetch failed for ${entry.path}: ${error.message}`, error);
+    if (error?.stage === 'decode') throw codedError('E8006', `Layout JSON decode failed for ${entry.path}: ${error.message}`, error);
+    if (!error?.workerUnavailable) throw codedError('E8006', `Layout fetch failed for ${entry.path}: ${error.message}`, error);
+  }
+  return fetchLayoutOnPage(entry, signal);
+}
+
+async function fetchLayoutOnPage(entry, signal) {
   let response;
+  const requestedAt = performance.now();
   try {
     response = await fetch(new URL(`../${entry.path}`, import.meta.url), { cache: 'default', signal });
   } catch (error) {
@@ -4191,7 +5052,10 @@ async function fetchLayout(entry, signal) {
   }
   if (!response.ok) throw codedError('E8006', `Layout fetch failed for ${entry.path} (${response.status})`);
   try {
-    return await response.json();
+    const headersAt = performance.now();
+    const data = await response.json();
+    lastFetchTiming = { responseMs: headersAt - requestedAt, bodyAndParseMs: performance.now() - headersAt };
+    return data;
   } catch (error) {
     throw codedError('E8006', `Layout JSON decode failed for ${entry.path}: ${error.message}`, error);
   }
@@ -4272,6 +5136,20 @@ async function loadSelectedCell(refresh = false) {
 }
 
 async function decodeLocalFile(file) {
+  try {
+    const data = await readLayoutInWorker({ file }, null, showReadProgress(`Opening ${file.name}`));
+    lastFetchTiming = { reader: 'worker' };
+    return data;
+  } catch (error) {
+    if (error?.stage === 'gzip') throw codedError('E8006', 'This browser cannot open gzip files directly');
+    if (error?.stage === 'format') throw codedError('E8006', 'Expected VL3D JSON or JSON.GZ');
+    if (error?.stage === 'decode') throw codedError('E8006', `Selected file is not valid JSON: ${error.message}`, error);
+    if (!error?.workerUnavailable) throw error;
+  }
+  return decodeLocalFileOnPage(file);
+}
+
+async function decodeLocalFileOnPage(file) {
   const buffer = await file.arrayBuffer();
   let bytes = new Uint8Array(buffer);
   if (/\.gz$/i.test(file.name)) {
@@ -4312,91 +5190,162 @@ async function loadLocalFile(file) {
   }
 }
 
+// Copies each input record (the display index decorates records in place and the raw objects must
+// stay intact for the physical tracer), yielding between slices on large layouts.
+function* copyInputRecords(records, target) {
+  for (let index = 0; index < records.length; index += 1) {
+    if ((index & 8191) === 0) yield { label: 'Reading shapes', done: index, total: records.length };
+    target[index] = { ...records[index] };
+  }
+}
+
 async function activateLayout(rawData, sourceName, generation, startedAt) {
   if (Object.hasOwn(rawData || {}, 'units') && (typeof rawData.units !== 'string' || !['um', 'µm', 'μm'].includes(rawData.units.trim().toLowerCase()))) {
     throw codedError('E4003', "Viewer geometry requires micrometre units (um, µm or μm). Convert all XY coordinates, widths, extensions, bounding boxes and pin/instance geometry consistently; changing only the units label is insufficient. The current layout is kept.");
   }
   cancelPhysicalTrace(true);
   if (generation !== loadGeneration) return false;
-  // The display index decorates shape/instance records in place. Keep the input
-  // records and electrical layer evidence intact; polygon coordinates stay read-only.
-  const normalized = completeRoutingStack({
-    ...rawData,
-    shapes: Array.isArray(rawData.shapes) ? rawData.shapes.map((shape) => ({ ...shape })) : rawData.shapes,
-    instances: Array.isArray(rawData.instances) ? rawData.instances.map((instance) => ({ ...instance })) : rawData.instances,
-  });
-  if (!normalized.cell || !Array.isArray(normalized.shapes) || !Array.isArray(normalized.instances)) {
-    throw codedError('E9003', 'Unsupported layout JSON: expected cell, shapes, and instances');
+  const phases = { beforeActivateMs: Math.max(0, performance.now() - startedAt), ...(lastFetchTiming || {}) };
+  lastFetchTiming = null;
+  let phaseAt = performance.now();
+  const phase = (name) => { const now = performance.now(); phases[name] = (phases[name] || 0) + now - phaseAt; phaseAt = now; };
+  // Everything up to the commit below is prepared off to the side: the live layout stays intact (and
+  // is kept on cancel), and long passes run in slices so the page keeps painting and stays cancelable.
+  layoutBuilding = true;
+  try {
+    let shapes = rawData.shapes;
+    if (Array.isArray(rawData.shapes)) {
+      shapes = new Array(rawData.shapes.length);
+      if (!(await runBuildSliced(copyInputRecords(rawData.shapes, shapes), generation))) return false;
+    }
+    const normalized = completeRoutingStack({
+      ...rawData,
+      shapes,
+      instances: Array.isArray(rawData.instances) ? rawData.instances.map((instance) => ({ ...instance })) : rawData.instances,
+    });
+    if (!normalized.cell || !Array.isArray(normalized.shapes) || !Array.isArray(normalized.instances)) {
+      throw codedError('E9003', 'Unsupported layout JSON: expected cell, shapes, and instances');
+    }
+    phase('normalizeMs');
+    const bounds = computeBounds(normalized);
+    const indexSteps = buildLayoutIndexSteps(normalized);
+    let index = null;
+    const collectIndex = function* collectIndex() { index = yield* indexSteps; };
+    if (!(await runBuildSliced(collectIndex(), generation, `${normalized.cell} · `))) return false;
+    phase('indexMs');
+    showLoading(`Building GPU batches for ${normalized.cell}`);
+    await new Promise((resolve) => requestAnimationFrame(resolve));
+    if (generation !== loadGeneration) return false;
+    phaseAt = performance.now();
+    const resolvedMeta = computeLayerMeta(normalized.layers || []);
+    const plan = createBuildPlan(normalized, bounds, resolvedMeta.meta, resolvedMeta.fillColors);
+    if (!(await runBuildSliced(prepareRoutingRecords(plan), generation, `${normalized.cell} · `))) return false;
+    phase('prepareRoutingMs');
+    const viaGrid = automaticViaLodFor(normalized, resolvedMeta.meta);
+    const physical = physicalMode();
+    if (!(await runBuildSliced(prepareConnectorRecords(plan, viaGrid, physical), generation, `${normalized.cell} · `))) return false;
+    phase('prepareConnectorMs');
+    if (generation !== loadGeneration) return false;
+
+    // ---- commit: swap the scene in one synchronous step ----
+    currentData = normalized;
+    currentElectricalData = rawData;
+    viewHistory.length = 0;
+    if (byId('backViewBtn')) byId('backViewBtn').disabled = true;
+    if (byId('sceneGuide')) byId('sceneGuide').hidden = true;
+    if (byId('pinSearch')) byId('pinSearch').value = '';
+    currentSourceName = sourceName;
+    libraryLabel.textContent = `${rawData.cell} · ${rawData.library || 'layout file'}`;
+    libraryLabel.title = sourceName;
+    libraryLabel.classList.add('is-loaded');
+    loadLibraryBtn.textContent = 'Change source';
+    currentBounds = bounds;
+    layerVisibility = new Map(currentData.layers.map((layer) => [
+      normalizedLayerName(layer.name),
+      defaultLayerVisibility(layer),
+    ]));
+    rebuildLayerMeta();
+    currentIndex = index;
+    searchIndex = buildSearchIndex(currentIndex);
+    if (findInput) { findInput.disabled = false; findInput.value = ''; }
+    closeFindResults();
+    selectedHierarchyPaths = new Set();
+    selectedNetKeys = new Set();
+    selectedInstancePath = '';
+    selectedRenderRecord = null;
+    highlightedMasterKey = '';
+    highlightedMasterPaths = new Set();
+    if (hierarchyDepthInput) {
+      hierarchyDepthInput.max = String(currentIndex.maxDepth);
+      hierarchyDepthInput.value = String(Math.min(currentIndex.maxDepth, 3));
+    }
+    phase('searchIndexMs');
+    const buildStartedAt = performance.now();
+    window.clearTimeout(fastModeTimer);
+    fastMode = false;
+    focusDim = false;
+    extensionHooks.layoutCleared(); // extension-host hook: drop per-layout overlays before the scene is rebuilt
+    clearLayoutScene();
+    phase('clearSceneMs');
+    commitRoutingPlan(plan);
+    phase('commitRoutingMs');
+    applyAutomaticViaLod();
+    if (viaMergeSize() !== viaGrid || physicalMode() !== physical) {
+      runBuildSync(prepareConnectorRecords(plan, viaMergeSize(), physicalMode()));
+    }
+    commitConnectorPlan(plan);
+    phase('commitConnectorMs');
+    buildInstanceGeometry();
+    commitLayerTransformsQuietly();
+    rebuildPinMarkers();
+    forceFullColorRefresh = false;
+    lastColorBaseMode = 'normal';
+    emphasizedRecords = new Set();
+    cachedVisibleRecords = -1;
+    rebuildGridAndAxes();
+    if (controls.autoRotate) beginFastMode();
+    phase('commitMs');
+    lastGeometryBuildMs = performance.now() - buildStartedAt + (phases.prepareRoutingMs || 0) + (phases.prepareConnectorMs || 0);
+    lastLoadMs = performance.now() - startedAt;
+    updateLayerPanel();
+    updateHighlightOptions();
+    updateHierarchyPanel();
+    updateNetPanel();
+    updateMaterialState();
+    updateStats();
+    updateInspector();
+    fitCamera();
+    hideLoading();
+    phase('panelsMs');
+    schedulePickIndexWarmup();
+    phases.totalMs = performance.now() - startedAt;
+    phases.startedAt = startedAt;
+    phases.finishedAt = performance.now();
+    Object.keys(loadPhases).forEach((key) => delete loadPhases[key]);
+    Object.assign(loadPhases, phases);
+    window.__VL3D_APP_BOOTING = false;
+    setPhysicalTraceStatus(physicalMode() ? 'Select a pin to trace connected geometry.' : 'Named nets follow exported electrical metadata.');
+    extensionHooks.layoutLoaded(); // extension-host hook: 'layout:loaded'
+    requestRender();
+    return true;
+  } finally {
+    layoutBuilding = false;
   }
-  const bounds = computeBounds(normalized);
-  const index = buildLayoutIndex(normalized);
-  showLoading(`Building GPU batches for ${normalized.cell}`);
-  await new Promise((resolve) => requestAnimationFrame(resolve));
-  if (generation !== loadGeneration) return false;
-  currentData = normalized;
-  currentElectricalData = rawData;
-  viewHistory.length = 0;
-  if (byId('backViewBtn')) byId('backViewBtn').disabled = true;
-  if (byId('sceneGuide')) byId('sceneGuide').hidden = true;
-  if (byId('pinSearch')) byId('pinSearch').value = '';
-  currentSourceName = sourceName;
-  libraryLabel.textContent = `${rawData.cell} · ${rawData.library || 'layout file'}`;
-  libraryLabel.title = sourceName;
-  libraryLabel.classList.add('is-loaded');
-  loadLibraryBtn.textContent = 'Change source';
-  currentBounds = bounds;
-  layerVisibility = new Map(currentData.layers.map((layer) => [
-    normalizedLayerName(layer.name),
-    defaultLayerVisibility(layer),
-  ]));
-  rebuildLayerMeta();
-  currentIndex = index;
-  searchIndex = buildSearchIndex(currentIndex);
-  if (findInput) { findInput.disabled = false; findInput.value = ''; }
-  closeFindResults();
-  selectedHierarchyPaths = new Set();
-  selectedNetKeys = new Set();
-  selectedInstancePath = '';
-  selectedRenderRecord = null;
-  highlightedMasterKey = '';
-  highlightedMasterPaths = new Set();
-  if (hierarchyDepthInput) {
-    hierarchyDepthInput.max = String(currentIndex.maxDepth);
-    hierarchyDepthInput.value = String(Math.min(currentIndex.maxDepth, 3));
+}
+
+// Connector groups were prepared at the Z scale of the moment; if the slider moved while a load was
+// being prepared, bring their transforms to the current value (same rule as commitLayerTransforms).
+function commitLayerTransformsQuietly() {
+  for (const [layer, group] of connectorLayerGroups) {
+    const baseSpan = group.userData.baseSpan;
+    const span = connectorSpan(layer);
+    if (!baseSpan) continue;
+    const baseHeight = Math.max(0.01, baseSpan.top - baseSpan.bottom);
+    const height = Math.max(0.01, span.top - span.bottom);
+    const scaleY = height / baseHeight;
+    group.scale.y = scaleY;
+    group.position.y = (span.bottom + height / 2) - (baseSpan.bottom + baseHeight / 2) * scaleY;
   }
-  const buildStartedAt = performance.now();
-  window.clearTimeout(fastModeTimer);
-  fastMode = false;
-  focusDim = false;
-  extensionHooks.layoutCleared(); // extension-host hook: drop per-layout overlays before the scene is rebuilt
-  clearLayoutScene();
-  buildRoutingGeometry();
-  applyAutomaticViaLod();
-  buildConnectorGeometry();
-  buildInstanceGeometry();
-  rebuildPinMarkers();
-  forceFullColorRefresh = false;
-  lastXrayColorMode = false;
-  lastDimColorMode = false;
-  styledColorRecords.clear();
-  rebuildGridAndAxes();
-  if (controls.autoRotate) beginFastMode();
-  lastGeometryBuildMs = performance.now() - buildStartedAt;
-  lastLoadMs = performance.now() - startedAt;
-  updateLayerPanel();
-  updateHighlightOptions();
-  updateHierarchyPanel();
-  updateNetPanel();
-  updateMaterialState();
-  updateStats();
-  updateInspector();
-  fitCamera();
-  hideLoading();
-  window.__VL3D_APP_BOOTING = false;
-  setPhysicalTraceStatus(physicalMode() ? 'Select a pin to trace connected geometry.' : 'Named nets follow exported electrical metadata.');
-  extensionHooks.layoutLoaded(); // extension-host hook: 'layout:loaded'
-  requestRender();
-  return true;
 }
 
 function bindEvents() {
@@ -4519,10 +5468,12 @@ function bindEvents() {
   legendAllBtn?.addEventListener('click', () => setAllLayersVisible(true));
   legendNoneBtn?.addEventListener('click', () => setAllLayersVisible(false));
   instancesToggle?.addEventListener('change', () => {
+    cachedVisibleRecords = -1;
     instanceRoot.visible = instancesToggle.checked;
     requestRender();
   });
   routingToggle?.addEventListener('change', () => {
+    cachedVisibleRecords = -1;
     routingRoot.visible = routingToggle.checked;
     connectorRoot.visible = routingToggle.checked;
     extensionHooks.layersChanged(); // extension-host hook
@@ -4645,6 +5596,12 @@ function bindEvents() {
 }
 
 function applyTheme() {
+  overlayDirty = true;
+  // Outline brightness is a uniform on every outline material (it used to be refreshed only by the
+  // next wireframe/edge-detail change, so instanced outlines kept the previous theme's multiplier).
+  for (const edgeObject of edgeObjects) {
+    if (edgeObject.material?.uniforms?.multiplier) edgeObject.material.uniforms.multiplier.value = currentTheme().edgeMultiplier;
+  }
   const light = themeSelect?.value === 'light';
   document.body.classList.toggle('light-theme', light);
   renderer.setClearColor(currentTheme().background, 1);

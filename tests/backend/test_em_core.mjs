@@ -183,6 +183,18 @@ function loadExample(name) {
   assert.ok((near(auto.ports[0], 'P1') && near(auto.ports[1], 'P2')) || (near(auto.ports[0], 'P2') && near(auto.ports[1], 'P1')), JSON.stringify(auto.ports));
   const autoResult = em.analyzeCoil(own, example.layers, auto.ports, { targetUnknowns: 20000 });
   assert.ok(Math.abs(autoResult.resistanceOhm / result.resistanceOhm - 1) < 0.05);
+  // Packed transfer to the worker keeps the shapes and the recognition result.
+  const packer = em.createShapePacker();
+  for (const shape of example.shapes) packer.add({ ...shape, group: shape.layer === 'M1' ? 'X/GUARD' : '' });
+  const packed = packer.finish();
+  assert.ok(packed.meta instanceof Int32Array && packed.coords instanceof Float64Array);
+  const unpacked = em.unpackShapes(packed);
+  assert.equal(unpacked.length, example.shapes.length);
+  assert.deepEqual(unpacked[0].footprints, example.shapes[0].footprints);
+  assert.equal(unpacked.find((shape) => shape.layer === 'M1').hierPath, 'X/GUARD');
+  const again = em.recognizeCoils({ shapes: unpacked, layers: example.layers, pins: example.pins });
+  assert.deepEqual(again.map((c) => [c.shapeIndices.slice().sort(), c.ports.map((p) => p.name)]), coils.map((c) => [c.shapeIndices.slice().sort(), c.ports.map((p) => p.name)]));
+  assert.ok(again.stats.groups >= 2 && again.stats.screened >= 1);
   // Device metadata wins over the heuristic.
   const devices = [{ hierPath: 'OCT_IND/SPIRAL', kind: 'inductor', cell: 'SPIRAL', bbox: null }];
   const fromDevice = em.recognizeCoils({ shapes: example.shapes, layers: example.layers, pins: example.pins, devices });

@@ -195,6 +195,18 @@ try {
   assert.equal(typeof pick.shapeIndex, 'number', `pick hit a shape: ${JSON.stringify(pick)}`);
   assert.ok(pick.point && Number.isFinite(pick.point.zUm), 'pick reports a layout point');
 
+  // hover: payload over a shape, null once when leaving geometry.
+  await page.evaluate(() => { window.__hover = []; window.__offHover = window.VL3D.on('hover', (payload) => window.__hover.push(payload)); });
+  await page.mouse.move(target.x, target.y);
+  await page.waitForFunction(() => window.__hover.some((entry) => entry && Number.isInteger(entry.shapeIndex)), undefined, { timeout: 10000 });
+  const hovered = await page.evaluate(() => window.__hover.find((entry) => entry && Number.isInteger(entry.shapeIndex)));
+  assert.equal(hovered.shapeIndex, pick.shapeIndex, 'hover reports the shape under the pointer');
+  assert.ok(Number.isFinite(hovered.clientX) && hovered.button === null && hovered.pickMs < 50, JSON.stringify(hovered));
+  const viewportBox = await page.locator('#viewport').boundingBox();
+  await page.mouse.move(viewportBox.x + 6, viewportBox.y + 6);
+  await page.waitForFunction(() => window.__hover.at(-1) === null, undefined, { timeout: 10000 });
+  await page.evaluate(() => window.__offHover());
+
   // camera.ray through the clicked pixel meets the shape's top face inside its footprint; camera.object().
   const rayCheck = await page.evaluate(({ x, y, index }) => {
     const api = window.VL3D;

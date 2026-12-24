@@ -36,6 +36,8 @@
     "tools/STREAM_IMPORT.md",
     "tools/build_release.mjs",
     "tools/build_stress_layout.py",
+    "tools/make_stress_layout.py",
+    "tools/bench_viewer.mjs",
     "tools/convert_layout_tsv.py",
     "tools/error_catalog.mjs",
     "tools/export_layouts.sh",
@@ -68,6 +70,7 @@
     "tools/make_example_inductor.py",
     "tools/test_release.mjs",
     "public/src/geometry.js",
+    "public/src/layout-worker.js",
     "tools/trace_service.mjs",
     "tools/trace_rules.py",
     "public/src/trace-client.js",
@@ -119,7 +122,8 @@
     "test:trace:browser": "node tests/backend/test_physical_trace_browser.mjs",
     "test:ux:browser": "node tests/backend/test_viewer_ux_browser.mjs",
     "test:extensions:browser": "node tests/backend/test_extension_api_browser.mjs",
-    "test:em:browser": "node tests/backend/test_em_field_browser.mjs"
+    "test:em:browser": "node tests/backend/test_em_field_browser.mjs",
+    "bench:viewer": "node tools/bench_viewer.mjs"
   },
   "devDependencies": {
     "playwright-core": "^1.55.0"

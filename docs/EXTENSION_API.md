@@ -172,7 +172,7 @@ is loaded. API objects are frozen; event handlers run inside `try/catch`.
 | `layout:cleared` | `{}` | before the next layout replaces the current one; per-layout overlays are already gone |
 | `selection:changed` | `{ selection }` | nets, modules, pin or physical-trace result changed (same object as `selection.get()`) |
 | `pick` | `{ shapeIndex, layer, netKey, hierPath, point:{x,y,zUm}, button, shiftKey, altKey, ctrlKey, pin, clientX, clientY, pickMs }` | click without drag on the canvas (left or right button). Hit fields are `null` on empty space; `pin` is set when the click selected a pin marker; `clientX/clientY` are the pointer position (pass them to `camera.ray()` to hit your own 3D objects) |
-| `hover` | — | reserved; not emitted in v1 |
+| `hover` | same as `pick` (`button: null`, `pin: null`), or `null` | the pointer moves over geometry (at most 30 per second, latest position wins); `null` once when it leaves geometry or the canvas, or when the motion preview starts. Not emitted while dragging or during camera flights. The canvas `pointermove` listener exists only while somebody subscribes, so the event costs nothing otherwise; each update is one grid-indexed pick (well under a millisecond) |
 | `layers:changed` | `{}` | layer visibility or the Wires switch changed (coalesced per task) |
 | `view:changed` | `{ zScale, style, theme }` | Z scale (also during slider preview), render style or theme changed; re-place your 3D objects. `zScale` is world units per µm (the `×` value shown next to the slider) |
 | `camera:changed` | `{}` | camera moved; at most every 100 ms plus a trailing call |
@@ -218,7 +218,7 @@ is loaded. API objects are frozen; event handlers run inside `try/catch`.
 | `selection.selectInstance(hierPath, { fly? })`, `selection.clear()` | |
 | `extensions.list()` | `[{ id, name, version, builtin, hasBackend }]` of active extensions (also on `window.VL3D`) |
 | `extensions.get(id)` | what that extension's `activate(api)` returned, or its exported `handle` when `activate` returned nothing; `undefined` for unknown or failed extensions. This is how extensions and scripts talk to each other |
-| `trace.physical({ pin?, shapeIndex?, scope?, signal? })` | promise of `{ status, shapeIndices, diagnostics:{ reason, warnings, seedComponentCount } }` from the local trace engine. Does not change the viewer's selection. `scope: 'selection'` limits it to the selected modules |
+| `trace.physical({ pin?, shapeIndex?, scope?, signal? })` | promise of `{ status, shapeIndices, diagnostics:{ reason, warnings, seedComponentCount } }` from the local trace engine. Does not change the viewer's selection. `scope: 'selection'` limits it to the selected modules. For layouts served by the local server the request carries only the layout key and the server traces its own copy of the file, so the layout size is not limited by the 64 MiB request body; files opened in the browser are sent inline as before |
 | `camera.get()` | `{ position:[x,y,z], target:[x,y,z] }` (world) |
 | `camera.set({ position, target }, { animate? })` | instant; remembered for *Back view* |
 | `camera.flyTo({ bbox?, zUm? }, { padding?, animate? })` | `padding` is the fraction of the box added in total (0.2 = 10 % each side); `animate` defaults to `true` |
@@ -265,7 +265,7 @@ render styles work.
 
 ### Not in v1
 
-* `hover` events (reserved type), `deactivate()` calls, animated `camera.set`.
+* `deactivate()` calls, animated `camera.set`.
 * Per-shape opacity for `shapeColors` / `shapeScalars` (colours only).
 * A scene depth texture or render-pass hook for extensions (use depth-tested overlay materials).
 
@@ -282,7 +282,11 @@ render styles work.
 
 * With no extension listening, hooks return immediately: event payloads are built only when a
   listener exists, label placement runs only when labels exist and the camera moved, and `pick`
-  raycasts only when somebody listens to it.
+  runs only when somebody listens to it. It uses the viewer's per-layer grid index (cost follows
+  the cells under the cursor, well under a millisecond on 100 000+ shapes) and reports the same
+  shape, layer, net, hierarchy path and point as an exact ray cast against the drawn geometry.
+* A colour layer recolours only the shapes it names (plus the viewer's own highlighted shapes);
+  everything else is one typed-array fill per draw batch, also when `dimOthers` is set.
 * `shapeScalars` fills two typed arrays and asks the viewer for one colour pass. On a software
   renderer (SwiftShader, no GPU) colouring 100 000 shapes takes about 35–60 ms including the
   viewer's colour pass; the host part alone is about 10–30 ms in Node.
@@ -305,7 +309,7 @@ Details worth knowing when you write an extension:
 
 1. `layout.data()` returns the raw layout as loaded; the viewer's normalised copy is the new
    `layout.viewData()`. Shape indices are the same in both.
-2. `hover` is accepted by `on()` but never emitted in v1.
+2. `hover` is emitted with the `pick` payload and `null` on leaving geometry.
 3. `pick` adds `ctrlKey` (also true for Meta), `pin` and `pickMs`; hit fields are `null` on empty
    space; it fires for left and right clicks without drag.
 4. `selection.get()` adds `shapeIndex` when a single shape record is selected; `traceStatus` also

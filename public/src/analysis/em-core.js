@@ -1381,28 +1381,42 @@ export function choosePorts(net, pins) {
 }
 
 // Describe one conductor group as a coil: geometry stats, confidence, ports.
-export function describeCoil(shapes, layers, pins, { source = 'heuristic', label = '' } = {}) {
-  const stats = analyzeCoilGeometry(shapes, layers);
+// Heuristic score of a conductor group from its geometry alone (no grids).
+export function coilScore(shapes, layers, options = {}) {
+  const stats = analyzeCoilGeometry(shapes, layers, options);
   if (!stats) return null;
   const byName = layerMap(layers);
   const thickest = Math.max(1e-9, ...(layers || []).filter(isMetalLayer).map(layerThicknessUm));
-  const { confidence, reasons } = scoreCoil(stats, layerThicknessUm(byName.get(upperName(stats.mainLayer))) / thickest);
+  return { stats, ...scoreCoil(stats, layerThicknessUm(byName.get(upperName(stats.mainLayer))) / thickest) };
+}
+
+// `minConfidence`: heuristic groups scoring below it return null before the
+// (comparatively expensive) port search.
+export function describeCoil(shapes, layers, pins, { source = 'heuristic', label = '', minConfidence = 0 } = {}) {
+  const scored = coilScore(shapes, layers);
+  if (!scored) return null;
+  const { stats, confidence, reasons } = scored;
+  if (source === 'heuristic' && confidence < minConfidence) return null;
   const coarse = buildConductorGrid(shapes, layers, { h: Math.max(stats.sizeUm / 160, chooseCellSize(shapes, layers, { target: 6000, maxUnknowns: 12000 })) });
   const candidates = pinsForShapes(shapes, pins);
+  const ends = coarse.n ? autoPorts(coarse) : [];
   let ports = coarse.n ? choosePorts(coarse, candidates) : null;
-  if (!ports && coarse.n) ports = autoPorts(coarse);
+  if (!ports && coarse.n) ports = ends;
   return {
     label, source, confidence: source === 'heuristic' ? confidence : Math.max(confidence, 0.95), reasons,
     shapeIndices: shapes.map((s) => s.index), layers: stats.layers, mainLayer: stats.mainLayer,
     center: stats.center, bbox: unionBBox(shapes), outerUm: stats.outerUm, innerUm: stats.innerUm,
     turns: stats.turns, closedLoop: stats.closedLoop, fill: stats.fill, coverage: stats.coverage,
-    ports: ports || [], extraPins: candidates.filter((p) => !(ports || []).includes(p)),
+    ports: ports || [], extraPins: candidates.filter((p) => !(ports || []).includes(p)), autoPorts: ends,
   };
 }
 
 // Find inductors/transformer windings. `shapes` follow api.layout.shapes();
 // `devices` follow api.layout.devices(); `pins` follow api.layout.pins().
-export function recognizeCoils({ shapes, layers, devices = [], pins = [], topMetals = 3, minSizeUm = 15, minConfidence = 0.5 } = {}) {
+// `onProgress(done, total)` is called while the heuristic groups are scored.
+// Groups are screened on a coarse raster first; only those that could still
+// reach `minConfidence` get the full analysis.
+export function recognizeCoils({ shapes, layers, devices = [], pins = [], topMetals = 3, minSizeUm = 15, minConfidence = 0.5, onProgress = null } = {}) {
   const byName = layerMap(layers);
   const conductor = (shape) => {
     const layer = byName.get(upperName(shape.layer));
@@ -1428,19 +1442,29 @@ export function recognizeCoils({ shapes, layers, devices = [], pins = [], topMet
   }
   const allowed = topConductorLayers(layers, topMetals);
   const candidates = shapes.filter((s) => allowed.has(upperName(s.layer)) && !claimed.has(s.index));
-  for (const group of connectedComponents(candidates, layers)) {
-    const members = group.map((i) => candidates[i]);
+  const groups = connectedComponents(candidates, layers);
+  let screened = 0;
+  for (let g = 0; g < groups.length; g += 1) {
+    if (onProgress && g % 256 === 0) onProgress(g, groups.length);
+    const members = groups[g].map((i) => candidates[i]);
     const metal = members.filter((s) => isMetalLayer(byName.get(upperName(s.layer))));
     if (!metal.length) continue;
     const b = unionBBox(metal);
     if (Math.max(b.max[0] - b.min[0], b.max[1] - b.min[1]) < minSizeUm) continue;
-    const coil = describeCoil(members, layers, pins, { source: 'heuristic' });
+    // Coarse screen (no closed-loop penalty: narrow gaps close up at low resolution).
+    const quick = coilScore(members, layers, { cellsAcross: 64, rays: 36 });
+    const loopPenalty = quick?.stats.closedLoop ? 0.6 : 0;
+    if (!quick || quick.confidence + loopPenalty < minConfidence) continue;
+    screened += 1;
+    const coil = describeCoil(members, layers, pins, { source: 'heuristic', minConfidence });
     if (!coil || coil.confidence < minConfidence) continue;
     coil.kind = 'inductor';
     coils.push(coil);
   }
+  if (onProgress) onProgress(groups.length, groups.length);
   coils.sort((a, b) => b.confidence - a.confidence || (b.outerUm || 0) - (a.outerUm || 0));
   coils.forEach((coil, k) => { if (!coil.label) coil.label = `Coil ${k + 1} (${coil.mainLayer}, ${coil.outerUm.toFixed(0)} um)`; });
+  coils.stats = { candidates: candidates.length, groups: groups.length, screened };
   return coils;
 }
 
@@ -1513,4 +1537,58 @@ export function affectedShapes(spec, magnitude, shapes, layers, { exclude = new 
   }
   rows.sort((p, q) => q.peakT - p.peakT);
   return rows;
+}
+
+// ---------------------------------------------------------------------------
+// Compact transfer of shapes to a worker
+// ---------------------------------------------------------------------------
+
+// Incremental packer: add({ index, layer, footprints, holes?, group? }) then
+// finish() -> { meta: Int32Array, coords: Float64Array, layers: string[],
+// groups: string[] } with transferable buffers. `group` is an optional string
+// (e.g. a device path) carried per shape as `hierPath`.
+export function createShapePacker() {
+  const meta = []; const coords = []; const layerIds = new Map(); const groupIds = new Map([['', 0]]);
+  const id = (map, key) => { if (!map.has(key)) map.set(key, map.size); return map.get(key); };
+  return {
+    add(shape) {
+      const rings = [...(shape.footprints || []).map((r) => [0, r]), ...(shape.holes || []).map((r) => [1, r])].filter(([, r]) => r && r.length >= 3);
+      if (!rings.length) return;
+      meta.push(shape.index, id(layerIds, String(shape.layer || '').toUpperCase()), id(groupIds, shape.group || ''), rings.length);
+      for (const [hole, ring] of rings) {
+        meta.push(hole, ring.length);
+        for (const point of ring) coords.push(Number(point[0]), Number(point[1]));
+      }
+    },
+    finish() {
+      return { meta: Int32Array.from(meta), coords: Float64Array.from(coords), layers: [...layerIds.keys()], groups: [...groupIds.keys()] };
+    },
+  };
+}
+
+export function unpackShapes({ meta, coords, layers, groups }) {
+  const shapes = [];
+  let c = 0;
+  for (let i = 0; i < meta.length;) {
+    const index = meta[i]; const layer = layers[meta[i + 1]]; const group = groups[meta[i + 2]]; const rings = meta[i + 3];
+    i += 4;
+    const footprints = []; const holes = [];
+    const bbox = { min: [Infinity, Infinity], max: [-Infinity, -Infinity] };
+    for (let r = 0; r < rings; r += 1) {
+      const hole = meta[i]; const count = meta[i + 1];
+      i += 2;
+      const ring = new Array(count);
+      for (let k = 0; k < count; k += 1) {
+        const x = coords[c++]; const y = coords[c++];
+        ring[k] = [x, y];
+        if (!hole) {
+          if (x < bbox.min[0]) bbox.min[0] = x; if (y < bbox.min[1]) bbox.min[1] = y;
+          if (x > bbox.max[0]) bbox.max[0] = x; if (y > bbox.max[1]) bbox.max[1] = y;
+        }
+      }
+      (hole ? holes : footprints).push(ring);
+    }
+    shapes.push({ index, layer, hierPath: group, bbox, footprints, ...(holes.length ? { holes } : {}) });
+  }
+  return shapes;
 }
