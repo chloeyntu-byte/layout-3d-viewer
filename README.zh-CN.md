@@ -19,6 +19,8 @@
 - pin 标签保留原名，并显示层、figure 编号和实例路径；*Locate pin*、*Fit routes*、*Module*、*Back* 是互相独立的视角操作。
 - 原生 Tk/OpenGL 桌面客户端和浏览器客户端（`public/`）使用同一组配色；三维视图截图可保存为 PNG 或复制到剪贴板（Linux 需要 `wl-copy` 或 `xclip`）。
 - 可嵌入其他 Tk 程序的三维预览（输入多边形、过孔和 pin，输出带 pin 标签的三维视图），见 [docs/EMBEDDING.md](docs/EMBEDDING.md)。
+- 浏览器客户端的扩展接口：其他工具可读取版图和层叠、按数值给图形着色并显示色标、添加三维叠加物、标签、面板和按钮，并经本地服务器访问自己的后端（`vl3d web --extension DIR`），见 [docs/EXTENSION_API.md](docs/EXTENSION_API.md)。
+- 内置 *EM field* 叠加层（浏览器）：识别电感和变压器线圈，按给定频率标出各金属层的趋肤深度、t/δ 和 R_ac/R_dc，并以三维等值壳、体渲染或带等高线的切面显示静磁近似下的磁场分布，列出落在强场区内的邻近图形，见 [docs/EM_OVERLAY.md](docs/EM_OVERLAY.md)。
 - 可选的 OA 流程：选择 OA 库并直接打开 cell（需要你自己的 Cadence 环境，见下）。
 
 ## 截图
@@ -76,6 +78,7 @@ OA 库只读打开，结果缓存在 `$XDG_CACHE_HOME/vl3d`。OA 模式拒绝以
 ./bin/vl3d setup [--write] [--native --install] [--library PATH]
 ./bin/vl3d gui [--no-oa] [--root PATH] [--config FILE]     # 原生客户端
 ./bin/vl3d web [--no-oa] [--host HOST] [--port PORT]        # 浏览器客户端
+./bin/vl3d web --extension examples/extension-hello          # 挂载一个扩展后启动浏览器客户端
 python3 tools/import_stream_layout.py chip.gds --output chip.json --library STREAM --top TOP
 python3 tools/make_example_inductor.py [output.json]
 npm test                                                     # 单元与集成测试（不需要 EDA 工具）

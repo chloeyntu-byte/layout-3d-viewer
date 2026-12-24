@@ -1,0 +1,37 @@
+// Web Worker for the EM overlay: coil current solve and Biot-Savart volumes.
+// Stateless: every request carries its inputs, so the client can terminate a
+// stale job and start a fresh worker at any time.
+import { analyzeCoil, fieldVolume, volumeElements } from '../../analysis/em-core.js';
+
+self.onmessage = (event) => {
+  const message = event.data || {};
+  const { job, key } = message;
+  try {
+    if (message.type === 'analyze') {
+      const result = analyzeCoil(message.shapes, message.layers, message.ports, message.options || {});
+      const { elements, cells } = result;
+      self.postMessage({ type: 'analysis', job, key, elements, cells, summary: summarize(result) }, [elements.buffer, cells.buffer]);
+    } else if (message.type === 'volume') {
+      let last = 0;
+      const sources = message.cells ? volumeElements(message.cells, message.spec, { maxCount: message.maxSources || null }) : message.elements;
+      const field = fieldVolume(sources, message.spec, {
+        onProgress: (fraction) => {
+          if (fraction - last < 0.1 && fraction < 1) return;
+          last = fraction;
+          self.postMessage({ type: 'progress', job, key, fraction });
+        },
+      });
+      self.postMessage({ type: 'volume', job, key, level: message.level, field }, [field.buffer]);
+    }
+  } catch (error) {
+    self.postMessage({ type: 'error', job, key, message: String(error?.message || error), code: error?.code || 'EM-WORKER' });
+  }
+};
+
+export function summarize(result) {
+  return {
+    resistanceOhm: result.resistanceOhm, inductanceH: result.inductanceH, unknowns: result.unknowns,
+    cellUm: result.cellUm, iterations: result.iterations, residual: result.residual,
+    blockCells: result.blockCells, elementCount: result.elements.length / 7, timingsMs: result.timingsMs,
+  };
+}

@@ -30,6 +30,8 @@ from pdk_profile import (
     metal_number_from_name,
     profile_preferences,
     select_profile,
+    electrical_layer_properties,
+    profile_stack_metadata,
     via_pair_from_name,
 )
 
@@ -1012,6 +1014,7 @@ def convert_tsv(path, output_dir, limits, expected_identity=None, profile_regist
             "height": 0.35,
             "purposes": purpose_classes,
         })
+        layers[-1].update(electrical_layer_properties(info))
 
     apply_connectivity_metadata(layers, scoped_via_definitions(via_definitions, technology_library),
                                 layer_context["selectedProfile"])
@@ -1093,6 +1096,7 @@ def convert_tsv(path, output_dir, limits, expected_identity=None, profile_regist
             "viaDefinitions": via_definitions,
             "layerDefinitions": technology_layers,
             "diagnostics": profile_diagnostics,
+            **profile_stack_metadata(layer_context.get("selectedProfile")),
         },
         "bbox": total_bbox,
         "sourceShapeCount": source_shape_count,

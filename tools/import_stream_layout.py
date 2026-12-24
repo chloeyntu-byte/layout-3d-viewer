@@ -28,7 +28,7 @@ if _TOOLS_DIRECTORY not in sys.path:
     sys.path.insert(0, _TOOLS_DIRECTORY)
 from layout_units import validate_viewer_units
 from pdk_profile import (classify_layer, load_registry, is_non_conductive_purpose,
-                         is_non_conductive_layer_name)
+                         is_non_conductive_layer_name, ELECTRICAL_PROPERTY_KEYS, profile_stack_metadata)
 
 
 PALETTE = (
@@ -197,6 +197,9 @@ def profile_payload(payload, contents, source_file, selection, source_kind):
         "selection": selection,
         "sourceKind": source_kind,
     }
+    stack_metadata = profile_stack_metadata(payload)
+    if stack_metadata:
+        descriptor["technologyStack"] = stack_metadata
     return {
         "id": descriptor["id"],
         "sourceFile": source_file,
@@ -251,7 +254,10 @@ def stream_technology_metadata(descriptor, profile_descriptor=None):
         "layerMap": descriptor,
     }
     if profile_descriptor:
-        result["pdkProfile"] = profile_descriptor
+        descriptor_copy = dict(profile_descriptor)
+        # Dielectric/substrate values of the selected profile belong to the layout technology itself.
+        result.update(descriptor_copy.pop("technologyStack", None) or {})
+        result["pdkProfile"] = descriptor_copy
     return result
 
 
@@ -517,6 +523,10 @@ def rectangle_points(points):
     ) == set((x, y) for x in xs for y in ys)
 
 
+# Text labels copied into the optional top-level `labels` array (docs/LAYOUT_JSON.md).
+MAX_STREAM_LABELS = 200000
+
+
 def mapping_for(mapping, layer_number, datatype):
     return mapping.get("%d/%d" % (layer_number, datatype),
                        mapping.get("%d:%d" % (layer_number, datatype),
@@ -556,7 +566,7 @@ def normalized_stream_mapping(mapping):
                               and info.get("routing") is True)
         if (is_non_conductive_layer_name(name, explicit_conductor=explicit_conductor)
                 or is_non_conductive_purpose(metadata.get("purpose"))
-                or info.get("kind") in ("active", "substrate", "auxiliary")):
+                or info.get("kind") in ("active", "substrate", "auxiliary", "marker")):
             info.update({"routing": False, "defaultVisible": False})
         result[key] = info
     metals = {}
@@ -853,6 +863,8 @@ class GdstkImporter(object):
         self.max_depth_reached = 0
         self.instance_serials = {}
         self.used_instance_names = {}
+        self.labels = []
+        self.labels_truncated = False
 
     def select_top(self):
         top_cells = sorted(self.layout.top_level(), key=lambda cell: cell.name)
@@ -920,7 +932,7 @@ class GdstkImporter(object):
                 "upperLayers": metadata.get("upperLayers", []),
                 "connectivitySource": metadata.get("connectivitySource", "name-inference"),
             }
-            for field in ("metal", "lowerMetal", "upperMetal", "zBottomUm", "zTopUm", "approximate"):
+            for field in ("metal", "lowerMetal", "upperMetal", "zBottomUm", "zTopUm", "approximate") + ELECTRICAL_PROPERTY_KEYS:
                 if field in metadata:
                     self.layers[(layer_number, datatype)][field] = metadata[field]
             if not mapping_present:
@@ -988,7 +1000,39 @@ class GdstkImporter(object):
         self.shapes.append(record)
         self.layer_shape_counts[layer["name"]] = self.layer_shape_counts.get(layer["name"], 0) + 1
 
+    def label_layer(self, layer_number, datatype):
+        """Resolved layer name of a text label, or the raw "layer/datatype" when it is unmapped."""
+        known = self.layers.get((layer_number, datatype))
+        if known is not None and known.get("metadataSource") == "layer-map":
+            return known["name"], True
+        mapped = mapping_for(self.layer_map, layer_number, datatype)
+        if isinstance(mapped, str) and mapped.strip():
+            return mapped.strip(), True
+        if isinstance(mapped, dict) and str(mapped.get("name") or "").strip():
+            return str(mapped["name"]).strip(), True
+        return "%d/%d" % (layer_number, datatype), False
+
+    def emit_labels(self, cell, path, transform):
+        for label in getattr(cell, "labels", []) or []:
+            if len(self.labels) >= MAX_STREAM_LABELS:
+                self.labels_truncated = True
+                return
+            layer_number, datatype = int(label.layer), int(label.texttype)
+            name, mapped = self.label_layer(layer_number, datatype)
+            world = affine_apply(transform, label.origin)
+            self.labels.append({
+                "text": str(label.text),
+                "layer": name,
+                "x": compact_number(world[0] * self.unit_to_microns),
+                "y": compact_number(world[1] * self.unit_to_microns),
+                "hierPath": path,
+                "mapped": mapped,
+                "layerNumber": layer_number,
+                "datatype": datatype,
+            })
+
     def emit_cell_shapes(self, cell, path, transform):
+        self.emit_labels(cell, path, transform)
         for polygon in cell.polygons:
             if self.truncated:
                 return
@@ -1137,6 +1181,9 @@ class GdstkImporter(object):
             "connectionsEmitted": 0,
             "unsupportedShapesSkipped": self.unsupported_shapes,
             "cyclesSkipped": self.cycles_skipped,
+            "labelsEmitted": len(self.labels),
+            "labelsTruncated": self.labels_truncated,
+            "maxLabels": MAX_STREAM_LABELS,
             "unclassifiedLayerCount": len(unclassified),
             "warningCount": len(warnings),
         }
@@ -1170,6 +1217,7 @@ class GdstkImporter(object):
             "instances": self.instances,
             "pins": [],
             "connections": [],
+            "labels": self.labels,
             "netlistStatus": {
                 "available": False,
                 "reason": "GDSII/OASIS geometry streams do not contain authoritative OA net, terminal, or pin connectivity",
@@ -1362,7 +1410,7 @@ def apply_inferred_profile_to_payload(payload, mapping, descriptor, detection):
         for field in (
             "metal", "lowerMetal", "upperMetal", "lowerLayer", "upperLayer", "lowerLayers", "upperLayers", "connectivitySource",
             "zBottomUm", "zTopUm", "approximate",
-        ):
+        ) + ELECTRICAL_PROPERTY_KEYS:
             if field in metadata:
                 layer[field] = metadata[field]
         mapped_count += 1

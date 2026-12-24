@@ -232,6 +232,12 @@ Configuration priority is: command line -> `VL3D_*` environment -> user XDG conf
 - **Cause:** The in-memory library token expired, was evicted, or belongs to an earlier server process.
 - **Recommended action:** Use Load Library again; saved paths remain available but session tokens are intentionally not persisted.
 
+### VL3D-E2024 (E2024) - Extension mount is invalid
+
+- **Severity:** warning
+- **Cause:** A mounted extension directory is missing, has no valid vl3d-extension.json, escapes its directory, declares an unsupported apiVersion, or repeats an id that is already mounted.
+- **Recommended action:** Fix the reported manifest field or path, then restart `vl3d web --extension DIR`; other extensions and the viewer keep working.
+
 ## VL3D-E3xxx - OpenAccess
 
 ### VL3D-E3001 (E3001) - OA loading is disabled
@@ -537,6 +543,18 @@ Configuration priority is: command line -> `VL3D_*` environment -> user XDG conf
 - **Severity:** error
 - **Cause:** The private loopback backend failed to start, authenticate, or remain attached to the GUI control pipe.
 - **Recommended action:** Restart VL3D and inspect the first backend startup diagnostic; do not reuse tokens or expose the private port.
+
+### VL3D-E8010 (E8010) - Extension backend is unavailable
+
+- **Severity:** error
+- **Cause:** A mounted extension backend did not start, exited, timed out, or refused the proxied request.
+- **Recommended action:** Check the extension backend command or URL in vl3d-extension.json, run it by hand on a loopback port, and inspect its startup output in the error details.
+
+### VL3D-E8011 (E8011) - Extension failed to activate
+
+- **Severity:** warning
+- **Cause:** An extension module could not be imported or its activate(api) threw; the viewer continues without it.
+- **Recommended action:** Open the browser console for the stack trace, fix the module, and reload the page.
 
 ## VL3D-E9xxx - Internal
 

@@ -1,0 +1,349 @@
+// Extension host logic without a browser: colormaps, physical height mapping, events, layout readers,
+// shape colour overrides and API immutability, against a fake viewer bridge (docs/EXTENSION_API.md).
+import assert from 'node:assert/strict';
+import { readFileSync } from 'node:fs';
+import { dirname, join, resolve } from 'node:path';
+import { fileURLToPath } from 'node:url';
+import * as THREE from '../../public/vendor/three.module.min.js';
+import {
+  COLORMAPS, colormapBytes, colormapCss, legendTicks, resolveStops, sampleStops, scalarRange, scalarToUnit,
+} from '../../public/src/extension-colormap.js';
+import { buildZMap, electricalProperties, normalizedDielectrics, normalizedSubstrate, yToZ, zToY } from '../../public/src/extension-stack.js';
+import { buildLayoutIndex } from '../../public/src/model.js';
+
+const root = resolve(dirname(fileURLToPath(import.meta.url)), '../..');
+const close = (actual, expected, message, tolerance = 1e-9) => assert.ok(Math.abs(actual - expected) <= tolerance, `${message}: ${actual} != ${expected}`);
+
+// ---- colormaps ---------------------------------------------------------------------------------
+for (const name of Object.keys(COLORMAPS)) {
+  const stops = resolveStops(name);
+  const first = sampleStops(stops, 0);
+  const last = sampleStops(stops, 1);
+  assert.deepEqual(first.map((value) => Math.round(value * 255)), stops[0].rgb.map((value) => Math.round(value * 255)), `${name} starts at its first stop`);
+  assert.deepEqual(last.map((value) => Math.round(value * 255)), stops.at(-1).rgb.map((value) => Math.round(value * 255)), `${name} ends at its last stop`);
+  const bytes = colormapBytes(stops);
+  assert.equal(bytes.length, 256 * 4, `${name} LUT is 256 RGBA entries`);
+  assert.equal(bytes[3], 255);
+  assert.match(colormapCss(stops), /^linear-gradient\(to right, #[0-9a-f]{6} 0\.0%/);
+}
+assert.throws(() => resolveStops('nope'), /Unknown colormap/);
+assert.deepEqual(sampleStops(resolveStops(['#000000', '#ffffff']), 0.5).map((value) => Number(value.toFixed(3))), [0.5, 0.5, 0.5]);
+assert.deepEqual(sampleStops(resolveStops([[0, '#000'], [0.25, '#fff'], [1, '#000']]), 0.25).map(Number), [1, 1, 1]);
+assert.deepEqual(scalarRange([3, Number.NaN, -1, 7]), { min: -1, max: 7, log: false });
+assert.deepEqual(scalarRange([0, 1e-3, 10], { log: true }), { min: 1e-3, max: 10, log: true });
+assert.deepEqual(scalarRange([1, 2], { min: 0, max: 4 }), { min: 0, max: 4, log: false });
+close(scalarToUnit(5, { min: 0, max: 10, log: false }), 0.5, 'linear unit');
+close(scalarToUnit(1, { min: 0.01, max: 100, log: true }), 0.5, 'log unit');
+assert.ok(Number.isNaN(scalarToUnit(-1, { min: 0.01, max: 100, log: true })), 'non-positive values are unplaceable on a log scale');
+close(scalarToUnit(99, { min: 0, max: 10, log: false }), 1, 'values clamp to the range');
+assert.deepEqual(legendTicks({ min: 0.01, max: 100, log: true }, 3), [0.01, 1, 100]);
+assert.deepEqual(legendTicks({ min: 0.0574, max: 57.4, log: true }, 3), [0.1, 1, 10]);
+assert.deepEqual(legendTicks({ min: 0, max: 10, log: false }, 3), [0, 5, 10]);
+
+// ---- physical height mapping ----------------------------------------------------------------------
+const linear = buildZMap([{ zBottomUm: 0, zTopUm: 1, y0: 0, y1: 10 }, { zBottomUm: 1, zTopUm: 2, y0: 10, y1: 20 }], 10);
+close(zToY(linear, 0.5), 5, 'linear stack');
+close(zToY(linear, 3), 30, 'extrapolates above the stack with the top slope');
+close(zToY(linear, -1), -10, 'extrapolates below the stack with the bottom slope');
+// Spread stack: faces are separated by visual gaps that do not exist physically.
+const spread = buildZMap([
+  { zBottomUm: 0, zTopUm: 0.2, y0: 0, y1: 2 },
+  { zBottomUm: 0.4, zTopUm: 0.7, y0: 10, y1: 13 },
+  { zBottomUm: 1.2, zTopUm: 1.5, y0: 30, y1: 33 },
+], 10);
+close(zToY(spread, 0.7), 13, 'layer top face maps exactly');
+close(zToY(spread, 1.2), 30, 'next bottom face maps exactly');
+close(zToY(spread, 0.95), 21.5, 'heights between faces interpolate between those faces');
+for (const z of [-0.5, 0, 0.1, 0.3, 0.55, 0.95, 1.3, 2]) close(yToZ(spread, zToY(spread, z)), z, `inverse at ${z}`, 1e-9);
+const parallel = buildZMap([{ zBottomUm: 0, zTopUm: 1, y0: 0, y1: 10 }, { zBottomUm: 0.5, zTopUm: 0.8, y0: 2, y1: 3 }], 10);
+for (let index = 1; index < parallel.y.length; index += 1) assert.ok(parallel.y[index] >= parallel.y[index - 1], 'mapping stays monotonic with overlapping layers');
+close(zToY(buildZMap([], 7), 2), 14, 'empty stack uses the fallback slope');
+assert.deepEqual(electricalProperties({ conductivitySPerM: '5.8e7', sheetResistanceOhmSq: -1, cutSizeUm: 0.2, electrical: { resistancePerCutOhm: 2 } }),
+  { conductivitySPerM: 5.8e7, resistancePerCutOhm: 2, cutSizeUm: [0.2, 0.2] });
+assert.deepEqual(electricalProperties({}), {});
+assert.deepEqual(normalizedDielectrics({ dielectrics: [{ zBottomUm: 1, zTopUm: 2, epsilonR: 4 }, { zBottomUm: 0, zTopUm: 1, epsilonR: 3.9, name: 'a' }, { zBottomUm: 2, zTopUm: 1, epsilonR: 4 }] }),
+  [{ name: 'a', zBottomUm: 0, zTopUm: 1, epsilonR: 3.9 }, { zBottomUm: 1, zTopUm: 2, epsilonR: 4 }]);
+assert.deepEqual(normalizedSubstrate({ substrate: { epsilonR: 11.9 } }), { zTopUm: 0, epsilonR: 11.9 });
+assert.equal(normalizedSubstrate({}), null);
+
+// ---- host against a fake viewer bridge --------------------------------------------------------------
+const memory = new Map();
+globalThis.localStorage = { getItem: (key) => (memory.has(key) ? memory.get(key) : null), setItem: (key, value) => memory.set(key, String(value)), removeItem: (key) => memory.delete(key) };
+const { attachViewer, EXTENSION_API_VERSION, internals } = await import('../../public/src/extension-host.js');
+const api = globalThis.VL3D;
+assert.ok(api && Object.isFrozen(api) && Object.isFrozen(api.layout) && Object.isFrozen(api.overlay), 'window.VL3D exists at module load and is frozen');
+assert.equal(api.version, EXTENSION_API_VERSION);
+assert.equal(api.id, '');
+assert.equal(api.layout.info(), null, 'no layout before attach');
+assert.deepEqual(api.layout.shapes({}), []);
+assert.deepEqual(api.stack.layers(), []);
+assert.equal(api.selection.get().traceStatus, '');
+assert.throws(() => { 'use strict'; api.layout = null; }, TypeError);
+assert.throws(() => api.on('no-such-event', () => {}), /Unknown extension event/);
+assert.equal(api.backend.available, false);
+await assert.rejects(api.backend.fetch('/x'), (error) => error.code === 'VL3D-E8010');
+
+const raw = JSON.parse(readFileSync(join(root, 'examples/hierarchy-demo.json'), 'utf8'));
+raw.shapes.push({ type: 'path', layer: 'M1', hierPath: 'DEMO', net: 'IN', width: 0.2, points: [[0, 0], [2, 0], [2, 1]], bbox: { min: [-0.1, -0.1], max: [2.1, 1] } });
+raw.deviceScopes = { 'DEMO/U1': { kind: 'module' }, 'DEMO/U2': { kind: 'capacitor', master: { cell: 'CAP' } } };
+raw.technology = { profile: 'fixture', dielectrics: [{ zBottomUm: 0, zTopUm: 2, epsilonR: 3.9 }], substrate: { zTopUm: 0, epsilonR: 11.9 } };
+raw.layers.find((layer) => layer.name === 'M1').conductivitySPerM = 5.8e7;
+raw.layers.find((layer) => layer.name === 'M1').electrical = { rhoVsWidth: [[0.1, 0.05]], conductivitySPerM: 1, cutBy: 'M1_SLOT' };
+raw.technology.electricalExtras = { temperatureC: 25 };
+raw.labels = [{ text: 'VDD', layer: 'M1', x: 1, y: 2, hierPath: 'DEMO', mapped: true }, { text: 'NOTE', layer: '63/5', x: 0, y: 0, hierPath: 'DEMO', mapped: false }];
+const data = { ...raw, shapes: raw.shapes.map((shape) => ({ ...shape })), instances: raw.instances.map((instance) => ({ ...instance })) };
+const index = buildLayoutIndex(data);
+let zScale = 1;
+let spreadGap = 0; // world units inserted above every layer (a "stack spreading" display mode)
+const layerMeta = new Map(data.layers.map((layer, position) => [layer.name, { ...layer, base: layer.zBottomUm, thickness: layer.zTopUm - layer.zBottomUm, position }]));
+const bounds = { minX: 0, minY: 0, maxX: 24, maxY: 14, centerX: 12, centerY: 7, sizeX: 24, sizeY: 14, radius: 24 };
+const selection = { netKeys: new Set(), instancePaths: new Set(), instancePath: '', record: null, traceIndices: new Set(), traceResult: null, tracePending: false };
+let selectionReads = 0;
+let override = null;
+let refreshes = 0;
+const calls = [];
+const layerBaseY = (name) => layerMeta.get(name).base * zScale * 10 + layerMeta.get(name).position * spreadGap;
+const layerVisualHeight = (name) => layerMeta.get(name).thickness * zScale * 10;
+const scene = new THREE.Scene();
+const hooks = attachViewer({
+  scene, camera: new THREE.PerspectiveCamera(), controls: { target: new THREE.Vector3() }, canvas: null, viewport: null,
+  data: () => data, electricalData: () => raw, index: () => index, bounds: () => bounds,
+  layoutKey: () => 'SYNTHETIC_DEMO/DEMO/layout', loadKey: () => 'SYNTHETIC_DEMO/DEMO/layout', sourceName: () => 'data/demo.json',
+  layerMeta: () => layerMeta, layerVisible: (name) => name !== 'POLY',
+  layerSemantic: (layer) => layer.semantic, metalNumber: (layer) => (/^M(\d+)$/.exec(layer.name)?.[1] ? Number(/^M(\d+)$/.exec(layer.name)[1]) : null),
+  isAuxiliaryLayer: () => false, isConnectorLayer: (name) => ['CT', 'V1'].includes(name),
+  worldX: (x) => x - bounds.centerX, worldZ: (y) => -(y - bounds.centerY), layerBaseY, layerVisualHeight,
+  connectorSpan: (name) => ({ bottom: layerBaseY(name) - 0.1, top: layerBaseY(name) + layerVisualHeight(name) + 0.1 }),
+  worldUnitsPerUm: () => zScale * 10, style: () => 'metal', theme: () => 'dark', themeBackground: () => 0x0c0f0d,
+  selection: () => { selectionReads += 1; return selection; },
+  selectNet: (key, additive) => calls.push(['selectNet', key, additive]), selectPin: (pin) => calls.push(['selectPin', pin.terminal]),
+  selectInstance: (path) => calls.push(['selectInstance', path]), clearSelection: () => calls.push(['clear']),
+  focusBBox: (bbox, options) => calls.push(['focus', bbox, options]), fit: () => calls.push(['fit']),
+  setCameraView: (position, target) => calls.push(['camera', position.toArray(), target.toArray()]),
+  pickRoots: () => [], setShapeColorOverride: (fn) => { override = fn; refreshes += 1; }, requestRender: () => {},
+});
+assert.ok(scene.children.includes(internals.overlayRoot), 'overlay root is a world-space child of the scene');
+
+// Events: no listener => no payload construction.
+hooks.inspectorUpdated();
+hooks.layoutLoaded();
+assert.equal(selectionReads, 0, 'selection state is not read when nobody listens');
+const received = [];
+const offLoaded = api.on('layout:loaded', (payload) => received.push(['loaded', payload.info.key]));
+const offBroken = api.on('layout:loaded', () => { throw new Error('a broken handler must not stop the others'); });
+api.on('layout:loaded', () => received.push(['loaded-2']));
+const originalWarn = console.warn;
+console.warn = () => {};
+hooks.layoutLoaded();
+console.warn = originalWarn;
+assert.deepEqual(received, [['loaded', 'SYNTHETIC_DEMO/DEMO/layout'], ['loaded-2']]);
+offLoaded();
+offBroken();
+received.length = 0;
+const layerEvents = [];
+api.on('layers:changed', (payload) => layerEvents.push(payload));
+for (let count = 0; count < 5; count += 1) hooks.layersChanged();
+await Promise.resolve();
+assert.equal(layerEvents.length, 1, 'layer visibility changes are coalesced per task');
+const views = [];
+api.on('view:changed', (payload) => views.push(payload));
+hooks.viewChanged();
+await Promise.resolve();
+assert.deepEqual(views, [{ zScale: 10, style: 'metal', theme: 'dark' }]);
+const selections = [];
+api.on('selection:changed', (payload) => selections.push(payload.selection));
+hooks.inspectorUpdated();
+assert.equal(selections.length, 1, 'first inspector update after subscribing reports the selection');
+hooks.inspectorUpdated();
+assert.equal(selections.length, 1, 'unchanged selection is not re-emitted');
+selection.netKeys = new Set(['DEMO::IN']);
+hooks.inspectorUpdated();
+assert.equal(selections.length, 2);
+assert.deepEqual(selections[1].netKeys, ['DEMO::IN']);
+selection.netKeys.add('DEMO::OUT');
+hooks.inspectorUpdated();
+assert.equal(selections.length, 3, 'in-place set mutation is detected');
+
+// Layout readers.
+const info = api.layout.info();
+assert.deepEqual(info, { key: 'SYNTHETIC_DEMO/DEMO/layout', library: 'SYNTHETIC_DEMO', cell: 'DEMO', view: 'layout', source: 'data/demo.json', units: 'um', bounds: { minX: 0, minY: 0, maxX: 24, maxY: 14 }, shapeCount: data.shapes.length });
+assert.equal(api.layout.data(), raw, 'data() is the raw layout');
+assert.equal(api.layout.viewData(), data);
+assert.ok(api.layout.nets().some((net) => net.key === 'DEMO::IN' && net.name === 'IN' && net.scope === 'DEMO'));
+const pins = api.layout.pins({ name: 'IN' });
+assert.equal(pins.length, 1);
+assert.deepEqual(Object.keys(pins[0]).sort(), ['bbox', 'figureIndex', 'hierPath', 'layer', 'name', 'netKey']);
+const inShapes = api.layout.shapes({ netKey: 'DEMO::IN' });
+assert.ok(inShapes.every((shape) => shape.netKey === 'DEMO::IN'));
+const path = inShapes.find((shape) => shape.type === 'path');
+assert.equal(path.index, data.shapes.length - 1, 'shape index is the index into data().shapes');
+assert.ok(path.footprints.length >= 1 && path.footprints.every((ring) => ring.length >= 4), 'paths are expanded to polygons');
+assert.deepEqual(api.layout.shapes({ indices: [1, 999, -1] }).map((shape) => shape.index), [1]);
+assert.ok(api.layout.shapes({ bbox: { min: [4.9, 4.9], max: [5.0, 5.0] } }).some((shape) => shape.index === 1));
+assert.ok(api.layout.shapes({ layer: 'm1' }).every((shape) => shape.layer === 'M1'));
+const subtree = api.layout.shapes({ hierPath: 'DEMO/U1' }).map((shape) => shape.hierPath);
+assert.ok(subtree.includes('DEMO/U1') && subtree.includes('DEMO/U1/M0'), 'hierPath includes descendants');
+assert.ok(subtree.every((path) => path === 'DEMO/U1' || path.startsWith('DEMO/U1/')), 'hierPath does not leak into siblings');
+assert.ok(api.layout.shapes({ hierPath: 'DEMO/U1', hierPathExact: true }).every((shape) => shape.hierPath === 'DEMO/U1'), 'hierPathExact');
+const devices = api.layout.devices();
+assert.ok(devices.some((device) => device.hierPath === 'DEMO/U2' && device.kind === 'capacitor'));
+assert.ok(!devices.some((device) => device.hierPath === 'DEMO/U1'), 'module scopes are not devices');
+
+// Stack.
+const layers = api.stack.layers();
+const m1 = layers.find((layer) => layer.name === 'M1');
+assert.equal(m1.metal, 1);
+assert.deepEqual(m1.electrical, { rhoVsWidth: [[0.1, 0.05]], cutBy: 'M1_SLOT', conductivitySPerM: 5.8e7 }, 'free-form keys pass through; explicit top-level keys win');
+assert.deepEqual(api.stack.extras(), { temperatureC: 25 });
+assert.equal(await api.stack.profileSource(), null, 'no server: profileSource() is null');
+assert.deepEqual(api.layout.labels({ layer: 'm1' }).map((label) => label.text), ['VDD']);
+assert.deepEqual(api.layout.labels({ text: /^NO/ }).map((label) => label.mapped), [false]);
+assert.equal(api.layout.labels().length, 2);
+const instances = api.layout.instances({ hierPath: 'DEMO/U1' });
+assert.deepEqual(instances.map((instance) => instance.hierPath).sort(), ['DEMO/U1', 'DEMO/U1/M0']);
+assert.deepEqual(Object.keys(instances[0]).sort(), ['bbox', 'depth', 'hierPath', 'masterCell', 'masterLibrary', 'name']);
+assert.equal(api.layout.instances({ hierPath: 'DEMO/U1', hierPathExact: true }).length, 1);
+const someMaster = instances[0].masterCell;
+assert.ok(api.layout.instances({ master: someMaster }).every((instance) => instance.masterCell === someMaster));
+assert.equal(layers.find((layer) => layer.name === 'POLY').visible, false);
+assert.deepEqual(api.stack.dielectrics(), [{ zBottomUm: 0, zTopUm: 2, epsilonR: 3.9 }]);
+assert.deepEqual(api.stack.substrate(), { zTopUm: 0, epsilonR: 11.9 });
+close(api.stack.zRange().maxUm, 1.5, 'z range');
+const checkFaces = (label) => {
+  for (const name of ['POLY', 'M1', 'M2']) {
+    const span = api.stack.worldSpan(name);
+    const meta = layerMeta.get(name);
+    close(api.stack.toWorld(0, 0, meta.base).y, span.y0, `${label}: ${name} bottom face`);
+    close(api.stack.toWorld(0, 0, meta.base + meta.thickness).y, span.y1, `${label}: ${name} top face`);
+  }
+};
+checkFaces('linear');
+const corner = api.stack.toWorld(5.3, 8, 0.7);
+assert.deepEqual([corner.x, corner.z], [5.3 - 12, -(8 - 7)], 'XY follow the viewer world frame');
+zScale = 2.5;
+checkFaces('Z scale 2.5');
+spreadGap = 4;
+stackCacheBust();
+checkFaces('spread stack');
+const fromWorld = api.stack.fromWorld(api.stack.toWorld(3, 4, 0.55));
+const fromArray = api.stack.fromWorld(api.stack.toWorld(3, 4, 5).toArray());
+close(fromArray.zUm, 5, 'fromWorld accepts [x, y, z] and inverts the linear extrapolation above the stack');
+close(api.stack.toWorld(0, 0, -2).y, layerBaseY('POLY') - 2 * zScale * 10 - 0, 'below the stack: linear extrapolation, no clamping', 1e-6);
+close(fromWorld.x, 3, 'fromWorld x'); close(fromWorld.y, 4, 'fromWorld y'); close(fromWorld.zUm, 0.55, 'fromWorld z');
+const connector = api.stack.worldSpan('V1');
+close(connector.y1 - connector.y0, layerVisualHeight('V1') + 0.2, 'connector span is the drawn span');
+assert.equal(api.stack.worldSpan('NOPE'), null);
+zScale = 1; spreadGap = 0; stackCacheBust();
+
+// Selection and camera pass-through.
+api.selection.selectNet('DEMO::IN', { additive: true, fly: true });
+assert.deepEqual(calls.shift(), ['selectNet', 'DEMO::IN', true]);
+assert.equal(calls.shift()[0], 'focus');
+assert.equal(api.selection.selectPin({ name: 'OUT', hierPath: 'DEMO' }), true);
+assert.deepEqual(calls.shift(), ['selectPin', 'OUT']);
+assert.equal(api.selection.selectPin({ name: 'NOPE' }), false);
+api.camera.set({ position: [1, 2, 3], target: [0, 0, 0] });
+assert.deepEqual(calls.shift(), ['camera', [1, 2, 3], [0, 0, 0]]);
+api.camera.flyTo({ bbox: { min: [0, 0], max: [2, 2] } }, { padding: 1 });
+assert.deepEqual(calls.shift()[1], { min: [-1, -1], max: [3, 3] });
+
+// Overlay groups are idempotent per name and survive or not across layouts.
+const group = api.overlay.group('fields');
+assert.equal(api.overlay.group('fields'), group);
+const persistent = api.overlay.group('ruler', { persist: true });
+group.add(new THREE.Mesh(new THREE.BoxGeometry(1, 1, 1), new THREE.MeshBasicMaterial()));
+group.userData.hideWhileMoving = true;
+const motions = [];
+api.on('camera:motion', (payload) => motions.push(payload.moving));
+hooks.beforeRender(true);
+assert.equal(group.visible, false, 'opted-in group hides during motion');
+assert.equal(persistent.visible, true, 'other groups stay visible during motion');
+hooks.beforeRender(false);
+hooks.beforeRender(false);
+assert.equal(group.visible, true);
+assert.deepEqual(motions, [true, false], 'camera:motion fires once per start/end');
+assert.equal(group.renderOrder, internals.overlayRoot.renderOrder);
+assert.ok(internals.overlayRoot.renderOrder > 0, 'overlays sort after the layout');
+
+// Shape heat map through the record colour override.
+const indices = inShapes.map((shape) => shape.index);
+const result = api.overlay.shapeScalars('area', { indices, values: indices.map((value, position) => position + 1) },
+  { colormap: 'turbo', dimOthers: true, legend: { title: 'Area', unit: 'um2' } });
+assert.equal(result.applied, indices.length);
+assert.equal(typeof override, 'function');
+const target = new THREE.Color();
+assert.equal(override({ shape: data.shapes[indices.at(-1)] }, new THREE.Color(1, 1, 1), target), true, 'coloured shapes return a final colour');
+const expected = api.overlay.colormap('turbo').sample(1);
+close(target.r, expected.r, 'top value takes the top colour', 1e-6);
+const other = data.shapes.findIndex((shape) => !indices.includes(shape.shapeIndex));
+const dimmed = override({ shape: data.shapes[other] }, new THREE.Color(1, 1, 1), target);
+assert.ok(dimmed?.isColor && dimmed.r < 0.5, 'dimOthers darkens other shapes toward the background');
+assert.equal(override({ records: [{ source: data.shapes[other] }, { source: data.shapes[indices[0]] }] }, new THREE.Color(), target), true, 'merged connector clusters use a coloured member');
+assert.equal(override({ kind: 'instance' }, null, target), null);
+api.overlay.clearShapes('other-name');
+assert.equal(typeof override, 'function', 'clearShapes(name) only clears its own layer');
+api.overlay.clearShapes('area');
+assert.equal(override, null);
+api.overlay.shapeColors('mark', { indices: [indices[0]], colors: [0xff0000] });
+assert.equal(override({ shape: data.shapes[indices[0]] }, null, target), true);
+close(target.r, 1, 'explicit colour'); close(target.g, 0, 'explicit colour g');
+assert.equal(override({ shape: data.shapes[other] }, new THREE.Color(1, 1, 1), target), null, 'without dimOthers other shapes keep their colours');
+
+// Layout change: non-persistent overlays and shape layers go away.
+const cleared = [];
+api.on('layout:cleared', () => cleared.push(true));
+hooks.layoutCleared();
+assert.equal(cleared.length, 1);
+assert.equal(override, null, 'shape layer cleared with the layout');
+assert.equal(group.parent, null, 'per-layout group removed');
+assert.equal(persistent.parent, internals.overlayRoot, 'persistent group kept');
+hooks.layoutCleared();
+assert.equal(cleared.length, 1, 'cleared is reported once per loaded layout');
+hooks.layoutLoaded();
+
+// shapeScalars on 100 000 shapes: one pass over typed arrays (the viewer colour pass is measured in the browser test).
+const big = { ...data, shapes: Array.from({ length: 100000 }, (_, position) => ({ ...data.shapes[position % data.shapes.length], shapeIndex: position })) };
+const savedShapes = data.shapes;
+data.shapes = big.shapes;
+const bigIndices = Uint32Array.from({ length: 100000 }, (_, position) => position);
+const bigValues = Float32Array.from({ length: 100000 }, (_, position) => Math.sqrt(position + 1));
+const started = performance.now();
+api.overlay.shapeScalars('big', { indices: bigIndices, values: bigValues }, { colormap: 'viridis', log: true });
+const elapsed = performance.now() - started;
+let overrideMs = performance.now();
+for (let position = 0; position < 100000; position += 1) override({ shape: big.shapes[position] }, null, target);
+overrideMs = performance.now() - overrideMs;
+data.shapes = savedShapes;
+api.overlay.clearShapes();
+console.log(`shapeScalars host build for 100000 shapes: ${elapsed.toFixed(1)} ms; override lookups: ${overrideMs.toFixed(1)} ms`);
+
+// Storage is namespaced JSON.
+api.storage.set('k', { a: 1 });
+assert.deepEqual(api.storage.get('k'), { a: 1 });
+assert.ok(memory.has('vl3d.ext.global.k'));
+assert.equal(api.storage.get('missing', 7), 7);
+const scoped = internals.createApi('demo-ext', { hasBackend: true });
+scoped.storage.set('k', 2);
+assert.ok(memory.has('vl3d.ext.demo-ext.k'));
+assert.equal(scoped.backend.available, true);
+assert.equal(scoped.id, 'demo-ext');
+
+// Extension registry: activate() return value (or exported handle) is reachable by id.
+const handled = await internals.activateExtension(`data:text/javascript,${encodeURIComponent("export const id = 'reg-a'; export function activate() { return { probe: 42 }; }")}`, { builtin: true });
+const exported = await internals.activateExtension(`data:text/javascript,${encodeURIComponent("export const id = 'reg-b'; export const handle = { kind: 'exported' }; export function activate() {}")}`, {});
+assert.ok(handled && exported);
+assert.deepEqual(api.extensions.get('reg-a'), { probe: 42 });
+assert.deepEqual(api.extensions.get('reg-b'), { kind: 'exported' });
+assert.equal(api.extensions.get('missing'), undefined);
+assert.deepEqual(api.extensions.list().map((entry) => [entry.id, entry.builtin]), [['reg-a', true], ['reg-b', false]]);
+console.warn = () => {};
+assert.equal(await internals.activateExtension(`data:text/javascript,${encodeURIComponent("export const id = 'reg-c'; export function activate() { throw new Error('boom'); }")}`, {}), null);
+console.warn = originalWarn;
+assert.ok(!api.extensions.list().some((entry) => entry.id === 'reg-c'), 'failed extensions are not listed');
+
+function stackCacheBust() {
+  // Display mode changes reach the host through the view hook, which invalidates its mapping cache.
+  hooks.viewChanged();
+}
+
+console.log('Extension host tests passed: colormaps, stack mapping, events, readers, overlays, heat-map override');

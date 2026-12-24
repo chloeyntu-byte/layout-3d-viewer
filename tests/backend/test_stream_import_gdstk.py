@@ -305,6 +305,47 @@ def main():
         assert exact["sourceFormat"] == "GDSII"
         assert exact["exportStatus"]["parser"] == "vl3d-json"
 
+        # Text labels: resolved layer names, raw layer/datatype for unmapped labels, hierarchy and transforms.
+        labelled = gdstk.Library("LABELS", unit=1e-6, precision=1e-9)
+        leaf = labelled.new_cell("LEAF")
+        leaf.add(gdstk.rectangle((0, 0), (2, 1), layer=1, datatype=0))
+        leaf.add(gdstk.Label("VDD", (0.5, 0.5), layer=1, texttype=0))
+        labelled_top = labelled.new_cell("LTOP")
+        labelled_top.add(gdstk.rectangle((0, 0), (10, 10), layer=1, datatype=0))
+        labelled_top.add(gdstk.Label("OUT", (3, 4), layer=1, texttype=0))
+        labelled_top.add(gdstk.Label("NOTE", (1, 2), layer=63, texttype=5))
+        labelled_top.add(gdstk.Reference(leaf, origin=(20, 30)))
+        labelled_gds = os.path.join(temporary, "labels.gds")
+        labelled.write_gds(labelled_gds)
+        label_map = os.path.join(temporary, "label-map.json")
+        with open(label_map, "w") as handle:
+            json.dump({"1/0": {"name": "M1", "kind": "metal", "stackIndex": 3}}, handle)
+        parsers = ["gdstk"]
+        if shutil.which(os.environ.get("KLAYOUT_BIN") or "klayout") and os.environ.get("VL3D_SKIP_KLAYOUT") != "1":
+            parsers.append("klayout")
+        for parser in parsers:
+            label_output = os.path.join(temporary, "labels-%s.json" % parser)
+            command = [sys.executable, importer_path, labelled_gds, "--output", label_output, "--parser", parser,
+                       "--top", "LTOP", "--layer-map", label_map]
+            if parser == "klayout":
+                attempt = subprocess.run(command, stdout=subprocess.PIPE, stderr=subprocess.PIPE, universal_newlines=True)
+                if attempt.returncode != 0 and "plugins are missing" in attempt.stderr:
+                    print("SKIP: KLayout labels (this KLayout has no stream database plugins)")
+                    continue
+                assert attempt.returncode == 0, attempt.stderr
+            else:
+                run(command)
+            labels = payload(label_output)["labels"]
+            by_text = dict((label["text"], label) for label in labels)
+            assert set(by_text) == {"VDD", "OUT", "NOTE"}, (parser, labels)
+            assert by_text["OUT"]["layer"] == "M1" and by_text["OUT"]["mapped"] is True
+            assert [by_text["OUT"]["x"], by_text["OUT"]["y"]] == [3, 4], (parser, by_text["OUT"])
+            assert by_text["NOTE"]["layer"] == "63/5" and by_text["NOTE"]["mapped"] is False
+            assert [by_text["VDD"]["x"], by_text["VDD"]["y"]] == [20.5, 30.5], (parser, by_text["VDD"])
+            assert by_text["VDD"]["hierPath"].startswith("LTOP/") and by_text["OUT"]["hierPath"] == "LTOP"
+            status = payload(label_output)["exportStatus"]
+            assert status["labelsEmitted"] == 3 and status["labelsTruncated"] is False
+
         changed = os.path.join(temporary, "changed.gds")
         shutil.copyfile(gds, changed)
         snapshot = importer.source_snapshot(changed)

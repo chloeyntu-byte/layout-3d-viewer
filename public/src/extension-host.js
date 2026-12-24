@@ -1,0 +1,1449 @@
+// VL3D extension host: implements the Extension API (docs/EXTENSION_API.md) on top of the browser viewer.
+// The viewer hands its internals over once through attachViewer(bridge); everything an extension can
+// reach goes through the frozen `api` objects built here, so viewer internals can change behind them.
+// Cost model: no listener, label, legend or overlay => every hook returns after one property check.
+import * as THREE from '../vendor/three.module.min.js';
+import { shapeFootprints } from './geometry.js';
+import { mergeBBoxes } from './model.js';
+import { requestPhysicalTrace } from './trace-client.js';
+import {
+  DEFAULT_COLORMAP, LUT_SIZE, colormapBytes, colormapCss, formatScalar, legendTicks, resolveStops, sampleStops,
+  scalarRange, scalarToUnit,
+} from './extension-colormap.js';
+import {
+  buildZMap, electricalProperties, normalizedDielectrics, normalizedSubstrate, yToZ, zToY,
+} from './extension-stack.js';
+
+export const EXTENSION_API_VERSION = 1;
+const EVENT_TYPES = new Set([
+  'layout:loaded', 'layout:cleared', 'selection:changed', 'pick', 'hover',
+  'layers:changed', 'view:changed', 'camera:changed', 'camera:motion',
+]);
+// Overlays draw after the layout (three.js sorts by the nearest Group's renderOrder first), so
+// transparent extension materials with depthTest:true / depthWrite:false are occluded by metal.
+export const OVERLAY_RENDER_ORDER = 10;
+const CAMERA_EVENT_INTERVAL_MS = 100;
+const DIM_TOWARD_BACKGROUND = 0.72;
+const hasDocument = typeof document !== 'undefined';
+const globalScope = typeof window !== 'undefined' ? window : globalThis;
+
+let bridge = null;
+let viewerReadyResolve = null;
+const viewerReadyPromise = new Promise((resolveReady) => { viewerReadyResolve = resolveReady; });
+let bootPromise = null;
+let bootResolve = null;
+const bootDone = new Promise((resolveBoot) => { bootResolve = resolveBoot; });
+const listeners = new Map();
+const extensions = new Map();
+const overlayGroups = new Map();
+const labels = new Map();
+const legends = new Map();
+const selectionActions = new Map();
+const toolbarButtons = new Map();
+const panels = new Map();
+const overlayRoot = new THREE.Group();
+overlayRoot.name = 'vl3d-extension-overlays';
+overlayRoot.userData.extensionRoot = true;
+overlayRoot.renderOrder = OVERLAY_RENDER_ORDER;
+let shapeLayer = null;
+let loadedKey = '';
+let layoutPresent = false;
+let stackCache = null;
+let lastSelection = null;
+let lastCamera = new Float64Array(10).fill(Number.NaN);
+let labelsDirty = false;
+let cameraEventTimer = null;
+let lastCameraEventAt = 0;
+let pendingCoalesced = new Set();
+let coalesceScheduled = false;
+let moving = false;
+let labelLayer = null;
+let legendLayer = null;
+let toastLayer = null;
+let toolbarCluster = null;
+const colormapCache = new Map();
+const scratchColor = new THREE.Color();
+const dimColor = new THREE.Color();
+const scratchVector = new THREE.Vector3();
+
+function warn(label, error) {
+  console.warn(`[VL3D extensions] ${label}`, error);
+}
+
+function safely(label, fn, ...args) {
+  try { return fn(...args); } catch (error) { warn(label, error); return undefined; }
+}
+
+function codedError(code, message, cause = null) {
+  const error = new Error(message);
+  error.code = code.startsWith('VL3D-') ? code : `VL3D-${code}`;
+  if (cause) error.cause = cause;
+  return error;
+}
+
+function scopedKey(owner, name) {
+  return `${owner}\u0000${String(name)}`;
+}
+
+function listenerCount(type) {
+  return listeners.get(type)?.size || 0;
+}
+
+// Calls listeners of `type`; the payload factory runs only when somebody listens.
+function emit(type, payload, onlyOwner = null) {
+  const set = listeners.get(type);
+  if (!set?.size) return;
+  const value = typeof payload === 'function' ? payload() : (payload ?? {});
+  for (const entry of [...set]) {
+    if (onlyOwner != null && entry.owner !== onlyOwner) continue;
+    try { entry.handler(value); } catch (error) { warn(`'${type}' handler of ${entry.owner || 'window.VL3D'} threw`, error); }
+  }
+}
+
+function emitCoalesced(type) {
+  if (!listenerCount(type)) return;
+  pendingCoalesced.add(type);
+  if (coalesceScheduled) return;
+  coalesceScheduled = true;
+  queueMicrotask(() => {
+    coalesceScheduled = false;
+    const types = pendingCoalesced;
+    pendingCoalesced = new Set();
+    for (const pending of types) emit(pending, pending === 'view:changed' ? viewState : {});
+  });
+}
+
+function requestRender() {
+  bridge?.requestRender();
+}
+
+// ---- layout data -----------------------------------------------------------------------------
+
+function viewData() { return bridge?.data() || null; }
+function rawData() { return bridge?.electricalData() || null; }
+function layoutIndex() { return bridge?.index() || null; }
+
+function layoutInfo() {
+  const data = viewData();
+  const bounds = bridge?.bounds();
+  if (!data || !bounds) return null;
+  return {
+    key: loadedKey || bridge.layoutKey(),
+    library: data.library || '',
+    cell: data.cell || '',
+    view: data.view || 'layout',
+    source: bridge.sourceName() || '',
+    units: 'um',
+    bounds: { minX: bounds.minX, minY: bounds.minY, maxX: bounds.maxX, maxY: bounds.maxY },
+    shapeCount: Array.isArray(data.shapes) ? data.shapes.length : 0,
+  };
+}
+
+function bboxCopy(bbox) {
+  return bbox ? { min: [bbox.min[0], bbox.min[1]], max: [bbox.max[0], bbox.max[1]] } : null;
+}
+
+function pinRecord(pin) {
+  return {
+    name: pin.terminal || pin.name || '',
+    netKey: pin.netKey || '',
+    hierPath: pin.hierPath || '',
+    layer: pin.layer || '',
+    bbox: bboxCopy(pin.bbox),
+    figureIndex: pin.figureIndex,
+  };
+}
+
+function findPin(reference) {
+  const pins = layoutIndex()?.pins || [];
+  if (reference == null) return null;
+  if (typeof reference === 'number') return pins.find((pin) => pin.figureIndex === reference) || null;
+  if (Number.isInteger(reference.figureIndex)) {
+    const exact = pins.find((pin) => pin.figureIndex === reference.figureIndex);
+    if (exact) return exact;
+  }
+  const name = reference.name ?? reference.terminal;
+  return pins.find((pin) => (name == null || pin.terminal === name || pin.name === name)
+    && (reference.hierPath == null || pin.hierPath === reference.hierPath)
+    && (reference.netKey == null || pin.netKey === reference.netKey)) || null;
+}
+
+function bboxIntersects(first, second) {
+  return first && second && first.min[0] <= second.max[0] && first.max[0] >= second.min[0]
+    && first.min[1] <= second.max[1] && first.max[1] >= second.min[1];
+}
+
+function shapeRecord(shape, index) {
+  const footprints = shapeFootprints(shape).map((ring) => ring.map((point) => [Number(point[0]), Number(point[1])]));
+  return {
+    index,
+    layer: shape.layer || '',
+    net: shape.net || '',
+    netKey: shape.netKey || '',
+    hierPath: shape.hierPath || '',
+    type: shape.type || '',
+    bbox: bboxCopy(shape.bbox),
+    footprints,
+    ...(Array.isArray(shape.holes) && shape.holes.length ? { holes: shape.holes.map((ring) => ring.map((point) => [Number(point[0]), Number(point[1])])) } : {}),
+  };
+}
+
+function queryShapes(query = {}) {
+  const data = viewData();
+  if (!data) return [];
+  const shapes = data.shapes || [];
+  const layer = query.layer != null ? String(query.layer).trim().toUpperCase() : null;
+  const hierPath = query.hierPath != null ? String(query.hierPath).trim().replace(/\/+$/, '') : null;
+  const bbox = query.bbox ? { min: [Math.min(query.bbox.min[0], query.bbox.max[0]), Math.min(query.bbox.min[1], query.bbox.max[1])], max: [Math.max(query.bbox.min[0], query.bbox.max[0]), Math.max(query.bbox.min[1], query.bbox.max[1])] } : null;
+  let candidates;
+  if (query.indices != null) candidates = [...query.indices].map(Number).filter((index) => Number.isInteger(index) && index >= 0 && index < shapes.length).map((index) => shapes[index]);
+  else if (query.netKey) candidates = layoutIndex()?.shapesByNet.get(query.netKey) || [];
+  else candidates = shapes;
+  const result = [];
+  for (const shape of candidates) {
+    if (query.netKey && shape.netKey !== query.netKey) continue;
+    if (layer && shape.layer !== layer) continue;
+    if (hierPath != null && shape.hierPath !== hierPath
+      && (query.hierPathExact === true || !String(shape.hierPath || '').startsWith(`${hierPath}/`))) continue;
+    if (bbox && !bboxIntersects(shape.bbox, bbox)) continue;
+    result.push(shapeRecord(shape, Number.isInteger(shape.shapeIndex) ? shape.shapeIndex : shapes.indexOf(shape)));
+  }
+  return result;
+}
+
+const DEVICE_KIND = { mos: 'mos', bipolar: 'bipolar', diode: 'diode', capacitor: 'capacitor', resistor: 'resistor', inductor: 'inductor' };
+
+function subtreeMatch(path, wanted, exact) {
+  const value = String(path || '');
+  return value === wanted || (!exact && value.startsWith(`${wanted}/`));
+}
+
+function layoutInstances(filter = {}) {
+  const index = layoutIndex();
+  if (!index) return [];
+  const wanted = filter.hierPath != null ? String(filter.hierPath).trim().replace(/\/+$/, '') : null;
+  const master = filter.master != null ? String(filter.master) : null;
+  const result = [];
+  for (const instance of index.instancesByPath.values()) {
+    if (wanted != null && !subtreeMatch(instance.hierPath, wanted, filter.hierPathExact === true)) continue;
+    const cell = instance.master?.cell || '';
+    const library = instance.master?.library || '';
+    if (master != null && master !== cell && master !== `${library}/${cell}`) continue;
+    result.push({
+      hierPath: instance.hierPath || '',
+      name: instance.name || String(instance.hierPath || '').split('/').pop(),
+      masterCell: cell,
+      masterLibrary: library,
+      bbox: bboxCopy(instance.bbox),
+      depth: Number.isFinite(instance.depth) ? instance.depth : String(instance.hierPath || '').split('/').length - 1,
+    });
+  }
+  return result;
+}
+
+// Text labels carried by stream imports (`labels` in the layout JSON); [] when the layout has none.
+function layoutLabels(filter = {}) {
+  const labels = Array.isArray(rawData()?.labels) ? rawData().labels : [];
+  const layer = filter.layer != null ? String(filter.layer).trim().toUpperCase() : null;
+  const text = filter.text;
+  return labels.filter((label) => label && typeof label === 'object'
+    && (layer == null || String(label.layer || '').toUpperCase() === layer)
+    && (text == null || (text instanceof RegExp ? text.test(String(label.text ?? '')) : String(label.text ?? '') === String(text))))
+    .map((label) => ({ ...label }));
+}
+
+async function profileSource() {
+  const technology = viewData()?.technology;
+  const id = typeof technology === 'object' ? String(technology?.profile || '') : String(technology || '');
+  if (!id) return null;
+  try {
+    const response = await fetch(new URL(`../../api/profiles/source?id=${encodeURIComponent(id)}`, import.meta.url), { cache: 'no-store' });
+    if (!response.ok) return null;
+    const payload = await response.json();
+    return typeof payload?.path === 'string' && payload.path ? { id: String(payload.id || id), path: payload.path } : null;
+  } catch {
+    return null; // static deployment
+  }
+}
+
+function layoutDevices() {
+  const data = viewData();
+  if (!data) return [];
+  const scopes = data.deviceScopes && typeof data.deviceScopes === 'object' ? data.deviceScopes : null;
+  const result = [];
+  for (const instance of data.instances || []) {
+    const scope = scopes?.[instance.hierPath];
+    if (scope && ['module', 'geometry'].includes(scope.kind)) continue;
+    result.push({
+      hierPath: instance.hierPath || '',
+      kind: DEVICE_KIND[scope?.kind] || 'unknown',
+      cell: instance.master?.cell || scope?.master?.cell || '',
+      bbox: bboxCopy(instance.bbox),
+    });
+  }
+  return result;
+}
+
+async function layoutSourcePath() {
+  const info = layoutInfo();
+  if (!info || info.key.startsWith('local/')) return null; // dropped/opened browser files have no server path
+  try {
+    const url = new URL(`../../api/layouts/source?key=${encodeURIComponent(info.key)}`, import.meta.url);
+    const response = await fetch(url, { cache: 'no-store' });
+    if (!response.ok) return null;
+    const payload = await response.json();
+    return typeof payload?.path === 'string' && payload.path ? payload.path : null;
+  } catch {
+    return null;
+  }
+}
+
+// ---- layer stack -----------------------------------------------------------------------------
+
+function stack() {
+  const data = viewData();
+  if (!data || !bridge) return null;
+  const meta = bridge.layerMeta();
+  const slope = bridge.worldUnitsPerUm();
+  if (stackCache && stackCache.data === data && stackCache.meta === meta && stackCache.slope === slope) return stackCache;
+  const faces = [];
+  for (const [name, layer] of meta) {
+    if (bridge.isAuxiliaryLayer(layer) || bridge.isConnectorLayer(name) || layer.stackSource === 'unresolved') continue;
+    const y0 = bridge.layerBaseY(name);
+    faces.push({ zBottomUm: layer.base, zTopUm: layer.base + layer.thickness, y0, y1: y0 + bridge.layerVisualHeight(name) });
+  }
+  stackCache = { data, meta, slope, map: buildZMap(faces, slope) };
+  return stackCache;
+}
+
+function toWorld(x, y, zUm, target = new THREE.Vector3()) {
+  const state = stack();
+  if (!state) return target.set(Number.NaN, Number.NaN, Number.NaN);
+  return target.set(bridge.worldX(Number(x)), zToY(state.map, zUm), bridge.worldZ(Number(y)));
+}
+
+function fromWorld(input) {
+  const point = Array.isArray(input) ? { x: Number(input[0]), y: Number(input[1]), z: Number(input[2]) } : input;
+  const state = stack();
+  const bounds = bridge?.bounds();
+  if (!state || !bounds) return null;
+  return { x: point.x + bounds.centerX, y: bounds.centerY - point.z, zUm: yToZ(state.map, point.y) };
+}
+
+function approximateLayer(layer, technology) {
+  return layer.approximate === true || layer.geometryApproximate === true
+    || /fallback/i.test(String(layer.thicknessSource || ''))
+    || !(Number.isFinite(Number(layer.zBottomUm)) && Number.isFinite(Number(layer.zTopUm)))
+    || (Array.isArray(technology?.approximateLayers) && technology.approximateLayers.some((entry) => String(entry?.name ?? entry).toUpperCase() === layer.name));
+}
+
+function stackLayers() {
+  const data = viewData();
+  if (!data || !bridge) return [];
+  const meta = bridge.layerMeta();
+  return (data.layers || []).map((layer) => {
+    const resolved = meta.get(layer.name) || layer;
+    const base = Number(resolved.base ?? 0);
+    const thickness = Number(resolved.thickness ?? 0);
+    const record = {
+      name: layer.name,
+      semantic: bridge.layerSemantic(layer) || String(layer.semantic || layer.kind || 'other').toLowerCase(),
+      zBottomUm: base,
+      zTopUm: base + thickness,
+      thicknessUm: thickness,
+      approximate: approximateLayer(layer, data.technology),
+      visible: bridge.layerVisible(layer.name),
+      electrical: electricalProperties(layer),
+    };
+    const metal = bridge.metalNumber(layer);
+    if (metal != null) record.metal = metal;
+    if (layer.lowerLayer) record.lowerLayer = layer.lowerLayer;
+    if (layer.upperLayer) record.upperLayer = layer.upperLayer;
+    return record;
+  });
+}
+
+function worldSpan(layerName) {
+  if (!bridge || !viewData()) return null;
+  const name = String(layerName ?? '').trim().toUpperCase();
+  if (!bridge.layerMeta().has(name)) return null;
+  if (bridge.isConnectorLayer(name)) {
+    const span = bridge.connectorSpan(name);
+    return { y0: span.bottom, y1: span.top };
+  }
+  const y0 = bridge.layerBaseY(name);
+  return { y0, y1: y0 + bridge.layerVisualHeight(name) };
+}
+
+function zRange() {
+  const layers = stackLayers().filter((layer) => !bridge.isAuxiliaryLayer(bridge.layerMeta().get(layer.name) || layer));
+  if (!layers.length) return null;
+  return {
+    minUm: Math.min(...layers.map((layer) => layer.zBottomUm)),
+    maxUm: Math.max(...layers.map((layer) => layer.zTopUm)),
+  };
+}
+
+// ---- selection ---------------------------------------------------------------------------------
+
+function traceStatus(state) {
+  if (state.tracePending) return 'running';
+  const result = state.traceResult;
+  if (!result) return '';
+  if (result.complete === true && result.status === 'complete') return 'complete';
+  return result.status === 'complete' ? 'incomplete' : String(result.status || 'incomplete');
+}
+
+function selectionSnapshot() {
+  if (!bridge) return { netKeys: [], instancePaths: [], pin: null, tracedShapeIndices: [], traceStatus: '' };
+  const state = bridge.selection();
+  const instancePaths = [...state.instancePaths];
+  if (state.instancePath && !instancePaths.includes(state.instancePath)) instancePaths.push(state.instancePath);
+  const pin = state.record?.kind === 'pin' ? state.record.pin : null;
+  const shape = state.record && state.record.kind !== 'pin' ? (state.record.shape || state.record.source) : null;
+  return {
+    netKeys: [...state.netKeys],
+    instancePaths,
+    pin: pin ? { name: pin.terminal, netKey: pin.netKey || '', hierPath: pin.hierPath || '', layer: pin.layer || '', bbox: bboxCopy(pin.bbox), figureIndex: pin.figureIndex } : null,
+    ...(Number.isInteger(shape?.shapeIndex) ? { shapeIndex: shape.shapeIndex } : {}),
+    tracedShapeIndices: [...state.traceIndices],
+    traceStatus: traceStatus(state),
+  };
+}
+
+function joinedSet(set) {
+  return set.size ? [...set].join('\n') : '';
+}
+
+function selectionChanged() {
+  const state = bridge.selection();
+  const next = {
+    nets: joinedSet(state.netKeys),
+    paths: joinedSet(state.instancePaths),
+    path: state.instancePath,
+    record: state.record,
+    traceResult: state.traceResult,
+    traceSize: state.traceIndices.size,
+    pending: state.tracePending,
+  };
+  const previous = lastSelection;
+  lastSelection = next;
+  return !previous || Object.keys(next).some((key) => previous[key] !== next[key]);
+}
+
+function renderSelectionActions() {
+  if (!hasDocument || !selectionActions.size) return;
+  const container = document.getElementById('selectionActions');
+  if (!container) return;
+  container.querySelectorAll('[data-extension-action]').forEach((element) => element.remove());
+  const selection = selectionSnapshot();
+  for (const action of selectionActions.values()) {
+    const visible = safely(`selectionAction ${action.id} when()`, () => action.when ? action.when(selection) : true);
+    if (!visible) continue;
+    const button = document.createElement('button');
+    button.type = 'button';
+    button.textContent = action.label;
+    if (action.title) button.title = action.title;
+    button.dataset.extensionAction = `${action.owner}:${action.id}`;
+    button.addEventListener('click', (event) => {
+      event.stopPropagation();
+      Promise.resolve().then(() => action.run(selectionSnapshot())).catch((error) => {
+        warn(`selectionAction ${action.id} failed`, error);
+        showToast(`${action.label} failed: ${error?.message || error}`, { kind: 'error' });
+      });
+    });
+    container.append(button);
+  }
+}
+
+async function physicalTrace(options = {}) {
+  const data = viewData();
+  const raw = rawData();
+  if (!data || !raw) throw codedError('E9003', 'No layout is loaded');
+  let pins = [];
+  if (options.pin != null) {
+    const pin = findPin(options.pin);
+    if (!pin) throw codedError('E9003', 'The requested pin was not found in the loaded layout');
+    pins = [raw.pins?.[pin.figureIndex] || pin];
+  } else if (Number.isInteger(options.shapeIndex)) {
+    const shape = data.shapes?.[options.shapeIndex];
+    if (!shape) throw codedError('E9003', `Shape ${options.shapeIndex} does not exist`);
+    const source = raw.shapes?.[options.shapeIndex] || shape;
+    // A seed figure identical to the shape's own geometry always touches that shape.
+    pins = [{ ...source, terminal: `shape-${options.shapeIndex}`, name: `shape-${options.shapeIndex}`, layer: shape.layer, hierPath: shape.hierPath, purpose: 'pin', source: 'extension-seed' }];
+  } else {
+    throw codedError('E9003', 'trace.physical needs a pin or a shapeIndex');
+  }
+  const scopePaths = options.scope === 'selection' ? [...bridge.selection().instancePaths] : null;
+  if (scopePaths && !scopePaths.length) throw codedError('E9003', 'trace.physical scope "selection" needs a selected module');
+  const result = await requestPhysicalTrace({ layout: raw, pins, scopePaths }, { signal: options.signal });
+  return {
+    status: result?.complete === true && result?.status === 'complete' ? 'complete' : String(result?.status || 'incomplete'),
+    shapeIndices: Array.isArray(result?.shapeIndices) ? [...result.shapeIndices] : [],
+    diagnostics: { reason: result?.reason || '', warnings: Array.isArray(result?.warnings) ? result.warnings : [], seedComponentCount: result?.seedComponentCount ?? null },
+  };
+}
+
+// ---- camera ------------------------------------------------------------------------------------
+
+function vectorOf(value) {
+  if (!value) return null;
+  const parts = Array.isArray(value) ? value : [value.x, value.y, value.z];
+  return parts.length === 3 && parts.every((entry) => Number.isFinite(Number(entry))) ? new THREE.Vector3(...parts.map(Number)) : null;
+}
+
+function cameraGet() {
+  if (!bridge) return null;
+  return { position: bridge.camera.position.toArray(), target: bridge.controls.target.toArray() };
+}
+
+function cameraSet(view, options = {}) {
+  if (!bridge || !view) return;
+  const position = vectorOf(view.position);
+  const target = vectorOf(view.target) || bridge.controls.target.clone();
+  if (!position) throw codedError('E9003', 'camera.set needs a world position [x, y, z]');
+  bridge.setCameraView(position, target, { animate: options.animate === true });
+}
+
+// World-space picking ray through a viewport pixel (client coordinates, like pointer events).
+function cameraRay(clientX, clientY) {
+  if (!bridge?.canvas) return null;
+  const rect = bridge.canvas.getBoundingClientRect();
+  const pointer = new THREE.Vector2(
+    ((Number(clientX) - rect.left) / Math.max(1, rect.width)) * 2 - 1,
+    -((Number(clientY) - rect.top) / Math.max(1, rect.height)) * 2 + 1,
+  );
+  bridge.camera.updateMatrixWorld();
+  const raycaster = new THREE.Raycaster();
+  raycaster.setFromCamera(pointer, bridge.camera);
+  return { origin: raycaster.ray.origin.toArray(), direction: raycaster.ray.direction.toArray() };
+}
+
+function paddedBBox(bbox, padding) {
+  const factor = Number.isFinite(Number(padding)) ? Math.max(0, Number(padding)) : 0;
+  if (!factor) return bbox;
+  const dx = (bbox.max[0] - bbox.min[0]) * factor / 2;
+  const dy = (bbox.max[1] - bbox.min[1]) * factor / 2;
+  return { min: [bbox.min[0] - dx, bbox.min[1] - dy], max: [bbox.max[0] + dx, bbox.max[1] + dy] };
+}
+
+function cameraFlyTo(target = {}, options = {}) {
+  if (!bridge || !viewData()) return;
+  const bounds = bridge.bounds();
+  const bbox = target.bbox || { min: [bounds.minX, bounds.minY], max: [bounds.maxX, bounds.maxY] };
+  bridge.focusBBox(paddedBBox(bbox, options.padding), { animate: options.animate !== false });
+}
+
+// ---- overlays ------------------------------------------------------------------------------------
+
+function disposeObject(object) {
+  object.traverse((child) => {
+    child.geometry?.dispose?.();
+    const materials = Array.isArray(child.material) ? child.material : [child.material];
+    for (const material of materials) {
+      if (!material) continue;
+      for (const value of Object.values(material)) if (value?.isTexture) value.dispose();
+      material.dispose?.();
+    }
+  });
+}
+
+function overlayGroup(owner, name, options = {}) {
+  const key = scopedKey(owner, name);
+  const existing = overlayGroups.get(key);
+  if (existing) {
+    if (options.persist != null) existing.persist = options.persist === true;
+    return existing.group;
+  }
+  const group = new THREE.Group();
+  group.name = `${owner || 'VL3D'}:${name}`;
+  group.userData.extension = owner;
+  group.renderOrder = OVERLAY_RENDER_ORDER; // nested groups reset the group order; keep it above the layout
+  overlayRoot.add(group);
+  overlayGroups.set(key, { owner, name: String(name), group, persist: options.persist === true });
+  return group;
+}
+
+function removeGroup(key) {
+  const entry = overlayGroups.get(key);
+  if (!entry) return false;
+  entry.group.removeFromParent();
+  disposeObject(entry.group);
+  overlayGroups.delete(key);
+  return true;
+}
+
+function removeOverlay(owner, name) {
+  const key = scopedKey(owner, name);
+  let changed = removeGroup(key);
+  if (labels.has(key)) { removeLabel(key); changed = true; }
+  if (legends.has(key)) { setLegend(owner, name, null); changed = true; }
+  if (shapeLayer?.owner === owner && shapeLayer.name === String(name)) { clearShapeLayer(); changed = true; }
+  if (changed) requestRender();
+}
+
+function colormap(nameOrStops = DEFAULT_COLORMAP) {
+  const cacheKey = typeof nameOrStops === 'string' ? nameOrStops.trim().toLowerCase() : null;
+  if (cacheKey && colormapCache.has(cacheKey)) return colormapCache.get(cacheKey);
+  const stops = resolveStops(nameOrStops);
+  // Linear-space RGB lookup table used for vertex/instance colours (three.js works in linear sRGB).
+  const lut = new Float32Array(LUT_SIZE * 3);
+  const rgb = [0, 0, 0];
+  for (let index = 0; index < LUT_SIZE; index += 1) {
+    sampleStops(stops, index / (LUT_SIZE - 1), rgb);
+    scratchColor.setRGB(rgb[0], rgb[1], rgb[2], THREE.SRGBColorSpace);
+    lut[index * 3] = scratchColor.r; lut[index * 3 + 1] = scratchColor.g; lut[index * 3 + 2] = scratchColor.b;
+  }
+  let texture = null;
+  const api = Object.freeze({
+    sample(t, target = new THREE.Color()) {
+      sampleStops(stops, Number(t), rgb);
+      return target.setRGB(rgb[0], rgb[1], rgb[2], THREE.SRGBColorSpace);
+    },
+    texture() {
+      if (!texture) {
+        texture = new THREE.DataTexture(colormapBytes(stops), LUT_SIZE, 1, THREE.RGBAFormat);
+        texture.colorSpace = THREE.SRGBColorSpace;
+        texture.magFilter = THREE.LinearFilter;
+        texture.minFilter = THREE.LinearFilter;
+        texture.wrapS = THREE.ClampToEdgeWrapping;
+        texture.wrapT = THREE.ClampToEdgeWrapping;
+        texture.needsUpdate = true;
+      }
+      return texture;
+    },
+    css(direction = 'to right') { return colormapCss(stops, direction); },
+    lut,
+  });
+  if (cacheKey) colormapCache.set(cacheKey, api);
+  return api;
+}
+
+function shapeIndexOf(record) {
+  const shape = record.shape || record.source;
+  return Number.isInteger(shape?.shapeIndex) ? shape.shapeIndex : -1;
+}
+
+// Fill colours are multiplied by the render style's surface tint (dark in Metal). Heat-map fills are
+// scaled back up so a colormap reads the same in every style; edges are untinted and stay as they are.
+function fillGain() {
+  const tint = bridge?.surfaceTint?.();
+  if (!tint) return 1;
+  const luminance = 0.2126 * tint.r + 0.7152 * tint.g + 0.0722 * tint.b;
+  return Math.min(12, Math.max(1, 0.55 / Math.max(luminance, 1e-3)));
+}
+
+// Called by the viewer's colour pass for every record while a shape layer is active.
+// Returns true when `target` holds the final colour, a colour to use as the dimmed base, or null.
+function shapeColorOverride(record, baseColor, target, fill = false) {
+  const layer = shapeLayer;
+  if (!layer) return null;
+  const members = record.records?.length ? record.records : null;
+  let index = shapeIndexOf(record);
+  if (members) {
+    index = -1;
+    for (const member of members) {
+      const candidate = shapeIndexOf(member);
+      if (candidate >= 0 && layer.mask[candidate]) { index = candidate; break; }
+    }
+  }
+  if (index >= 0 && index < layer.mask.length && layer.mask[index]) {
+    const offset = index * 3;
+    target.setRGB(layer.colors[offset], layer.colors[offset + 1], layer.colors[offset + 2]);
+    if (fill && layer.gain !== 1) target.multiplyScalar(layer.gain);
+    return true;
+  }
+  if (!layer.dimOthers || !baseColor) return null;
+  scratchColor.set(bridge.themeBackground());
+  if (fill) scratchColor.multiplyScalar(layer.gain);
+  return dimColor.copy(baseColor).lerp(scratchColor, DIM_TOWARD_BACKGROUND);
+}
+
+function installShapeLayer(layer) {
+  if (layer) layer.gain = fillGain();
+  if (shapeLayer?.legendKey && shapeLayer.legendKey !== layer?.legendKey) {
+    const previous = shapeLayer;
+    setLegend(previous.owner, previous.name, null);
+  }
+  shapeLayer = layer;
+  bridge?.setShapeColorOverride(layer ? shapeColorOverride : null);
+  requestRender();
+}
+
+function clearShapeLayer(refresh = true) {
+  if (!shapeLayer) return;
+  const previous = shapeLayer;
+  shapeLayer = null;
+  if (previous.legendKey) setLegend(previous.owner, previous.name, null);
+  bridge?.setShapeColorOverride(null, refresh);
+  if (refresh) requestRender();
+}
+
+function shapeCount() {
+  return viewData()?.shapes?.length || 0;
+}
+
+function shapeScalars(owner, name, input = {}, options = {}) {
+  const count = shapeCount();
+  if (!count) return null;
+  const indices = input.indices || [];
+  const values = input.values || [];
+  if (indices.length !== values.length) throw codedError('E9003', 'shapeScalars needs indices and values of equal length');
+  const range = scalarRange(values, options);
+  const map = colormap(options.colormap || DEFAULT_COLORMAP);
+  const mask = new Uint8Array(count);
+  const colors = new Float32Array(count * 3);
+  const lut = map.lut;
+  const top = LUT_SIZE - 1;
+  let applied = 0;
+  for (let item = 0; item < indices.length; item += 1) {
+    const index = indices[item];
+    if (!(index >= 0 && index < count) || index !== Math.floor(index)) continue;
+    const t = scalarToUnit(values[item], range);
+    if (Number.isNaN(t)) continue;
+    const lutOffset = Math.round(t * top) * 3;
+    const offset = index * 3;
+    colors[offset] = lut[lutOffset]; colors[offset + 1] = lut[lutOffset + 1]; colors[offset + 2] = lut[lutOffset + 2];
+    if (!mask[index]) applied += 1;
+    mask[index] = 1;
+  }
+  const legend = options.legend ? { title: options.legend.title || String(name), unit: options.legend.unit || '', min: range.min, max: range.max, colormap: options.colormap || DEFAULT_COLORMAP, log: range.log } : null;
+  installShapeLayer({ owner, name: String(name), mask, colors, count: applied, dimOthers: options.dimOthers === true, legendKey: legend ? scopedKey(owner, name) : null });
+  if (legend) setLegend(owner, name, legend);
+  return { applied, min: range.min, max: range.max };
+}
+
+function shapeColors(owner, name, input = {}, options = {}) {
+  const count = shapeCount();
+  if (!count) return null;
+  const indices = input.indices || [];
+  const colorsIn = input.colors || [];
+  if (indices.length !== colorsIn.length) throw codedError('E9003', 'shapeColors needs indices and colors of equal length');
+  const mask = new Uint8Array(count);
+  const colors = new Float32Array(count * 3);
+  let applied = 0;
+  for (let item = 0; item < indices.length; item += 1) {
+    const index = indices[item];
+    if (!(index >= 0 && index < count) || index !== Math.floor(index)) continue;
+    scratchColor.set(colorsIn[item]);
+    const offset = index * 3;
+    colors[offset] = scratchColor.r; colors[offset + 1] = scratchColor.g; colors[offset + 2] = scratchColor.b;
+    if (!mask[index]) applied += 1;
+    mask[index] = 1;
+  }
+  installShapeLayer({ owner, name: String(name), mask, colors, count: applied, dimOthers: options.dimOthers === true, legendKey: null });
+  return { applied };
+}
+
+function clearShapes(owner, name) {
+  if (!shapeLayer || shapeLayer.owner !== owner) return;
+  if (name != null && shapeLayer.name !== String(name)) return;
+  clearShapeLayer();
+}
+
+// ---- screen-space labels -----------------------------------------------------------------------
+
+function ensureLayer(current, className) {
+  if (current?.isConnected) return current;
+  const viewport = bridge?.viewport || (hasDocument ? document.getElementById('viewport') : null);
+  if (!viewport) return null;
+  const element = document.createElement('div');
+  element.className = className;
+  element.setAttribute('aria-hidden', className === 'vl3d-ext-labels' ? 'true' : 'false');
+  viewport.append(element);
+  return element;
+}
+
+function labelWorld(label) {
+  label.world = toWorld(label.at.x, label.at.y, label.at.zUm, label.world || new THREE.Vector3());
+}
+
+function setLabel(owner, name, options = {}) {
+  if (!hasDocument) return null;
+  const at = options.at;
+  if (!at || ![at.x, at.y].every((value) => Number.isFinite(Number(value)))) throw codedError('E9003', 'overlay.label needs at: { x, y, zUm }');
+  const key = scopedKey(owner, name);
+  removeLabel(key);
+  labelLayer = ensureLayer(labelLayer, 'vl3d-ext-labels');
+  if (!labelLayer) return null;
+  const element = document.createElement('div');
+  const text = document.createElement('span');
+  text.className = 'vl3d-ext-label-text';
+  element.append(text);
+  const label = { key, owner, name: String(name), element, at: { x: Number(at.x), y: Number(at.y), zUm: Number(at.zUm ?? 0) }, kind: 'info', anchor: 'top', offsetPx: [0, 0], world: null };
+  const apply = (patch = {}) => {
+    if (patch.at) label.at = { x: Number(patch.at.x ?? label.at.x), y: Number(patch.at.y ?? label.at.y), zUm: Number(patch.at.zUm ?? label.at.zUm) };
+    if (patch.kind) label.kind = ['info', 'value', 'warn'].includes(patch.kind) ? patch.kind : 'info';
+    if (patch.anchor) label.anchor = patch.anchor === 'center' ? 'center' : 'top';
+    if (patch.offsetPx !== undefined) {
+      const pair = Array.isArray(patch.offsetPx) ? patch.offsetPx.map(Number) : [0, 0];
+      label.offsetPx = [Number.isFinite(pair[0]) ? pair[0] : 0, Number.isFinite(pair[1]) ? pair[1] : 0];
+    }
+    if (patch.text != null) { text.textContent = String(patch.text); element.title = text.textContent; }
+    element.className = `vl3d-ext-label kind-${label.kind} anchor-${label.anchor}${text.textContent.includes('\n') ? ' multiline' : ''}`;
+    element.dataset.extension = owner;
+    element.dataset.label = label.name;
+    labelWorld(label);
+    labelsDirty = true;
+    requestRender();
+  };
+  apply({ kind: options.kind || 'info', anchor: options.anchor || 'top', text: options.text ?? '', offsetPx: options.offsetPx ?? [0, 0] });
+  labelLayer.append(element);
+  labels.set(key, label);
+  return Object.freeze({
+    update(patch) { if (labels.get(key) === label) apply(patch || {}); },
+    remove() { if (labels.get(key) === label) { removeLabel(key); requestRender(); } },
+  });
+}
+
+function removeLabel(key) {
+  const label = labels.get(key);
+  if (!label) return;
+  label.element.remove();
+  labels.delete(key);
+}
+
+function cameraSignatureChanged() {
+  const camera = bridge.camera;
+  const viewport = bridge.viewport;
+  const values = [
+    camera.position.x, camera.position.y, camera.position.z,
+    camera.quaternion.x, camera.quaternion.y, camera.quaternion.z, camera.quaternion.w,
+    camera.fov, viewport?.clientWidth || 0, viewport?.clientHeight || 0,
+  ];
+  let changed = false;
+  for (let index = 0; index < values.length; index += 1) {
+    if (values[index] !== lastCamera[index]) { changed = true; lastCamera[index] = values[index]; }
+  }
+  return changed;
+}
+
+function placeLabels() {
+  const camera = bridge.camera;
+  const width = bridge.viewport?.clientWidth || 0;
+  const height = bridge.viewport?.clientHeight || 0;
+  for (const label of labels.values()) {
+    if (!label.world) labelWorld(label);
+    const projected = scratchVector.copy(label.world).project(camera);
+    const offscreen = !Number.isFinite(projected.x) || projected.z < -1 || projected.z > 1
+      || Math.abs(projected.x) > 1.05 || Math.abs(projected.y) > 1.05;
+    label.element.hidden = offscreen;
+    if (offscreen) continue;
+    const x = (projected.x + 1) * width / 2;
+    const y = (1 - projected.y) * height / 2;
+    const offset = label.anchor === 'center' ? 'translate(-50%, -50%)' : 'translate(-50%, calc(-100% - 9px))';
+    const [dx, dy] = label.offsetPx;
+    label.element.style.transform = `translate(${(x + dx).toFixed(1)}px, ${(y + dy).toFixed(1)}px) ${offset}`;
+  }
+}
+
+function scheduleCameraEvent() {
+  if (!listenerCount('camera:changed')) return;
+  const now = performance.now();
+  const wait = CAMERA_EVENT_INTERVAL_MS - (now - lastCameraEventAt);
+  if (wait <= 0 && cameraEventTimer == null) {
+    lastCameraEventAt = now;
+    emit('camera:changed', {});
+    return;
+  }
+  if (cameraEventTimer != null) return;
+  cameraEventTimer = setTimeout(() => {
+    cameraEventTimer = null;
+    lastCameraEventAt = performance.now();
+    emit('camera:changed', {});
+  }, Math.max(0, wait));
+}
+
+// ---- legend --------------------------------------------------------------------------------------
+
+function setLegend(owner, name, spec) {
+  const key = scopedKey(owner, name);
+  const existing = legends.get(key);
+  if (!spec) {
+    if (existing) { existing.element.remove(); legends.delete(key); }
+    return;
+  }
+  if (!hasDocument) return;
+  legendLayer = ensureLayer(legendLayer, 'vl3d-ext-legends');
+  if (!legendLayer) return;
+  const range = scalarRange([], { min: spec.min ?? 0, max: spec.max ?? 1, log: spec.log === true });
+  const map = colormap(spec.colormap || DEFAULT_COLORMAP);
+  const element = existing?.element || document.createElement('div');
+  element.className = 'vl3d-ext-legend';
+  element.dataset.extension = owner;
+  element.dataset.legend = String(name);
+  element.setAttribute('role', 'img');
+  const unit = spec.unit ? ` (${spec.unit})` : '';
+  element.setAttribute('aria-label', `${spec.title || name}${unit}: ${formatScalar(range.min)} to ${formatScalar(range.max)}${range.log ? ', logarithmic' : ''}`);
+  element.textContent = '';
+  const title = document.createElement('div');
+  title.className = 'vl3d-ext-legend-title';
+  title.textContent = `${spec.title || name}${unit}`;
+  const bar = document.createElement('div');
+  bar.className = 'vl3d-ext-legend-bar';
+  bar.style.background = map.css();
+  const ticks = document.createElement('div');
+  ticks.className = 'vl3d-ext-legend-ticks';
+  const tickValues = legendTicks(range, 3);
+  for (const value of tickValues) {
+    const tick = document.createElement('span');
+    tick.textContent = formatScalar(value);
+    ticks.append(tick);
+  }
+  element.append(title, bar, ticks);
+  if (range.log) {
+    const note = document.createElement('div');
+    note.className = 'vl3d-ext-legend-note';
+    note.textContent = 'log scale';
+    element.append(note);
+  }
+  if (!existing) legendLayer.append(element);
+  legends.set(key, { owner, name: String(name), element, spec: { ...spec } });
+}
+
+// ---- UI ----------------------------------------------------------------------------------------------
+
+function domId(owner, id) {
+  return `vl3d-ext-${String(owner || 'global').replace(/[^A-Za-z0-9_-]/g, '_')}-${String(id).replace(/[^A-Za-z0-9_-]/g, '_')}`;
+}
+
+function insertOrdered(container, element, order, before = null) {
+  const siblings = [...container.querySelectorAll(':scope > [data-extension-order]')];
+  const next = siblings.find((sibling) => Number(sibling.dataset.extensionOrder) > order);
+  if (next) container.insertBefore(element, next);
+  else if (before && before.parentElement === container) container.insertBefore(element, before);
+  else container.append(element);
+}
+
+function createPanel(owner, options = {}) {
+  if (!hasDocument) return null;
+  if (!options.id) throw codedError('E9003', 'ui.panel needs an id');
+  const elementId = domId(owner, options.id);
+  const existing = panels.get(elementId);
+  if (existing?.details.isConnected) return existing.body;
+  const location = options.location === 'sidebar' ? 'sidebar' : 'inspector';
+  const order = Number.isFinite(Number(options.order)) ? Number(options.order) : 100;
+  const details = document.createElement('details');
+  details.id = elementId;
+  details.dataset.extension = owner;
+  details.dataset.extensionOrder = String(order);
+  details.open = options.open !== false;
+  const summary = document.createElement('summary');
+  const body = document.createElement('div');
+  if (location === 'sidebar') {
+    details.className = 'panel vl3d-ext-panel';
+    const title = document.createElement('span');
+    title.textContent = options.title || options.id;
+    const hint = document.createElement('span');
+    hint.className = 'summary-value';
+    hint.textContent = 'Extension';
+    summary.append(title, hint);
+    body.className = 'panel-body vl3d-ext-panel-body';
+  } else {
+    details.className = 'inspector-section secondary-inspector vl3d-ext-panel';
+    summary.textContent = options.title || options.id;
+    body.className = 'vl3d-ext-panel-body';
+  }
+  details.append(summary, body);
+  const container = document.querySelector(location === 'sidebar' ? '.sidebar-scroll' : '.inspector-scroll');
+  if (!container) return null;
+  const anchor = location === 'inspector' ? container.querySelector(':scope > .secondary-inspector:not(.vl3d-ext-panel)') : null;
+  insertOrdered(container, details, order, anchor);
+  panels.set(elementId, { owner, details, body });
+  return body;
+}
+
+function ensureToolbar() {
+  if (toolbarCluster?.isConnected) return toolbarCluster;
+  const toolbar = document.querySelector('.view-toolbar');
+  if (!toolbar) return null;
+  toolbarCluster = document.createElement('div');
+  toolbarCluster.className = 'toolbar-cluster vl3d-ext-toolbar';
+  toolbarCluster.setAttribute('role', 'group');
+  toolbarCluster.setAttribute('aria-label', 'Extensions');
+  const help = toolbar.querySelector('.navigation-short-help');
+  if (help) toolbar.insertBefore(toolbarCluster, help);
+  else toolbar.append(toolbarCluster);
+  return toolbarCluster;
+}
+
+function toolbarButton(owner, options = {}) {
+  if (!hasDocument) return null;
+  if (!options.id) throw codedError('E9003', 'ui.toolbarButton needs an id');
+  const elementId = domId(owner, options.id);
+  toolbarButtons.get(elementId)?.button.remove();
+  const cluster = ensureToolbar();
+  if (!cluster) return null;
+  const button = document.createElement('button');
+  button.type = 'button';
+  button.id = elementId;
+  button.dataset.extension = owner;
+  button.textContent = options.label || options.id;
+  if (options.title) button.title = options.title;
+  let active = false;
+  if (options.toggle) button.setAttribute('aria-pressed', 'false');
+  button.addEventListener('click', () => {
+    if (options.toggle) { active = !active; button.setAttribute('aria-pressed', String(active)); }
+    Promise.resolve().then(() => options.onClick?.(active)).catch((error) => {
+      warn(`toolbar button ${options.id} failed`, error);
+      showToast(`${button.textContent} failed: ${error?.message || error}`, { kind: 'error' });
+    });
+  });
+  cluster.append(button);
+  toolbarButtons.set(elementId, { owner, button });
+  return Object.freeze({
+    setActive(value) { active = Boolean(value); if (options.toggle) button.setAttribute('aria-pressed', String(active)); },
+    setDisabled(value) { button.disabled = Boolean(value); },
+    remove() {
+      button.remove();
+      toolbarButtons.delete(elementId);
+      if (toolbarCluster && !toolbarCluster.children.length) { toolbarCluster.remove(); toolbarCluster = null; }
+    },
+  });
+}
+
+function registerSelectionAction(owner, options = {}) {
+  if (!options.id || typeof options.run !== 'function') throw codedError('E9003', 'ui.selectionAction needs an id and run()');
+  selectionActions.set(scopedKey(owner, options.id), {
+    owner, id: String(options.id), label: options.label || String(options.id), title: options.title || '',
+    when: typeof options.when === 'function' ? options.when : null, run: options.run,
+  });
+  renderSelectionActions();
+  return Object.freeze({ remove() { selectionActions.delete(scopedKey(owner, options.id)); renderSelectionActions(); } });
+}
+
+function showToast(message, options = {}) {
+  if (!hasDocument) return;
+  toastLayer = ensureLayer(toastLayer, 'vl3d-ext-toasts');
+  if (!toastLayer) return;
+  const kind = ['info', 'warn', 'error'].includes(options.kind) ? options.kind : 'info';
+  const toast = document.createElement('div');
+  toast.className = `vl3d-ext-toast kind-${kind}`;
+  toast.setAttribute('role', kind === 'error' ? 'alert' : 'status');
+  toast.textContent = String(message ?? '');
+  toastLayer.append(toast);
+  while (toastLayer.children.length > 4) toastLayer.firstElementChild.remove();
+  const duration = Number.isFinite(Number(options.ms)) ? Number(options.ms) : (kind === 'error' ? 6000 : 3200);
+  setTimeout(() => toast.remove(), Math.max(500, duration));
+}
+
+function themeInfo() {
+  const name = bridge?.theme() || (hasDocument && document.body?.classList.contains('light-theme') ? 'light' : 'dark');
+  const style = bridge?.style() || (hasDocument ? document.body?.dataset.vl3dStyle : '') || 'metal';
+  const computed = hasDocument && document.body ? getComputedStyle(document.body) : null;
+  const read = (variable) => computed?.getPropertyValue(variable).trim() || '';
+  return {
+    name,
+    style,
+    css: { accent: read('--accent'), text: read('--text'), muted: read('--muted'), panel: read('--panel'), border: read('--line') },
+  };
+}
+
+// ---- events ----------------------------------------------------------------------------------------
+
+function subscribe(owner, type, handler) {
+  if (!EVENT_TYPES.has(type)) throw codedError('E9003', `Unknown extension event: ${type}`);
+  if (typeof handler !== 'function') throw codedError('E9003', 'api.on needs a handler function');
+  if (!listeners.has(type)) listeners.set(type, new Set());
+  const entry = { owner, handler };
+  listeners.get(type).add(entry);
+  return () => { listeners.get(type)?.delete(entry); };
+}
+
+function viewState() {
+  return { zScale: bridge?.worldUnitsPerUm() ?? 1, style: bridge?.style() || 'metal', theme: bridge?.theme() || 'dark' };
+}
+
+// ---- API objects -------------------------------------------------------------------------------
+
+function storageKey(owner, key) {
+  return `vl3d.ext.${owner || 'global'}.${String(key)}`;
+}
+
+function createApi(owner, descriptor = {}) {
+  const hasBackend = Boolean(descriptor.hasBackend) && Boolean(owner);
+  const backendUrl = (path = '') => {
+    const suffix = String(path || '');
+    return new URL(`../../api/ext/${encodeURIComponent(owner)}${suffix.startsWith('/') || !suffix ? suffix : `/${suffix}`}`, import.meta.url);
+  };
+  const api = {
+    version: EXTENSION_API_VERSION,
+    id: owner,
+    THREE,
+    get ready() { return readyPromise; },
+    on: (type, handler) => subscribe(owner, type, handler),
+    layout: Object.freeze({
+      info: layoutInfo,
+      data: rawData,
+      viewData,
+      index: layoutIndex,
+      nets: () => (layoutIndex()?.netRows || []).map((row) => ({ key: row.key, name: row.net, scope: row.path, shapeCount: row.shapeCount })),
+      pins: (filter = {}) => (layoutIndex()?.pins || []).filter((pin) => (
+        (filter.netKey == null || pin.netKey === filter.netKey)
+        && (filter.hierPath == null || pin.hierPath === filter.hierPath)
+        && (filter.name == null || pin.terminal === filter.name || pin.name === filter.name)
+      )).map(pinRecord),
+      shapes: queryShapes,
+      devices: layoutDevices,
+      instances: layoutInstances,
+      labels: layoutLabels,
+      sourcePath: layoutSourcePath,
+    }),
+    stack: Object.freeze({
+      layers: stackLayers,
+      dielectrics: () => normalizedDielectrics(viewData()?.technology),
+      substrate: () => normalizedSubstrate(viewData()?.technology),
+      toWorld,
+      fromWorld: (point) => (point ? fromWorld(point) : null),
+      worldSpan,
+      zRange,
+      extras: () => {
+        const extras = viewData()?.technology?.electricalExtras;
+        return extras && typeof extras === 'object' ? extras : null;
+      },
+      profileSource,
+    }),
+    selection: Object.freeze({
+      get: selectionSnapshot,
+      selectNet(netKey, options = {}) {
+        if (!bridge || !layoutIndex()) return;
+        bridge.selectNet(String(netKey), options.additive === true);
+        if (options.fly) {
+          const bbox = mergeBBoxes(layoutIndex().shapesByNet.get(String(netKey)) || []);
+          if (bbox) bridge.focusBBox(bbox, { animate: true });
+        }
+      },
+      selectPin(pinRef, options = {}) {
+        const pin = findPin(pinRef);
+        if (!pin || !bridge) return false;
+        bridge.selectPin(pin);
+        if (options.fly) bridge.focusBBox(pin.bbox, { pinLayer: pin.layer, animate: true });
+        return true;
+      },
+      selectInstance(hierPath, options = {}) {
+        if (!bridge || !layoutIndex()) return;
+        bridge.selectInstance(String(hierPath));
+        const instance = layoutIndex().instancesByPath.get(String(hierPath));
+        if (options.fly && instance?.bbox) bridge.focusBBox(instance.bbox, { animate: true });
+      },
+      clear: () => bridge?.clearSelection(),
+    }),
+    trace: Object.freeze({ physical: physicalTrace }),
+    extensions: Object.freeze({
+      list: () => [...extensions.values()].filter((entry) => entry.active).map((entry) => ({
+        id: entry.id, name: entry.descriptor.name || entry.id, version: entry.descriptor.version || '',
+        builtin: entry.descriptor.builtin === true, hasBackend: entry.descriptor.hasBackend === true,
+      })),
+      get: (extensionId) => {
+        const entry = extensions.get(String(extensionId));
+        return entry?.active ? entry.handle : undefined;
+      },
+    }),
+    camera: Object.freeze({
+      get: cameraGet,
+      set: cameraSet,
+      flyTo: cameraFlyTo,
+      fit: () => bridge?.fit(),
+      ray: cameraRay,
+      object: () => bridge?.camera || null,
+    }),
+    overlay: Object.freeze({
+      group: (name, options) => overlayGroup(owner, name, options),
+      remove: (name) => removeOverlay(owner, name),
+      shapeScalars: (name, input, options) => shapeScalars(owner, name, input, options),
+      shapeColors: (name, input, options) => shapeColors(owner, name, input, options),
+      clearShapes: (name) => clearShapes(owner, name),
+      shapeLayer: () => (shapeLayer ? { owner: shapeLayer.owner, name: shapeLayer.name, count: shapeLayer.count } : null),
+      label: (name, options) => setLabel(owner, name, options),
+      legend: (name, spec) => { setLegend(owner, name, spec || null); },
+      colormap,
+    }),
+    requestRender,
+    ui: Object.freeze({
+      panel: (options) => createPanel(owner, options),
+      toolbarButton: (options) => toolbarButton(owner, options),
+      selectionAction: (options) => registerSelectionAction(owner, options),
+      toast: (message, options) => showToast(message, options),
+      theme: themeInfo,
+    }),
+    backend: Object.freeze({
+      available: hasBackend,
+      fetch(path = '', init = {}) {
+        if (!hasBackend) return Promise.reject(codedError('E8010', `Extension ${owner || '(global)'} has no backend`));
+        return fetch(backendUrl(path), init);
+      },
+      async json(path = '', body = undefined) {
+        if (!hasBackend) throw codedError('E8010', `Extension ${owner || '(global)'} has no backend`);
+        const response = await fetch(backendUrl(path), body === undefined ? { method: 'GET' } : {
+          method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify(body),
+        });
+        const text = await response.text();
+        let payload = null;
+        try { payload = text ? JSON.parse(text) : null; } catch { payload = null; }
+        if (!response.ok) {
+          const detail = payload?.error || {};
+          throw codedError(detail.code || 'E8010', detail.message || `Extension backend request failed (${response.status})`);
+        }
+        return payload;
+      },
+    }),
+    storage: Object.freeze({
+      get(key, fallback = null) {
+        try {
+          const raw = globalScope.localStorage?.getItem(storageKey(owner, key));
+          return raw == null ? fallback : JSON.parse(raw);
+        } catch { return fallback; }
+      },
+      set(key, value) {
+        try {
+          if (value === undefined) globalScope.localStorage?.removeItem(storageKey(owner, key));
+          else globalScope.localStorage?.setItem(storageKey(owner, key), JSON.stringify(value));
+          return true;
+        } catch { return false; }
+      },
+    }),
+  };
+  return Object.freeze(api);
+}
+
+// ---- extension loading -------------------------------------------------------------------------------
+
+async function activateExtension(moduleUrl, descriptor = {}) {
+  let module;
+  try {
+    module = await import(moduleUrl);
+  } catch (error) {
+    reportActivationFailure(descriptor.id || moduleUrl, error);
+    return null;
+  }
+  const id = String(descriptor.id || module.id || '').trim();
+  if (!/^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$/.test(id)) {
+    reportActivationFailure(moduleUrl, codedError('E8011', 'Extension modules need an id of letters, digits, ".", "_" or "-"'));
+    return null;
+  }
+  if (extensions.has(id)) {
+    reportActivationFailure(id, codedError('E8011', `Extension id ${id} is already active`));
+    return null;
+  }
+  const api = createApi(id, descriptor);
+  const record = { id, descriptor: { ...descriptor, id }, module, api, active: false, handle: undefined };
+  extensions.set(id, record);
+  try {
+    if (typeof module.activate !== 'function') throw codedError('E8011', 'Extension module has no activate(api) export');
+    const returned = await module.activate(api);
+    record.handle = returned !== undefined ? returned : module.handle;
+    record.active = true;
+  } catch (error) {
+    reportActivationFailure(id, error);
+    disposeOwner(id);
+    extensions.delete(id);
+    return null;
+  }
+  // An extension that activates after the first layout still sees it.
+  if (layoutInfo()) emit('layout:loaded', () => ({ info: layoutInfo() }), id);
+  return record;
+}
+
+function reportActivationFailure(name, error) {
+  warn(`extension ${name} failed to activate`, error);
+  showToast(`Extension ${name} failed to load: ${error?.message || error}`, { kind: 'error' });
+}
+
+function disposeOwner(owner) {
+  for (const set of listeners.values()) for (const entry of [...set]) if (entry.owner === owner) set.delete(entry);
+  for (const [key, entry] of [...overlayGroups]) if (entry.owner === owner) removeGroup(key);
+  for (const [key, label] of [...labels]) if (label.owner === owner) removeLabel(key);
+  for (const legend of [...legends.values()]) if (legend.owner === owner) setLegend(owner, legend.name, null);
+  for (const [key, action] of [...selectionActions]) if (action.owner === owner) selectionActions.delete(key);
+  for (const [key, entry] of [...toolbarButtons]) if (entry.owner === owner) { entry.button.remove(); toolbarButtons.delete(key); }
+  for (const [key, entry] of [...panels]) if (entry.owner === owner) { entry.details.remove(); panels.delete(key); }
+  if (shapeLayer?.owner === owner) clearShapeLayer();
+}
+
+async function loadBuiltins() {
+  let list = [];
+  try {
+    const module = await import('./extensions/index.js');
+    list = Array.isArray(module.builtinExtensions) ? module.builtinExtensions : [];
+  } catch (error) {
+    warn('built-in extension list failed to load', error);
+  }
+  for (const entry of list) {
+    const spec = typeof entry === 'string' ? { url: entry } : entry || {};
+    if (!spec.url) continue;
+    await activateExtension(new URL(spec.url, new URL('./extensions/index.js', import.meta.url)).href, { id: spec.id, builtin: true, hasBackend: false });
+  }
+}
+
+async function loadExternal() {
+  let payload = null;
+  try {
+    const response = await fetch(new URL('../../api/extensions', import.meta.url), { cache: 'no-store' });
+    if (!response.ok) return;
+    payload = await response.json();
+  } catch {
+    return; // Static deployment without the local server: built-in extensions only.
+  }
+  for (const rejected of Array.isArray(payload?.rejected) ? payload.rejected : []) {
+    showToast(`Extension mount rejected (${rejected.code || 'VL3D-E2024'}): ${rejected.message || ''}`, { kind: 'warn', ms: 8000 });
+  }
+  for (const entry of Array.isArray(payload?.extensions) ? payload.extensions : []) {
+    if (!entry?.id || typeof entry.entry !== 'string' || !entry.entry.startsWith('/ext/')) continue;
+    await activateExtension(new URL(entry.entry, globalScope.location?.href || import.meta.url).href, {
+      id: entry.id, name: entry.name, version: entry.version, apiVersion: entry.apiVersion, hasBackend: entry.hasBackend === true, builtin: false,
+    });
+  }
+}
+
+function bootExtensions() {
+  if (!bootPromise) {
+    bootPromise = (async () => {
+      await loadBuiltins();
+      await loadExternal();
+    })().catch((error) => warn('extension boot failed', error)).finally(() => bootResolve());
+  }
+  return bootPromise;
+}
+
+// Resolves once the viewer finished its startup (layout requested by the URL included) and every
+// built-in and mounted extension has been activated or has failed.
+const readyPromise = Promise.all([viewerReadyPromise, bootDone]).then(() => globalApi);
+
+// ---- viewer hooks --------------------------------------------------------------------------------------
+
+function onLayoutCleared() {
+  if (!layoutPresent) return;
+  layoutPresent = false;
+  stackCache = null;
+  lastSelection = null;
+  clearShapeLayer(false);
+  for (const [key, entry] of [...overlayGroups]) if (!entry.persist) removeGroup(key);
+  for (const key of [...labels.keys()]) removeLabel(key);
+  for (const legend of [...legends.values()]) setLegend(legend.owner, legend.name, null);
+  emit('layout:cleared', {});
+}
+
+function onLayoutLoaded() {
+  layoutPresent = true;
+  loadedKey = bridge.loadKey() || bridge.layoutKey();
+  stackCache = null;
+  lastSelection = null;
+  labelsDirty = true;
+  emit('layout:loaded', () => ({ info: layoutInfo() }));
+  if (listenerCount('selection:changed')) selectionChanged();
+  renderSelectionActions();
+}
+
+function onInspector() {
+  if (selectionActions.size) renderSelectionActions();
+  if (!listenerCount('selection:changed')) return;
+  if (selectionChanged()) emit('selection:changed', () => ({ selection: selectionSnapshot() }));
+}
+
+function onViewChanged() {
+  stackCache = null;
+  if (shapeLayer) shapeLayer.gain = fillGain(); // the style may have changed the surface tint
+  if (labels.size) {
+    for (const label of labels.values()) labelWorld(label);
+    labelsDirty = true;
+  }
+  emitCoalesced('view:changed');
+}
+
+function onPick(event, pin = null) {
+  if (!listenerCount('pick') || !bridge || !viewData()) return;
+  const started = performance.now();
+  const canvas = bridge.canvas;
+  const rect = canvas.getBoundingClientRect();
+  const pointer = new THREE.Vector2(
+    ((event.clientX - rect.left) / Math.max(1, rect.width)) * 2 - 1,
+    -((event.clientY - rect.top) / Math.max(1, rect.height)) * 2 + 1,
+  );
+  const raycaster = new THREE.Raycaster();
+  raycaster.setFromCamera(pointer, bridge.camera);
+  const meshes = [];
+  for (const root of bridge.pickRoots()) {
+    if (!root.visible) continue;
+    root.traverseVisible((object) => { if (object.isMesh && (object.userData?.records || object.userData?.record)) meshes.push(object); });
+  }
+  const hit = raycaster.intersectObjects(meshes, false)[0] || null;
+  let record = null;
+  if (hit) record = hit.object.isInstancedMesh ? hit.object.userData.records?.[hit.instanceId] : hit.object.userData.record;
+  const member = record?.records?.length ? record.records[0] : record;
+  const shape = member ? (member.shape || member.source) : null;
+  const point = hit ? fromWorld(hit.point) : null;
+  emit('pick', {
+    shapeIndex: Number.isInteger(shape?.shapeIndex) ? shape.shapeIndex : null,
+    layer: member?.layer || null,
+    netKey: member?.netKey || shape?.netKey || null,
+    hierPath: member?.hierPath ?? null,
+    point,
+    button: event.button,
+    shiftKey: event.shiftKey === true,
+    altKey: event.altKey === true,
+    ctrlKey: event.ctrlKey === true || event.metaKey === true,
+    pin: pin ? pinRecord(pin) : null,
+    clientX: event.clientX,
+    clientY: event.clientY,
+    pickMs: performance.now() - started,
+  });
+}
+
+function onAfterRender() {
+  if (!labels.size && !listenerCount('camera:changed')) return;
+  const changed = cameraSignatureChanged();
+  if (labels.size && (changed || labelsDirty)) {
+    labelsDirty = false;
+    placeLabels();
+  }
+  if (changed) scheduleCameraEvent();
+}
+
+function onMotion(isMoving) {
+  moving = isMoving;
+  for (const entry of overlayGroups.values()) {
+    const group = entry.group;
+    if (group.userData.hideWhileMoving !== true) {
+      if (group.userData.vl3dHiddenForMotion) { group.visible = true; delete group.userData.vl3dHiddenForMotion; }
+      continue;
+    }
+    if (isMoving && group.visible) { group.visible = false; group.userData.vl3dHiddenForMotion = true; }
+    else if (!isMoving && group.userData.vl3dHiddenForMotion) { group.visible = true; delete group.userData.vl3dHiddenForMotion; }
+  }
+}
+
+// The viewer calls hooks.<name>() at a handful of places; see "Viewer hooks" in docs/EXTENSION_API.md.
+const hooks = Object.freeze({
+  layoutCleared: onLayoutCleared,
+  layoutLoaded: onLayoutLoaded,
+  inspectorUpdated: onInspector,
+  layersChanged: () => emitCoalesced('layers:changed'),
+  viewChanged: onViewChanged,
+  pick: onPick,
+  afterRender: onAfterRender,
+  beforeRender: (isMoving) => {
+    if (isMoving === moving) return;
+    if (overlayGroups.size) onMotion(isMoving); else moving = isMoving;
+    emit('camera:motion', () => ({ moving: isMoving }));
+  },
+  boot: bootExtensions,
+  viewerReady: () => viewerReadyResolve?.(),
+});
+
+export function attachViewer(viewerBridge) {
+  bridge = viewerBridge;
+  viewerBridge.scene.add(overlayRoot);
+  return hooks;
+}
+
+// Test support: the pure parts of the host without a viewer.
+export const internals = Object.freeze({ createApi, emit, listeners, hooks, overlayRoot, activateExtension, get bridge() { return bridge; } });
+
+const globalApi = createApi('', {});
+try {
+  if (!Object.hasOwn(globalScope, 'VL3D')) {
+    Object.defineProperty(globalScope, 'VL3D', { value: globalApi, writable: false, configurable: true, enumerable: true });
+  }
+} catch (error) {
+  warn('window.VL3D could not be defined', error);
+}

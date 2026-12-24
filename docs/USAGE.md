@@ -104,6 +104,26 @@ profile 或 stream layer map。未知数字层保留数据并提示映射，默�
 左键拖动旋转，Shift+左键、中键或右键拖动平移，滚轮缩放，**Fit** 适配窗口。
 移动时使用 fast preview，停止后恢复细节。
 
+## 电感的趋肤深度与磁场（浏览器）
+
+浏览器界面内置 **EM field · skin depth** 面板（侧栏）和工具栏 **EM** 按钮。
+用 **Load → Layout file · browser JSON** 打开 `examples/octagon-inductor.json`
+或 `examples/twin-coils.json`，点 **EM**：
+
+- 面板自动列出识别到的线圈（器件元数据优先，否则按顶层厚金属上的绕线形状判断），
+  端口取线圈上的 pin；也可以选中模块、net 或追踪结果后点 **Use selection**。
+- 输入频率后，**Skin depth by layer** 表给出各金属层的 δ、t/δ 和 R_ac/R_dc，
+  线圈旁的标签和截面图同步更新；σ 可在表中改写（`*` 表示教科书默认值）。
+- **Display** 切换等值壳（默认）、体渲染和切面；切面模式下点击平面读出该点 |B|，
+  点击金属读出金属处的 |B|。
+- **In the strong-field zone** 列出落在强场区（相对峰值的 dB 阈值）内的其他图形，
+  **Highlight all** 按 |B| 给它们着色。
+- twin-coils 示例把第二个线圈的相位设为 180°，即成 8 字形，远场明显抵消。
+
+这是静磁近似（直流电流分布 + Biot–Savart），不含衬底涡流和邻近效应，
+用于看量级和形状，不能代替电磁仿真。EM 默认关闭，开关状态按浏览器记住；
+URL 加 `em=1` 直接打开。模型、公式和校验见 [EM_OVERLAY.md](EM_OVERLAY.md)。
+
 ## 看到“不完整”后如何处理
 
 先展开追踪详情，按实际原因处理：

@@ -12,6 +12,9 @@
     "/optional/path/to/profile-directory"
   ],
   "streamLayerMap": "/optional/path/to/gds-layer-map.json",
+  "extensions": [
+    "/optional/path/to/extension-directory"
+  ],
   "views": [
     "layout",
     "maskLayout",

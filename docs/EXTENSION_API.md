@@ -1,0 +1,362 @@
+# Extension API (browser client)
+
+Analysis tools can drive the 3D view without touching the viewer source: read the loaded layout
+and layer stack, colour shapes by a value, add 3D objects and screen labels, add panels and
+buttons, and talk to their own local backend through the VL3D server. The same object serves three
+kinds of caller:
+
+* **built-in extensions** in `public/src/extensions/`, loaded after the viewer boots;
+* **mounted extensions** in their own directory, served by the local server (`vl3d web --extension DIR`);
+* **automation**: the API is also `window.VL3D` (scripts, Playwright, an embedding page).
+
+API version: **1** (`api.version`). Additions keep the version; a breaking change would raise it.
+
+- [Minimal extension](#minimal-extension)
+- [Extension module and manifest](#extension-module-and-manifest)
+- [Mounting and server routes](#mounting-and-server-routes)
+- [API reference](#api-reference)
+- [Coordinates](#coordinates)
+- [Performance notes](#performance-notes)
+- [Electrical technology data](#electrical-technology-data)
+- [Behaviour notes](#behaviour-notes)
+- [Viewer integration](#viewer-integration)
+
+## Minimal extension
+
+`my-ext/vl3d-extension.json`:
+
+```json
+{ "id": "my-ext", "name": "My extension", "version": "0.1.0", "apiVersion": 1, "entry": "web/plugin.js" }
+```
+
+`my-ext/web/plugin.js` (colours the selected net by shape area and labels its first shape):
+
+```js
+export function activate(api) {
+  const body = api.ui.panel({ id: 'main', title: 'My extension' });
+  body.textContent = 'Select a net.';
+  api.on('selection:changed', ({ selection }) => {
+    const shapes = selection.netKeys.flatMap((netKey) => api.layout.shapes({ netKey }));
+    if (!shapes.length) {
+      api.overlay.clearShapes('area');
+      api.overlay.remove('first');
+      return;
+    }
+    const area = (shape) => (shape.bbox.max[0] - shape.bbox.min[0]) * (shape.bbox.max[1] - shape.bbox.min[1]);
+    api.overlay.shapeScalars('area',
+      { indices: shapes.map((shape) => shape.index), values: shapes.map(area) },
+      { colormap: 'viridis', dimOthers: true, legend: { title: 'Bounding-box area', unit: 'um²' } });
+    const first = shapes[0];
+    const layer = api.stack.layers().find((entry) => entry.name === first.layer);
+    api.overlay.label('first', {
+      at: { x: first.bbox.max[0], y: first.bbox.max[1], zUm: layer?.zTopUm ?? 0 },
+      text: `${shapes.length} shapes`, kind: 'value',
+    });
+    body.textContent = `${selection.netKeys.length} net(s), ${shapes.length} shapes`;
+  });
+}
+```
+
+Run it with `./bin/vl3d web --extension ./my-ext`. A fuller example with a backend is in
+[`examples/extension-hello/`](../examples/extension-hello): a panel, an area heat map with a
+legend for the selected net or physical trace, a pin label (button and selection action), and a
+small standard-library Python echo backend called through the proxy.
+
+## Extension module and manifest
+
+An extension is an ES module:
+
+```js
+export const id = 'my-ext';             // optional when the manifest or built-in list gives it
+export async function activate(api) {}  // required; may be async; its return value is the extension's handle
+export const handle = {};               // optional alternative to returning a handle from activate()
+export function deactivate() {}         // optional (not called in v1, see deviations)
+```
+
+Other code reaches the handle with `window.VL3D.extensions.get('my-ext')`.
+
+`api` is scoped to the extension id: overlays, panels, storage keys and backend calls are
+namespaced by it. Import three.js only through `api.THREE`; a second copy of three.js does not
+share classes with the viewer.
+
+A failing import or `activate` never stops the viewer: the error goes to the console, a toast
+reports `VL3D-E8011`, and everything the extension registered is removed. If a layout is already
+loaded when an extension activates, the host replays `layout:loaded` to that extension only.
+
+**Built-in** extensions are listed in `public/src/extensions/index.js`:
+
+```js
+export const builtinExtensions = [ './em-field/plugin.js', { id: 'x', url: './x/plugin.js' } ];
+```
+
+**Mounted** extensions are directories with `vl3d-extension.json`:
+
+| Field | Meaning |
+|---|---|
+| `id` | 1–64 characters `[A-Za-z0-9._-]`, starting with a letter or digit; unique across mounts |
+| `name`, `version` | display strings |
+| `apiVersion` | `1` (omitted = 1; a newer value is rejected) |
+| `entry` | module path inside the directory, default `web/plugin.js` (`.js`/`.mjs`) |
+| `backend` | optional, one of the two forms below |
+
+```json
+"backend": { "url": "http://127.0.0.1:5188", "healthPath": "/health" }
+"backend": { "command": ["{python}", "-m", "pkg.serve", "--port", "{port}"], "cwd": "{extensionDir}", "healthPath": "/health", "env": { "PKG_HOME": "{extensionDir}/data" } }
+```
+
+Placeholders in `command`, `env` values and `cwd`:
+
+| Placeholder | Value |
+|---|---|
+| `{port}` | the free loopback port chosen for this start (`command`, `env`) |
+| `{python}` | `VL3D_PYTHON`, else the configured native Python (`native.nativePython`) or `tools.python`, else `python3` (`command`, `env`) |
+| `{extensionDir}` | absolute path of the extension directory (`command`, `env`; `cwd` may start with it and must stay inside the directory) |
+
+* `url` must be `http://` on `127.0.0.1`, `localhost` or `[::1]`.
+* `command` is started lazily on the first proxied request, in its own process group, with
+  `{port}` replaced by a free loopback port. It must listen on `127.0.0.1:{port}`. The server
+  waits up to 30 s for `healthPath` to answer 2xx (or, without `healthPath`, for the port to
+  accept a connection), restarts it on the next request after it exits, and stops it when the
+  server stops. `cwd` must stay inside the extension directory. The process gets the server's
+  environment plus `env`, `VL3D_EXTENSION_ID`, `VL3D_EXTENSION_PORT` and `VL3D_SERVER_URL`.
+* Commands come only from manifests the user mounted explicitly; nothing is discovered or run
+  implicitly.
+
+## Mounting and server routes
+
+Mount with any of (in this priority order; duplicates are dropped, the first id wins):
+
+1. `vl3d web --extension DIR` / `node tools/server.mjs --extension DIR` (repeatable);
+2. `VL3D_EXTENSIONS=DIR1:DIR2` (the platform path-list separator);
+3. `"extensions": ["DIR", ...]` in the configuration file (relative paths resolve against the
+   project root).
+
+An invalid mount (missing directory or manifest, bad JSON, path escape, unsupported apiVersion,
+duplicate id) is skipped with `VL3D-E2024`; the viewer and the other extensions keep working,
+and the browser shows a toast for each rejected mount.
+
+New routes (all loopback-only and same-origin, like the rest of the local API):
+
+| Route | Result |
+|---|---|
+| `GET /api/extensions` | `{ apiVersion: 1, extensions: [{ id, name, version, apiVersion, entry: "/ext/<id>/<entry>", hasBackend }], rejected: [{ code, message, source }] }` |
+| `GET /ext/<id>/<file>` | a file inside the extension directory; `..`, dot-files and symlinks that leave the directory are refused (403); JS is `text/javascript` |
+| `ANY /api/ext/<id>/<rest>` | reverse proxy to the backend: method, path, query, JSON and binary bodies (up to 256 MiB), status and headers. `Authorization`, `Cookie`, `Origin` and `Referer` are not forwarded; `X-Forwarded-Prefix: /api/ext/<id>` and `X-VL3D-Extension: <id>` are added. Backend down or not starting: 502/504 with `VL3D-E8010` |
+| `GET /api/profiles/source?id=<profileId>` | `{ id, path }` of the layer profile file with that id among the profiles the server uses, or 404 `VL3D-E5008` |
+| `GET /api/layouts/source?key=<layoutKey>` | `{ key, path }`: absolute path of the JSON file the server serves for that key (manifest entries and the public example), or 404 `VL3D-E8006` |
+
+The static demo deployment has no `/api/extensions`; the viewer then loads built-ins only.
+
+## API reference
+
+All coordinates are layout micrometres `(x, y)` plus a physical height `zUm`, unless a member
+says *world*. See [Coordinates](#coordinates). Every method returns `null` / `[]` while no layout
+is loaded. API objects are frozen; event handlers run inside `try/catch`.
+
+### Identity and lifecycle
+
+| Member | Notes |
+|---|---|
+| `api.version` | `1` |
+| `api.id` | extension id; `''` for `window.VL3D` |
+| `api.THREE` | the viewer's three.js module (r179) |
+| `api.ready` | promise: resolves after the viewer's startup (including a layout requested in the URL) and after every extension has activated or failed. `window.VL3D` exists as soon as the viewer module loads |
+| `api.on(type, handler)` | returns `unsubscribe()`; unknown types throw |
+| `api.requestRender()` | the viewer renders on demand; call after changing your own 3D objects |
+
+### Events
+
+| Type | Payload | When |
+|---|---|---|
+| `layout:loaded` | `{ info }` | after a layout is built (see `layout.info()`) |
+| `layout:cleared` | `{}` | before the next layout replaces the current one; per-layout overlays are already gone |
+| `selection:changed` | `{ selection }` | nets, modules, pin or physical-trace result changed (same object as `selection.get()`) |
+| `pick` | `{ shapeIndex, layer, netKey, hierPath, point:{x,y,zUm}, button, shiftKey, altKey, ctrlKey, pin, clientX, clientY, pickMs }` | click without drag on the canvas (left or right button). Hit fields are `null` on empty space; `pin` is set when the click selected a pin marker; `clientX/clientY` are the pointer position (pass them to `camera.ray()` to hit your own 3D objects) |
+| `hover` | — | reserved; not emitted in v1 |
+| `layers:changed` | `{}` | layer visibility or the Wires switch changed (coalesced per task) |
+| `view:changed` | `{ zScale, style, theme }` | Z scale (also during slider preview), render style or theme changed; re-place your 3D objects. `zScale` is world units per µm (the `×` value shown next to the slider) |
+| `camera:changed` | `{}` | camera moved; at most every 100 ms plus a trailing call |
+| `camera:motion` | `{ moving }` | the fast motion preview (orbit, pan, zoom, flight, Z-scale drag, auto-rotate) started (`true`) or ended (`false`); once per transition |
+
+### `api.layout`
+
+| Member | Returns |
+|---|---|
+| `info()` | `{ key, library, cell, view, source, units:'um', bounds:{minX,minY,maxX,maxY}, shapeCount }`. `key` is `library/cell/view` for server layouts, `local/<file>` for files opened in the browser, `example/physical-trace` for the bundled example |
+| `data()` | the raw schema-v2 layout object as loaded (do not modify) |
+| `viewData()` | the viewer's normalised copy (layer names upper-cased, stack completed, `shapeIndex`/`netKey` on shapes). Same shape order as `data()` |
+| `index()` | the `public/src/model.js` index (`pins`, `pinsByPath`, `shapesByNet`, `instancesByPath`, `connectionsByOccurrence`, `netRows`, …) |
+| `nets()` | `[{ key, name, scope, shapeCount }]`, largest first |
+| `pins(filter?)` | `[{ name, netKey, hierPath, layer, bbox:{min,max}, figureIndex }]`; filter by `netKey`, `hierPath`, `name` |
+| `shapes(query)` | `[{ index, layer, net, netKey, hierPath, type, bbox:{min:[x,y],max:[x,y]}, footprints:[[[x,y],…],…], holes? }]`. Query by `netKey`, `layer`, `hierPath`, `indices`, `bbox` (intersecting), combined with AND. `hierPath` includes the whole subtree (`A/B` matches `A/B` and `A/B/...`); add `hierPathExact: true` for that occurrence only. `index` is the stable shape id everywhere in the API; paths are expanded to polygons |
+| `instances(filter?)` | `[{ hierPath, name, masterCell, masterLibrary, bbox, depth }]` from the layout index. `filter.hierPath` selects that occurrence and its subtree (`hierPathExact: true` for the occurrence only); `filter.master` matches the master cell or `library/cell` |
+| `labels(filter?)` | text labels of stream imports (`labels` in the layout JSON, see [LAYOUT_JSON.md](LAYOUT_JSON.md#optional-text-labels)): `[{ text, layer, x, y, hierPath, mapped, … }]`, `[]` when the layout has none. `filter.layer` (case-insensitive name, or `"<layer>/<datatype>"` for unmapped ones), `filter.text` (exact string or a `RegExp`) |
+| `devices()` | `[{ hierPath, kind, cell, bbox }]`; `kind` from `deviceScopes` (`mos`, `bipolar`, `diode`, `capacitor`, `resistor`, `inductor`) or `unknown`; module/geometry scopes are left out |
+| `sourcePath()` | promise of the server-side file path, or `null` (browser file, static demo) |
+
+### `api.stack`
+
+| Member | Returns |
+|---|---|
+| `layers()` | `[{ name, semantic, metal?, lowerLayer?, upperLayer?, zBottomUm, zTopUm, thicknessUm, approximate, visible, electrical }]` in stack order. Heights are the values the viewer resolved (calibrated profile heights, or placeholders flagged `approximate`). `electrical` holds `conductivitySPerM`, `sheetResistanceOhmSq`, `resistancePerCutOhm`, `cutSizeUm` when the profile provides them, plus every key of the layer's free-form `electrical` object (explicit properties win on conflict); `{}` otherwise. Label results that fall back to defaults as *assumed* |
+| `dielectrics()` | `[{ name?, zBottomUm, zTopUm, epsilonR }]`, `[]` when unknown |
+| `substrate()` | `{ zTopUm, epsilonR?, resistivityOhmCm? }` or `null` |
+| `toWorld(x, y, zUm, target?)` | world `THREE.Vector3`; heights map piecewise-linearly through the rendered layer faces, so a point on a face lands on the drawn face for any Z scale. Outside `zRange()` the nearest segment is extrapolated linearly (no clamping) |
+| `fromWorld(point)` | inverse of `toWorld` for a `Vector3`, `{x,y,z}` or `[x, y, z]`: `{ x, y, zUm }` (same linear extrapolation outside the stack) |
+| `worldSpan(layerName)` | `{ y0, y1 }` world bottom/top of the layer as drawn (vias span between their metals) or `null` |
+| `zRange()` | `{ minUm, maxUm }` of the non-auxiliary stack |
+| `extras()` | the profile's free-form `electricalExtras` object (`layout.technology.electricalExtras`) or `null` |
+| `profileSource()` | promise of `{ id, path }`: the layer profile file with the layout's `technology.profile` id among the profiles the server uses (configured profile, configured profile directories, built-in `profiles/`). `null` in the static deployment, for unknown ids, or for a profile that was only passed to a single import |
+
+### `api.selection`, `api.trace`, `api.camera`
+
+| Member | Notes |
+|---|---|
+| `selection.get()` | `{ netKeys, instancePaths, pin:{name,netKey,hierPath,layer,bbox,figureIndex}|null, tracedShapeIndices, traceStatus }`; `traceStatus` is `''`, `'running'`, `'complete'`, `'incomplete'` or the backend status (`'no_seed'`, …) |
+| `selection.selectNet(netKey, { additive?, fly? })` | named-net selection (switches the trace mode to Named nets) |
+| `selection.selectPin(pinRef, { fly? })` | `pinRef` is a `pins()` record, a figure index or `{ name, hierPath }`; returns `false` when not found |
+| `selection.selectInstance(hierPath, { fly? })`, `selection.clear()` | |
+| `extensions.list()` | `[{ id, name, version, builtin, hasBackend }]` of active extensions (also on `window.VL3D`) |
+| `extensions.get(id)` | what that extension's `activate(api)` returned, or its exported `handle` when `activate` returned nothing; `undefined` for unknown or failed extensions. This is how extensions and scripts talk to each other |
+| `trace.physical({ pin?, shapeIndex?, scope?, signal? })` | promise of `{ status, shapeIndices, diagnostics:{ reason, warnings, seedComponentCount } }` from the local trace engine. Does not change the viewer's selection. `scope: 'selection'` limits it to the selected modules |
+| `camera.get()` | `{ position:[x,y,z], target:[x,y,z] }` (world) |
+| `camera.set({ position, target }, { animate? })` | instant; remembered for *Back view* |
+| `camera.flyTo({ bbox?, zUm? }, { padding?, animate? })` | `padding` is the fraction of the box added in total (0.2 = 10 % each side); `animate` defaults to `true` |
+| `camera.fit()` | same as *Fit layout* |
+| `camera.ray(clientX, clientY)` | `{ origin:[x,y,z], direction:[x,y,z] }` in world space through a viewport pixel (pointer-event client coordinates; `direction` normalised), for probes and section planes |
+| `camera.object()` | the viewer's `THREE.PerspectiveCamera`. Read-only by contract: use `camera.set` / `flyTo` to move it |
+
+### `api.overlay`
+
+| Member | Notes |
+|---|---|
+| `group(name, { persist? })` | a `THREE.Group` under the extension overlay root in **world** space; idempotent per (extension, name). Removed and disposed on the next layout unless `persist`. Not affected by the viewer's colour, visibility or xray passes. Set `group.userData.hideWhileMoving = true` to hide it during the fast motion preview. The root and every group have `renderOrder` 10, so overlays are drawn after the opaque layout: give translucent overlay materials `transparent: true, depthTest: true, depthWrite: false` and metal in front of them occludes them correctly (keep the group's `renderOrder` above 0 if you change it; three.js sorts by the nearest group's order first) |
+| `remove(name)` | removes the group, label, legend and shape colouring of that name |
+| `shapeScalars(name, { indices, values }, { colormap?, min?, max?, log?, dimOthers?, legend?:{ title, unit } })` | heat-map colours for existing shapes in the viewer's own colour buffers (no extra meshes). One active shape colouring at a time across all extensions; the last call wins. Coloured shapes ignore selection tints; `dimOthers` fades the rest toward the background. Non-finite values (and non-positive ones with `log`) are left uncoloured. Returns `{ applied, min, max }` |
+| `shapeColors(name, { indices, colors }, { dimOthers? })` | explicit colours (`0xRRGGBB`, `'#rrggbb'` or any `THREE.Color` input). Returns `{ applied }` |
+| `clearShapes(name?)` | restores normal colours if the caller owns the active colouring (and the name matches when given) |
+| `shapeLayer()` | `{ owner, name, count }` of the active shape colouring, or `null` |
+| `label(name, { at:{x,y,zUm}, text, kind?, anchor?, offsetPx? })` | screen-space HTML label that follows the 3D point; `text` may contain `\n` for several lines; `kind` `info`/`value`/`warn`, `anchor` `top` (above the point, with a pointer) or `center`; `offsetPx: [dx, dy]` shifts it on screen (pixels, +y down). One label per name; returns `{ update(patch), remove() }`. Labels are re-placed only when the camera, viewport or Z mapping changes |
+| `legend(name, { title, unit, min, max, colormap, log? } \| null)` | colour bar in the lower-right corner of the viewport; `null` removes it |
+| `colormap(nameOrStops)` | `viridis`, `inferno`, `turbo`, `coolwarm`, an array of colours or of `[t, colour]` pairs. Returns `{ sample(t, target?) → THREE.Color, texture() → 256×1 sRGB DataTexture, css(direction?) → CSS gradient, lut }` (`lut`: `Float32Array` of 256 linear RGB triples) |
+
+### `api.ui`
+
+| Member | Notes |
+|---|---|
+| `panel({ id, title, location?, order?, open? })` | collapsible section styled like the built-in ones; `location` `'inspector'` (default, above *External connections*) or `'sidebar'` (end of the explorer); lower `order` first (default 100). Returns the body element; idempotent per id. DOM id `vl3d-ext-<extension>-<id>` |
+| `toolbarButton({ id, label, title?, toggle?, onClick(active) })` | button in an *Extensions* group of the view toolbar; returns `{ setActive, setDisabled, remove }` |
+| `selectionAction({ id, label, title?, when(selection), run(selection) })` | button in the inspector's selection actions while `when` returns true; returns `{ remove }` |
+| `toast(message, { kind?, ms? })` | `info`, `warn` or `error` |
+| `theme()` | `{ name:'dark'|'light', style:'metal'|'studio', css:{ accent, text, muted, panel, border } }` (current CSS custom properties) |
+
+Use the existing CSS classes for content (`list-note`, `selection-actions`, buttons) and the
+custom properties (`var(--text)`, `var(--muted)`, `var(--accent-2)`, …) so both themes and both
+render styles work.
+
+### `api.backend`, `api.storage`
+
+| Member | Notes |
+|---|---|
+| `backend.available` | `true` when the manifest declares a backend |
+| `backend.fetch(path, init?)` | `fetch('/api/ext/<id>' + path, init)` |
+| `backend.json(path, body?)` | POST JSON (`GET` when `body` is omitted) and parse the reply; a non-2xx reply throws an `Error` whose `code` is the backend's `error.code` or `VL3D-E8010` |
+| `storage.get(key, fallback?)`, `storage.set(key, value)` | JSON in `localStorage` under `vl3d.ext.<id>.<key>`; `set(key, undefined)` deletes. Fails soft (private mode) |
+
+### Not in v1
+
+* `hover` events (reserved type), `deactivate()` calls, animated `camera.set`.
+* Per-shape opacity for `shapeColors` / `shapeScalars` (colours only).
+* A scene depth texture or render-pass hook for extensions (use depth-tested overlay materials).
+
+## Coordinates
+
+* Layout: micrometres, the coordinates of `data().shapes`.
+* World: `X = x − centerX`, `Y` = visual height, `Z = −(y − centerY)`, where `center` is the
+  middle of the layout bounding box. `Y` is exaggerated by the Z-scale slider and is not linear
+  in `zUm` in general. Always convert with `api.stack.toWorld` and listen to `view:changed`.
+* Physical heights (`zUm`) are the viewer's resolved stack: calibrated profile heights when the
+  layout carries them, otherwise an approximate stack (`approximate: true`).
+
+## Performance notes
+
+* With no extension listening, hooks return immediately: event payloads are built only when a
+  listener exists, label placement runs only when labels exist and the camera moved, and `pick`
+  raycasts only when somebody listens to it.
+* `shapeScalars` fills two typed arrays and asks the viewer for one colour pass. On a software
+  renderer (SwiftShader, no GPU) colouring 100 000 shapes takes about 35–60 ms including the
+  viewer's colour pass; the host part alone is about 10–30 ms in Node.
+* Overlay groups are ordinary three.js objects; batch them (instancing, merged geometry) for large
+  counts and call `api.requestRender()` after changes.
+
+## Electrical technology data
+
+Layer profiles may carry optional `conductivitySPerM`, `sheetResistanceOhmSq`,
+`resistancePerCutOhm`, `cutSizeUm` and a free-form `electrical` object per layer, and
+`dielectrics` / `substrate` / `electricalExtras` at the top level; `kind: "marker"` layers are
+accepted, hidden and never traced. See
+[LAYER_PROFILES.md](LAYER_PROFILES.md#optional-electrical-data). They reach
+`api.stack.layers()[].electrical`, `api.stack.dielectrics()`, `api.stack.substrate()` and
+`api.stack.extras()`; `api.stack.profileSource()` gives a local backend the profile file itself.
+
+## Behaviour notes
+
+Details worth knowing when you write an extension:
+
+1. `layout.data()` returns the raw layout as loaded; the viewer's normalised copy is the new
+   `layout.viewData()`. Shape indices are the same in both.
+2. `hover` is accepted by `on()` but never emitted in v1.
+3. `pick` adds `ctrlKey` (also true for Meta), `pin` and `pickMs`; hit fields are `null` on empty
+   space; it fires for left and right clicks without drag.
+4. `selection.get()` adds `shapeIndex` when a single shape record is selected; `traceStatus` also
+   reports `'running'`.
+5. `trace.physical` does not change the viewer's selection; it accepts `signal`; a `shapeIndex`
+   seed uses the shape's own geometry as a synthetic pin figure; `diagnostics` is
+   `{ reason, warnings, seedComponentCount }`.
+6. `camera.set(..., { animate })` is always instant; `camera.flyTo` ignores `zUm`, `padding` is
+   a total fraction of the box and `animate` defaults to `true`.
+7. `overlay.label(name, …)` keeps one label per name (a second call replaces the first).
+8. `shapeScalars` / `shapeColors` return `{ applied, … }`; `clearShapes` only clears the
+   caller's own colouring; `overlay.shapeLayer()` is new. In the Metal style heat-map fills are
+   brightened to offset that style's dark surface tint (edges are not), so a map reads similarly
+   in Metal and Studio.
+9. `overlay.colormap()` also returns `lut`; `css()` takes an optional direction.
+10. `stack.fromWorld()` is new.
+11. `ui.panel` defaults to the inspector; `ui.selectionAction` returns `{ remove }`.
+12. `api.ready` exists on every API object, not only `window.VL3D`.
+13. `backend.json(path)` without a body issues `GET`.
+14. `/api/extensions` adds `apiVersion` and `rejected`; `/api/layouts/source` returns
+    `{ key, path }` and also knows the bundled example. The proxy limit is 256 MiB; credentials
+    and origin headers are not forwarded; static routes refuse dot-files.
+15. The manifest `entry` defaults to `web/plugin.js`; `apiVersion` defaults to 1;
+    `backend.healthPath` is optional.
+16. `deactivate()` is not called in v1 (extensions live as long as the page).
+17. Also available: `camera.ray()`, `camera.object()`,
+    the `camera:motion` event, `extensions.list()/get()`, `hierPathExact` (and `hierPath`
+    defined as subtree), multi-line labels and `offsetPx`, array input to `fromWorld`, and the
+    overlay draw order (`renderOrder` 10).
+18. `pick` carries the pointer's `clientX`/`clientY` (added for probes on overlay objects such as
+    field slices, which the host's raycast does not see).
+19. Added later for backend-driven extensions: `layout.instances()`, `layout.labels()`,
+    `stack.extras()`, `stack.profileSource()` and `GET /api/profiles/source`, the `{python}` and
+    `{extensionDir}` backend placeholders, and free-form `electrical` objects in
+    `stack.layers()[].electrical`.
+
+## Viewer integration
+
+`public/src/extension-host.js` implements the API. `public/src/viewer-next.js` hands it one
+bridge object (getters and callbacks over its live state) and calls a few hooks, each marked
+`// extension-host hook`:
+
+| Hook | Where | Purpose |
+|---|---|---|
+| `attachViewer({...})` | after the orbit controls are created | the bridge (layout, layer meta, coordinate helpers, selection, camera, colour override) |
+| `shapeColorOverride(record, base, target, fill)` | top of `styledRecordColor` | heat-map / explicit shape colours in the normal record colour pass |
+| `hooks.layoutCleared()` / `hooks.layoutLoaded()` | `activateLayout`, before `clearLayoutScene` / before returning | `layout:cleared` / `layout:loaded` |
+| `hooks.inspectorUpdated()` | `updateAllColors`, after `updateInspector` | `selection:changed`, extension selection actions |
+| `hooks.pick(event, pin)` | `SimpleOrbitControls.onPointerUp` (click without drag) | `pick` |
+| `hooks.layersChanged()` | `updateLayerVisibility`, Wires switch | `layers:changed` |
+| `hooks.viewChanged()` | Z-scale preview and commit, `applyRenderStyle`, theme change | `view:changed`, label re-placement |
+| `hooks.afterRender()` | `renderFrame` | label placement, `camera:changed` |
+| `hooks.beforeRender(fastMode)` | `renderFrame`, before `renderer.render` | `hideWhileMoving` groups follow the fast motion preview; `camera:motion` |
+| `hooks.boot()` / `hooks.viewerReady()` | `main()` | extension loading, `api.ready` |

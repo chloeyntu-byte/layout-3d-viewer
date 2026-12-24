@@ -19,6 +19,8 @@ Hierarchy-aware 3D viewer for IC layouts: open JSON, GDSII or OASIS files (and, 
 - Pin labels keep the original name and show layer, figure number and instance path; *Locate pin*, *Fit routes*, *Module* and *Back* are separate view actions.
 - Native Tk/OpenGL desktop client and a browser client (`public/`) that share the same colour palette; screenshots of the 3D view can be saved as PNG or copied to the clipboard (Linux: needs `wl-copy` or `xclip`).
 - Embeddable 3D preview for other Tk programs (polygons, vias and pins in; 3D with pin labels out): see [docs/EMBEDDING.md](docs/EMBEDDING.md).
+- Extension API for the browser client: other tools read the layout and layer stack, colour shapes by a value with a legend, add 3D overlays, labels, panels and buttons, and reach their own local backend through the server (`vl3d web --extension DIR`); see [docs/EXTENSION_API.md](docs/EXTENSION_API.md).
+- Built-in *EM field* overlay (browser): finds inductors and transformer windings, labels skin depth, t/δ and R_ac/R_dc per metal layer at a chosen frequency, and shows a magnetostatic estimate of the magnetic field as 3D shells, a volume or a contour slice, with the neighbouring shapes that sit in the strong-field zone; see [docs/EM_OVERLAY.md](docs/EM_OVERLAY.md).
 - Optional OA workflow: choose an OA library and open a cell directly (needs your own Cadence environment, see below).
 
 ## Screenshots
@@ -76,6 +78,7 @@ OA libraries are opened read-only; results are cached under `$XDG_CACHE_HOME/vl3
 ./bin/vl3d setup [--write] [--native --install] [--library PATH]
 ./bin/vl3d gui [--no-oa] [--root PATH] [--config FILE]     # native client
 ./bin/vl3d web [--no-oa] [--host HOST] [--port PORT]        # browser client
+./bin/vl3d web --extension examples/extension-hello          # browser client with an extension mounted
 python3 tools/import_stream_layout.py chip.gds --output chip.json --library STREAM --top TOP
 python3 tools/make_example_inductor.py [output.json]
 npm test                                                     # unit and integration tests (no EDA tools)

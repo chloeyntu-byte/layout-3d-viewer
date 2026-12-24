@@ -98,6 +98,9 @@ class StreamLayoutImporter
     @max_depth_reached = 0
     @instance_serials = Hash.new(0)
     @used_instance_names = Hash.new { |hash, key| hash[key] = Hash.new(0) }
+    @labels = []
+    @labels_truncated = false
+    @max_labels = options.fetch(:max_labels, 200000)
   end
 
   def run
@@ -182,7 +185,8 @@ class StreamLayoutImporter
         "upperLayers" => metadata.fetch("upperLayers", []),
         "connectivitySource" => metadata.fetch("connectivitySource", "name-inference")
       }
-      ["metal", "lowerMetal", "upperMetal", "zBottomUm", "zTopUm", "approximate"].each do |field|
+      ["metal", "lowerMetal", "upperMetal", "zBottomUm", "zTopUm", "approximate",
+       "conductivitySPerM", "sheetResistanceOhmSq", "resistancePerCutOhm", "cutSizeUm", "electrical"].each do |field|
         @layers_by_index[layer_index][field] = metadata[field] if metadata.key?(field)
       end
     end
@@ -253,6 +257,10 @@ class StreamLayoutImporter
       cell.shapes(layer_index).each do |shape|
         return if @truncated
 
+        if shape.is_text?
+          emit_label(shape.text, layer, path, world_transform)
+          next
+        end
         @source_shapes_seen += 1
         records = shape_records(shape, cell.name, path, layer, world_transform)
         if records.empty?
@@ -270,6 +278,27 @@ class StreamLayoutImporter
         end
       end
     end
+  end
+
+  def emit_label(text, layer, path, world_transform)
+    if @labels.length >= @max_labels
+      @labels_truncated = true
+      return
+    end
+    mapped = layer["metadataSource"] == "layer-map"
+    origin = text.trans.disp
+    point = world_transform.trans(RBA::Point.new(origin.x, origin.y))
+    x, y = point_to_microns(point)
+    @labels << {
+      "text" => text.string.to_s,
+      "layer" => mapped ? layer["name"] : "#{layer['layerNumber']}/#{layer['datatype']}",
+      "x" => x,
+      "y" => y,
+      "hierPath" => path,
+      "mapped" => mapped,
+      "layerNumber" => layer["layerNumber"],
+      "datatype" => layer["datatype"]
+    }
   end
 
   def shape_records(shape, owner_cell, path, layer, world_transform)
@@ -451,6 +480,9 @@ class StreamLayoutImporter
       "connectionsEmitted" => 0,
       "unsupportedShapesSkipped" => @unsupported_shapes,
       "cyclesSkipped" => @cycles_skipped,
+      "labelsEmitted" => @labels.length,
+      "labelsTruncated" => @labels_truncated,
+      "maxLabels" => @max_labels,
       "unclassifiedLayerCount" => unclassified_layers.length,
       "warningCount" => warnings.length
     }
@@ -484,6 +516,7 @@ class StreamLayoutImporter
       "instances" => @instances,
       "pins" => [],
       "connections" => [],
+      "labels" => @labels,
       "netlistStatus" => {
         "available" => false,
         "reason" => "GDSII/OASIS geometry streams do not contain OA net, terminal, or pin connectivity"

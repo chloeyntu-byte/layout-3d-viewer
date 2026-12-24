@@ -1,0 +1,17 @@
+{
+  "id": "extension-hello",
+  "name": "Hello extension",
+  "version": "1.0.0",
+  "apiVersion": 1,
+  "entry": "web/plugin.js",
+  "backend": {
+    "command": [
+      "{python}",
+      "{extensionDir}/backend/echo.py",
+      "--port",
+      "{port}"
+    ],
+    "cwd": ".",
+    "healthPath": "/health"
+  }
+}

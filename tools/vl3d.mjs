@@ -219,6 +219,7 @@ export function parseCli(argv = process.argv.slice(2)) {
     else if (arg === '--install') cli.install = true;
     else if (arg === '--native') cli.native = true;
     else if (arg === '--enable-oa') cli.values.enableOa = true;
+    else if (arg === '--extension') (cli.values.extensions ||= []).push(optionValue(argv, index++, arg));
     else if (arg === '--no-oa') cli.values.enableOa = false;
     else if (arg === '--help' || arg === '-h') cli.help = true;
     else throw new CliError(`Unknown option: ${arg}`);
@@ -227,6 +228,7 @@ export function parseCli(argv = process.argv.slice(2)) {
   if (cli.install && cli.command !== 'setup') throw new CliError('--install is only valid with setup');
   if (cli.native && !['doctor', 'setup'].includes(cli.command)) throw new CliError('--native is only valid with doctor or setup');
   if (cli.dryRun && !['gui', 'web', 'start'].includes(cli.command)) throw new CliError('--dry-run is only valid with gui, web, or start');
+  if (cli.values.extensions && !['web', 'start', 'doctor'].includes(cli.command)) throw new CliError('--extension is only valid with web, start, or doctor');
   return cli;
 }
 
@@ -935,6 +937,8 @@ export async function resolveConfiguration(cli, options = {}) {
     tools: Object.fromEntries(Object.entries(tools).filter(([name]) => name !== 'browser').map(([name, tool]) => [name, tool.path || tool.selected])),
   };
   effective.tools.browser = tools.browser.path || tools.browser.selected;
+  // Browser extensions mounted on the command line; VL3D_EXTENSIONS and config `extensions` are read by the server.
+  effective.extensions = (cli.values.extensions || []).map((value) => absolutePath(value, invocationCwd, home));
   return {
     env,
     home,
@@ -1190,6 +1194,7 @@ export function buildStartPlan(report) {
   const serverPath = join(effective.root, 'tools', 'server.mjs');
   const args = [serverPath, '--root', effective.root, '--host', effective.host, '--port', String(effective.port)];
   if (effective.enableOa) args.push('--enable-oa');
+  for (const directory of effective.extensions || []) args.push('--extension', directory);
   const environment = { ...report.internal.env };
   const assignments = {};
   const add = (name, value) => {
@@ -1408,6 +1413,7 @@ function usage() {
     '  --klayout FILE --virtuoso FILE --cds-lib FILE --cadence-env FILE',
     '  --library PATH --license VALUE --enable-oa --no-oa',
     '  --native-python FILE --venv DIR --wheelhouse DIR --dry-run',
+    '  --extension DIR     Mount a browser extension directory (web; repeatable; see docs/EXTENSION_API.md)',
     '',
     'Priority: command line > VL3D environment > user XDG config > project config > auto-detection.',
   ].join('\n');

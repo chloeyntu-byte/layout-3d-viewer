@@ -71,12 +71,64 @@ See `profiles/example-process.json` for a complete file. Properties accepted for
 `upperLayer`, `lowerLayers`, `stackIndex`, `thicknessUm`, `thicknessSource`, `zBottomUm`, `zTopUm`,
 `approximate`. Units are micrometres.
 
+### Optional electrical data
+
+Analysis extensions (RC estimation, field overlays; see [EXTENSION_API.md](EXTENSION_API.md)) can
+use electrical values when a profile provides them. All of them are optional; profiles without
+them behave exactly as before, and consumers must label results based on missing values as
+*assumed*. They are additional properties, so `schemaVersion` stays 1.
+
+Per layer (inside `streamLayers` entries and `rules[].properties`; a value given on a
+`streamLayers` entry also applies to an OA layer of the same name):
+
+| Property | Meaning | Validation |
+|---|---|---|
+| `conductivitySPerM` | Bulk conductivity of the conductor, S/m | positive number |
+| `sheetResistanceOhmSq` | Sheet resistance, Ω/□ (use instead of, or in addition to, conductivity) | positive number |
+| `resistancePerCutOhm` | Resistance of one via/contact cut, Ω | positive number |
+| `cutSizeUm` | Nominal cut size `[width, height]`, µm | two positive numbers |
+
+A layer may also carry a free-form `electrical` object (any JSON values, at most 64 KiB), for
+example width-dependent resistivity or the name of a cutting layer:
+
+```json
+"12/0": { "name": "M2", "kind": "metal", "conductivitySPerM": 5.8e7,
+          "electrical": { "rhoVsWidth": [[0.1, 2.2e-8], [1.0, 1.8e-8]], "cutBy": "M2_SLOT" } }
+```
+
+It is copied unchanged into the layout layer and merged into `api.stack.layers()[].electrical`;
+when the same key is given both inside `electrical` and as one of the four properties above, the
+explicit property wins.
+
+Top level:
+
+```json
+"dielectrics": [ { "name": "IMD1", "zBottomUm": 0.9, "zTopUm": 1.25, "epsilonR": 3.9 } ],
+"substrate":   { "zTopUm": 0.0, "epsilonR": 11.9, "resistivityOhmCm": 10 }
+```
+
+A free-form top-level `electricalExtras` object (JSON, at most 64 KiB) is copied to
+`layout.technology.electricalExtras` and returned by `api.stack.extras()`. A local backend that
+needs the complete profile can ask the server for the file in use with
+`api.stack.profileSource()` (`GET /api/profiles/source?id=<profile id>`).
+
+`dielectrics` entries need `zTopUm > zBottomUm` and a positive `epsilonR` (`name` optional);
+`substrate` accepts `zTopUm`, `epsilonR` and `resistivityOhmCm`. The importers copy the per-layer
+values onto the layout JSON `layers[]` records and the two top-level blocks into
+`layout.technology`; the browser exposes them through `api.stack.layers()[].electrical`,
+`api.stack.dielectrics()` and `api.stack.substrate()`. `profiles/example-process.json` carries
+**fictional** values (textbook copper/aluminium conductivity and SiO2/Si permittivity on a made-up
+stack) so the examples work. Real values are your own technology data and stay outside this
+repository.
+
 ## Behaviour to know about
 
 * OA exports (schema 4) may carry technology material and VIA endpoint evidence from your own
   Cadence environment. Known materials take precedence over name guesses.
 * Layers that are not confirmed conductors (active, well, implant, dummy/fill, marker purposes)
-  are hidden and never used for tracing.
+  are hidden and never used for tracing. `"kind": "marker"` declares such a layer explicitly
+  (for example a slot or cut marker): it is accepted, hidden by default and never routed, even if
+  `routing: true` is also given.
 * If no calibrated Z/thickness is available, the stack is drawn as an **approximation** and the UI
   says so. Stack order is not a thickness measurement and never establishes electrical connectivity.
 * Physical tracing uses confirmed VIA endpoints and real planar contact. It does not replace LVS,

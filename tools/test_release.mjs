@@ -43,6 +43,19 @@ try {
       assert(npmFiles.includes(`public/src/${match[1]}`), `package.json files is missing public/src/${match[1]}`);
     }
   }
+  // Modules below public/src (built-in extensions, analysis cores, workers) must ship what they import.
+  const walk = (dir) => readdirSync(dir, { withFileTypes: true }).flatMap((entry) => (entry.isDirectory() ? walk(join(dir, entry.name)) : [join(dir, entry.name)]));
+  for (const file of walk(srcDir).filter((name) => name.endsWith('.js') && dirname(name) !== srcDir)) {
+    const text = readFileSync(file, 'utf8');
+    const specifiers = [...text.matchAll(/(?:from\s+|import\()'(\.{1,2}\/[^']+\.js)'/g),
+      ...text.matchAll(/new URL\('(\.{1,2}\/[^']+\.js)', import\.meta\.url\)/g)].map((match) => match[1]);
+    for (const specifier of specifiers) {
+      assert(existsSync(resolve(dirname(file), specifier)), `Release is missing ${specifier} imported by ${file.slice(output.length + 1)}`);
+    }
+  }
+  for (const file of ['public/src/extensions/em-field/index.js', 'public/src/analysis/em-core.js', 'docs/EM_OVERLAY.md', 'examples/twin-coils.json']) {
+    assert.ok(existsSync(join(output, file)), `Missing distributable ${file}`);
+  }
   const rebuilt = run('--output-dir', output, '--json');
   assert.equal(rebuilt.status, 0, rebuilt.stderr);
   assert.equal(JSON.parse(rebuilt.stdout).archiveSha256, report.archiveSha256, 'Release must be reproducible');

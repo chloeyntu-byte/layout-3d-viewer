@@ -34,7 +34,8 @@
       "stackIndex": 1.0,
       "thicknessUm": 0.2,
       "thicknessSource": "example-process-fictional",
-      "approximate": true
+      "approximate": true,
+      "sheetResistanceOhmSq": 8.0
     },
     "3/0": {
       "name": "CONT",
@@ -47,7 +48,12 @@
       "thicknessUm": 0.1,
       "thicknessSource": "example-process-fictional",
       "approximate": true,
-      "upperMetal": 1
+      "upperMetal": 1,
+      "resistancePerCutOhm": 20.0,
+      "cutSizeUm": [
+        0.2,
+        0.2
+      ]
     },
     "11/0": {
       "name": "M1",
@@ -60,7 +66,8 @@
       "thicknessUm": 0.3,
       "thicknessSource": "example-process-fictional",
       "approximate": true,
-      "metal": 1
+      "metal": 1,
+      "conductivitySPerM": 58000000.0
     },
     "31/0": {
       "name": "V1",
@@ -76,7 +83,12 @@
       "lowerMetal": 1,
       "upperMetal": 2,
       "lowerLayer": "M1",
-      "upperLayer": "M2"
+      "upperLayer": "M2",
+      "resistancePerCutOhm": 2.0,
+      "cutSizeUm": [
+        0.2,
+        0.2
+      ]
     },
     "12/0": {
       "name": "M2",
@@ -89,7 +101,8 @@
       "thicknessUm": 0.3,
       "thicknessSource": "example-process-fictional",
       "approximate": true,
-      "metal": 2
+      "metal": 2,
+      "conductivitySPerM": 58000000.0
     },
     "32/0": {
       "name": "V2",
@@ -105,7 +118,12 @@
       "lowerMetal": 2,
       "upperMetal": 3,
       "lowerLayer": "M2",
-      "upperLayer": "M3"
+      "upperLayer": "M3",
+      "resistancePerCutOhm": 2.0,
+      "cutSizeUm": [
+        0.2,
+        0.2
+      ]
     },
     "13/0": {
       "name": "M3",
@@ -118,7 +136,8 @@
       "thicknessUm": 0.3,
       "thicknessSource": "example-process-fictional",
       "approximate": true,
-      "metal": 3
+      "metal": 3,
+      "conductivitySPerM": 58000000.0
     },
     "33/0": {
       "name": "V3",
@@ -134,7 +153,12 @@
       "lowerMetal": 3,
       "upperMetal": 4,
       "lowerLayer": "M3",
-      "upperLayer": "M4"
+      "upperLayer": "M4",
+      "resistancePerCutOhm": 2.0,
+      "cutSizeUm": [
+        0.2,
+        0.2
+      ]
     },
     "14/0": {
       "name": "M4",
@@ -147,7 +171,8 @@
       "thicknessUm": 0.3,
       "thicknessSource": "example-process-fictional",
       "approximate": true,
-      "metal": 4
+      "metal": 4,
+      "conductivitySPerM": 58000000.0
     },
     "34/0": {
       "name": "V4",
@@ -163,7 +188,12 @@
       "lowerMetal": 4,
       "upperMetal": 5,
       "lowerLayer": "M4",
-      "upperLayer": "M5"
+      "upperLayer": "M5",
+      "resistancePerCutOhm": 2.0,
+      "cutSizeUm": [
+        0.2,
+        0.2
+      ]
     },
     "15/0": {
       "name": "M5",
@@ -176,7 +206,8 @@
       "thicknessUm": 0.9,
       "thicknessSource": "example-process-fictional",
       "approximate": true,
-      "metal": 5
+      "metal": 5,
+      "conductivitySPerM": 58000000.0
     },
     "35/0": {
       "name": "V5",
@@ -192,7 +223,12 @@
       "lowerMetal": 5,
       "upperMetal": 6,
       "lowerLayer": "M5",
-      "upperLayer": "M6"
+      "upperLayer": "M6",
+      "resistancePerCutOhm": 1.0,
+      "cutSizeUm": [
+        0.4,
+        0.4
+      ]
     },
     "16/0": {
       "name": "M6",
@@ -205,7 +241,39 @@
       "thicknessUm": 2.0,
       "thicknessSource": "example-process-fictional",
       "approximate": true,
-      "metal": 6
+      "metal": 6,
+      "conductivitySPerM": 35000000.0
     }
+  },
+  "dielectrics": [
+    {
+      "name": "ILD (fictional)",
+      "zBottomUm": 0.2,
+      "zTopUm": 1.0,
+      "epsilonR": 3.9
+    },
+    {
+      "name": "IMD lower (fictional)",
+      "zBottomUm": 1.0,
+      "zTopUm": 2.5,
+      "epsilonR": 3.9
+    },
+    {
+      "name": "IMD upper (fictional)",
+      "zBottomUm": 2.5,
+      "zTopUm": 5.6,
+      "epsilonR": 3.9
+    },
+    {
+      "name": "Passivation (fictional)",
+      "zBottomUm": 5.6,
+      "zTopUm": 6.6,
+      "epsilonR": 7.0
+    }
+  ],
+  "substrate": {
+    "zTopUm": 0.0,
+    "epsilonR": 11.9,
+    "resistivityOhmCm": 10.0
   }
 }

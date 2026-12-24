@@ -63,6 +63,7 @@ import {
 } from './runtime_paths.mjs';
 import { errorPayload, getErrorDefinition } from './error_catalog.mjs';
 import { TraceService, TRACE_REQUEST_MAX_BYTES } from './trace_service.mjs';
+import { ExtensionRegistry, extensionMountRequests, resolveExtensionPython } from './extensions.mjs';
 
 const RAW_MAX_BYTES = 256 * 1024 * 1024;
 const JSON_MAX_BYTES = 384 * 1024 * 1024;
@@ -118,6 +119,7 @@ const opts = {
   nativePrivate: false,
   authFd: null,
   parentFd: null,
+  extensions: [],
 };
 for (let index = 0; index < args.length; index += 1) {
   const arg = args[index];
@@ -133,6 +135,7 @@ for (let index = 0; index < args.length; index += 1) {
   else if (arg === '--native-private') opts.nativePrivate = true;
   else if (arg === '--auth-fd') opts.authFd = Number(optionValue(args, index++, arg));
   else if (arg === '--parent-fd') opts.parentFd = Number(optionValue(args, index++, arg));
+  else if (arg === '--extension') opts.extensions.push(optionValue(args, index++, arg));
   else throw new Error(`Unknown option: ${arg}`);
 }
 if (!Number.isInteger(opts.port) || opts.port < 0 || opts.port > 65535) {
@@ -202,6 +205,13 @@ const librarySessions = new LibrarySessionStore(root, {
   exportPolicy,
   pdkProfiles: startupPdkProfiles,
   strictSymlinks,
+});
+// Extension mounts: --extension (repeatable) > VL3D_EXTENSIONS > config `extensions`; see docs/EXTENSION_API.md.
+const extensionRegistry = new ExtensionRegistry(extensionMountRequests({
+  cli: opts.extensions, environment: process.env, config: startupConfig, cwd: process.cwd(), root,
+}), {
+  serverUrl: () => (listeningPort ? `http://127.0.0.1:${listeningPort}` : ''),
+  python: resolveExtensionPython(process.env, startupConfig),
 });
 const acceptedHosts = new Set();
 const types = new Map([
@@ -2031,7 +2041,89 @@ async function exportOaLayout(catalog, layout) {
   }
 }
 
-async function handleApi(req, res, pathname) {
+// Absolute path of the JSON file served for a layout key (manifest entries and the public example).
+function layoutSourceFile(key) {
+  const candidates = [];
+  if (key === 'example/physical-trace') candidates.push(join(root, 'examples', 'physical-trace-demo.json'));
+  else {
+    const entry = strictPublicManifest().cells.find((candidate) => (
+      layoutKey(candidate.library || '', candidate.cell || '', candidate.view || 'layout') === key
+    ));
+    const entryPath = String(entry?.path || '').replace(/^\.?\/+/, '');
+    if (!entryPath || entryPath.includes('\0')) return null;
+    candidates.push(entryPath.startsWith('data/') ? resolve(dataRoot, entryPath.slice(5)) : resolve(publicRoot, entryPath));
+  }
+  for (const candidate of candidates) {
+    try {
+      const real = realpathSync(candidate);
+      if ((isAllowedPublicFile(real) || real === realpathSync(join(root, 'examples', 'physical-trace-demo.json')))
+          && statSync(real).isFile()) return real;
+    } catch {
+      // Missing or unreadable: reported as 404 below.
+    }
+  }
+  return null;
+}
+
+// Absolute path of the layer profile file with this id among the profiles the server itself uses:
+// the configured profile, configured profile directories, then the built-in profiles/ directory.
+function profileSourceFile(id) {
+  if (!/^[A-Za-z0-9][A-Za-z0-9._-]{0,127}$/.test(id)) return null;
+  const files = [];
+  if (startupPdkProfiles.profile) files.push(startupPdkProfiles.profile);
+  for (const directory of [...startupPdkProfiles.directories, join(root, 'profiles')]) {
+    try {
+      for (const name of readdirSync(directory).sort()) if (name.toLowerCase().endsWith('.json')) files.push(join(directory, name));
+    } catch {
+      // Unreadable directories are skipped; the importers report them.
+    }
+  }
+  for (const file of files.slice(0, 512)) {
+    try {
+      const real = realpathSync(file);
+      const metadata = statSync(real);
+      if (!metadata.isFile() || metadata.size > 1024 * 1024) continue;
+      const profile = JSON.parse(readFileSync(real, 'utf8'));
+      if (profile && profile.schemaVersion === 1 && profile.id === id) return real;
+    } catch {
+      // Not a readable profile; keep looking.
+    }
+  }
+  return null;
+}
+
+async function handleExtensionApi(req, res, pathname, search) {
+  if (pathname === '/api/profiles/source' && req.method === 'GET') {
+    const id = new URLSearchParams(search || '').get('id') || '';
+    const path = id ? profileSourceFile(id) : null;
+    if (!path) sendApiError(res, 404, new Error(`No layer profile file with id ${id || '(empty)'} is in use by this server`), 'E5008');
+    else sendJson(res, 200, { id, path });
+    return true;
+  }
+  if (pathname === '/api/extensions' && (req.method === 'GET' || req.method === 'HEAD')) {
+    sendJson(res, 200, extensionRegistry.publicList());
+    return true;
+  }
+  if (pathname === '/api/layouts/source' && req.method === 'GET') {
+    const key = new URLSearchParams(search || '').get('key') || '';
+    let path = null;
+    try { path = key ? layoutSourceFile(key) : null; } catch (error) { sendApiError(res, 500, error, 'E7002'); return true; }
+    if (!path) sendApiError(res, 404, new Error(`No server-side layout file is known for ${key || 'an empty key'}`), 'E8006');
+    else sendJson(res, 200, { key, path });
+    return true;
+  }
+  const match = pathname.match(/^\/api\/ext\/([^/]+)(?:\/(.*))?$/);
+  if (!match) return false;
+  try {
+    await extensionRegistry.proxy(req, res, match[1], match[2] || '', search, securityHeaders());
+  } catch (error) {
+    if (res.headersSent) res.destroy(error);
+    else sendApiError(res, error.status || 502, error, 'E8010');
+  }
+  return true;
+}
+
+async function handleApi(req, res, pathname, search = '') {
   if (!pathname.startsWith('/api/')) return false;
   if (!isLoopback(req.socket.remoteAddress)) {
     sendApiError(res, 403, new Error('The OA loader is available only from the local machine'), 'E2022');
@@ -2041,6 +2133,7 @@ async function handleApi(req, res, pathname) {
     sendApiError(res, 403, new Error('Cross-origin OA requests are not allowed'), 'E2022');
     return true;
   }
+  if (await handleExtensionApi(req, res, pathname, search)) return true;
   if (pathname === '/api/guides/pin-annotation' && req.method === 'GET') {
     try {
       const bytes = regularFileBuffer(join(root, 'docs/PIN_ANNOTATION.md'), 1024 * 1024, 'public pin annotation guide');
@@ -2279,6 +2372,26 @@ async function handleApi(req, res, pathname) {
   return true;
 }
 
+// Static files of explicitly mounted extensions: loopback clients only, no traversal or symlink escape.
+function handleExtensionStatic(req, res, pathname) {
+  if (req.method !== 'GET' && req.method !== 'HEAD') {
+    send(res, 405, 'Method not allowed', { allow: 'GET, HEAD' });
+    return;
+  }
+  if (!isLoopback(req.socket.remoteAddress)) {
+    sendApiError(res, 403, new Error('Extension files are available only from the local machine'), 'E2022');
+    return;
+  }
+  const match = pathname.match(/^\/ext\/([^/]+)\/(.+)$/);
+  try {
+    if (!match) throw Object.assign(new Error('Extension file path is not allowed'), { status: 404, code: 'E2024' });
+    extensionRegistry.serveStatic(req, res, match[1], match[2], securityHeaders());
+  } catch (error) {
+    if (res.headersSent) res.destroy(error);
+    else sendApiError(res, error.status || 404, error, 'E2024');
+  }
+}
+
 async function handleStatic(req, res, pathname, search) {
   if (req.method !== 'GET' && req.method !== 'HEAD') {
     send(res, 405, 'Method not allowed', { allow: 'GET, HEAD' });
@@ -2407,7 +2520,11 @@ server = createServer(async (req, res) => {
     return;
   }
   try {
-    if (await handleApi(req, res, pathname)) return;
+    if (await handleApi(req, res, pathname, url.search)) return;
+    if (pathname.startsWith('/ext/')) {
+      handleExtensionStatic(req, res, pathname);
+      return;
+    }
     await handleStatic(req, res, pathname, url.search);
   } catch (error) {
     sendApiError(res, error.status || 500, error, 'E9001');
@@ -2421,6 +2538,7 @@ function beginShutdown(signal) {
     process.exit(code);
   }
   shutdownState = { code, serverClosed: false, timer: null };
+  extensionRegistry.stopAll();
   if (serverListening) {
     server.close(() => {
       serverListening = false;
@@ -2439,6 +2557,7 @@ function beginShutdown(signal) {
   finishShutdownIfReady();
 }
 
+process.on('exit', () => extensionRegistry.stopAll());
 process.on('SIGINT', () => beginShutdown('SIGINT'));
 process.on('SIGTERM', () => beginShutdown('SIGTERM'));
 

@@ -70,20 +70,25 @@ def is_non_conductive_layer_name(layer, explicit_conductor=False):
             or (name in AMBIGUOUS_AUXILIARY_LAYER_NAMES and not explicit_conductor))
 
 
-KINDS = set(("active", "poly", "contact", "metal", "via", "substrate", "auxiliary", "other"))
+# "marker": a non-conducting marker/cut layer (hidden by default, never traced).
+KINDS = set(("active", "poly", "contact", "metal", "via", "substrate", "auxiliary", "other", "marker"))
 ROOT_KEYS = set((
     "schemaVersion", "id", "version", "extends", "match", "preferences",
-    "defaults", "rules", "auxiliary", "streamLayers",
+    "defaults", "rules", "auxiliary", "streamLayers", "dielectrics", "substrate", "electricalExtras",
 ))
 MATCH_KEYS = set((
     "technologyLibraries", "aliases", "designLibraries", "layerSignatures",
 ))
 PREFERENCE_KEYS = set(("metalPrefixes", "viaPrefixes", "contactLayers"))
+# Optional electrical technology values (docs/LAYER_PROFILES.md); passed through to layout layers.
+# `electrical` is a free-form JSON object (e.g. width-dependent resistivity) passed through unchanged.
+ELECTRICAL_PROPERTY_KEYS = ("conductivitySPerM", "sheetResistanceOhmSq", "resistancePerCutOhm", "cutSizeUm", "electrical")
+MAX_FREE_FORM_BYTES = 64 * 1024
 PROPERTY_KEYS = set((
     "kind", "semantic", "routing", "defaultVisible", "metal", "lowerMetal",
     "upperMetal", "lowerLayer", "upperLayer", "lowerLayers", "stackIndex",
     "thicknessUm", "thicknessSource", "zBottomUm", "zTopUm", "approximate",
-))
+) + ELECTRICAL_PROPERTY_KEYS)
 STREAM_LAYER_KEYS = PROPERTY_KEYS | set(("name", "purpose", "color"))
 STREAM_LAYER_KEY = re.compile(r"^[0-9]+(?:[/:][0-9]+)?$")
 
@@ -156,6 +161,17 @@ def _validate_properties(properties, label):
                 _fail("E5005", "%s %s must be a non-empty string" % (label, key))
     if "lowerLayers" in properties:
         _string_list(properties["lowerLayers"], "%s lowerLayers" % label)
+    for key in ("conductivitySPerM", "sheetResistanceOhmSq", "resistancePerCutOhm"):
+        if key in properties:
+            _number(properties[key], "%s %s" % (label, key), positive=True)
+    if "electrical" in properties:
+        _free_form(properties["electrical"], "%s electrical" % label)
+    if "cutSizeUm" in properties:
+        cut = properties["cutSizeUm"]
+        if not isinstance(cut, list) or len(cut) != 2:
+            _fail("E5005", "%s cutSizeUm must be a [width, height] list" % label)
+        for value in cut:
+            _number(value, "%s cutSizeUm" % label, positive=True)
     if "zBottomUm" in properties and "zTopUm" in properties:
         if float(properties["zTopUm"]) <= float(properties["zBottomUm"]):
             _fail("E5005", "%s zTopUm must be greater than zBottomUm" % label)
@@ -190,6 +206,60 @@ def _validate_stream_layers(value, profile_id):
                 _fail("E5005", "%s %s must be a non-empty string" % (label, field))
         properties = dict((key, item) for key, item in entry.items() if key in PROPERTY_KEYS)
         _validate_properties(properties, label)
+
+
+def _free_form(value, label):
+    if not isinstance(value, dict):
+        _fail("E5005", "%s must be a JSON object" % label)
+    try:
+        encoded = json.dumps(value, allow_nan=False)
+    except (TypeError, ValueError):
+        _fail("E5005", "%s must contain only JSON values" % label)
+    if len(encoded) > MAX_FREE_FORM_BYTES:
+        _fail("E5005", "%s exceeds %d bytes" % (label, MAX_FREE_FORM_BYTES))
+
+
+def _validate_stack_metadata(data, profile_id):
+    if data.get("electricalExtras") is not None:
+        _free_form(data["electricalExtras"], "%s electricalExtras" % profile_id)
+    dielectrics = data.get("dielectrics")
+    if dielectrics is not None:
+        if not isinstance(dielectrics, list) or len(dielectrics) > 256:
+            _fail("E5005", "%s dielectrics must be a list with at most 256 entries" % profile_id)
+        for index, entry in enumerate(dielectrics):
+            label = "%s dielectrics[%d]" % (profile_id, index)
+            if not isinstance(entry, dict) or set(entry.keys()) - set(("name", "zBottomUm", "zTopUm", "epsilonR")):
+                _fail("E5005", "%s must be an object with name, zBottomUm, zTopUm and epsilonR" % label)
+            if "name" in entry and (not isinstance(entry["name"], str) or not entry["name"].strip()):
+                _fail("E5005", "%s name must be a non-empty string" % label)
+            if _number(entry.get("zTopUm"), "%s zTopUm" % label) <= _number(entry.get("zBottomUm"), "%s zBottomUm" % label):
+                _fail("E5005", "%s zTopUm must be greater than zBottomUm" % label)
+            _number(entry.get("epsilonR"), "%s epsilonR" % label, positive=True)
+    substrate = data.get("substrate")
+    if substrate is not None:
+        label = "%s substrate" % profile_id
+        if not isinstance(substrate, dict) or set(substrate.keys()) - set(("zTopUm", "epsilonR", "resistivityOhmCm")):
+            _fail("E5005", "%s must be an object with zTopUm, epsilonR and resistivityOhmCm" % label)
+        if "zTopUm" in substrate:
+            _number(substrate["zTopUm"], "%s zTopUm" % label)
+        for key in ("epsilonR", "resistivityOhmCm"):
+            if key in substrate:
+                _number(substrate[key], "%s %s" % (label, key), positive=True)
+
+
+def electrical_layer_properties(info):
+    """Electrical values of one classified layer, for copying into layout JSON layers."""
+    return dict((key, info[key]) for key in ELECTRICAL_PROPERTY_KEYS if info.get(key) is not None)
+
+
+def profile_stack_metadata(profile):
+    """Optional dielectric/substrate description of a profile, for layout `technology`."""
+    result = {}
+    if isinstance(profile, dict):
+        for key in ("dielectrics", "substrate", "electricalExtras"):
+            if profile.get(key) is not None:
+                result[key] = profile[key]
+    return result
 
 
 def _validate_profile(data, path):
@@ -238,6 +308,7 @@ def _validate_profile(data, path):
     for key in PREFERENCE_KEYS:
         _string_list(preferences.get(key), "%s preferences.%s" % (profile_id, key))
     _validate_stream_layers(data.get("streamLayers"), profile_id)
+    _validate_stack_metadata(data, profile_id)
     _validate_properties(data.get("defaults", {}), "%s defaults" % profile_id)
     rules = data.get("rules", [])
     if not isinstance(rules, list) or len(rules) > 512:
@@ -456,6 +527,15 @@ def _apply_rules(profile, info, name, purpose):
         info.update(rule.get("properties", {}))
 
 
+def _apply_stream_layer_electrical(profile, info, name):
+    """Electrical values declared on a streamLayers entry also apply to the same-named OA layer."""
+    for entry in (profile.get("streamLayers") or {}).values():
+        if isinstance(entry, dict) and _normalized_name(entry.get("name")) == name:
+            for key in ELECTRICAL_PROPERTY_KEYS:
+                if key in entry and key not in info:
+                    info[key] = entry[key]
+
+
 def _apply_technology_layer(info, evidence):
     """Apply one observed OA layer, without interpreting layer IDs as heights.
 
@@ -538,10 +618,13 @@ def classify_layer(registry, selected_profile, layer, purpose=None, technology_l
         info.update(selected_profile.get("defaults", {}))
         _apply_auxiliary(selected_profile, info, name)
         _apply_rules(selected_profile, info, name, normalized_purpose)
+        _apply_stream_layer_electrical(selected_profile, info, name)
     _apply_technology_layer(info, technology_layer)
     if is_hard_non_conductive_layer_name(name):
         if info.get("kind") in ("metal", "poly", "via", "contact"):
             info.update(kind="auxiliary", semantic="non-conductive-layer")
+        info.update(routing=False, defaultVisible=False)
+    if info.get("kind") == "marker":
         info.update(routing=False, defaultVisible=False)
     if is_non_conductive_purpose(normalized_purpose):
         info.update({

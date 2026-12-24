@@ -59,7 +59,8 @@ stream 文件只有 layer/datatype，不包含完整工艺语义。显式 profil
 
 - box、polygon、path 会按实例层次展开为 world 坐标；实例保留层级路径、master、bbox 和变换。
 - polygon hole 会拆成无孔梯形，避免 3D 端错误填孔；因此输出 shape 数可能高于 stream 原始 shape 数。
-- text/edge 等非 box/polygon/path 对象当前跳过，并计入 `exportStatus.unsupportedShapesSkipped`。
+- 文本标签（GDSII TEXT / OASIS TEXT）不生成几何，而是写入可选的顶层 `labels` 数组：`{ text, layer, x, y, hierPath, mapped, layerNumber, datatype }`（µm、world 坐标）。`layer` 为按 layer map / profile 解析后的层名；未映射层保留原始 `"<layer>/<datatype>"` 字符串并标 `mapped: false`。最多 200000 条，超出时 `exportStatus.labelsTruncated = true`（`labelsEmitted`、`maxLabels` 同时给出）。gdstk 与 KLayout 两条路径一致；旧读取端忽略该字段。
+- edge 等其他非 box/polygon/path 对象当前跳过，并计入 `exportStatus.unsupportedShapesSkipped`。
 - GDSII/OASIS 不携带 OA 的完整 net/terminal/pin 连通语义，所以 `pins`、`connections` 和 shape `net` 明确为空。权威 layermap 可恢复独立 pin-purpose LPP 的显示用途，但不能凭几何可靠重建 terminal/net；需要 pin 追踪时，可使用 OA exporter，或按 [Pin 注解流程](../docs/PIN_ANNOTATION.md) 提供明确的层级、层名和 world 坐标。注解不猜 net、不修改原始 shape，也不补造器件规则。
 - `--resource-mode low|balanced|large` 默认分别限制为 depth/shape `6/100000`、`8/200000`、`16/1000000`；`--max-depth`/`--max-shapes` 可显式收紧或覆盖，但 shape 上限不允许 unlimited/0。
 - 触发 shape/depth 限制时会保留可用的部分结果，并在 `exportStatus.complete=false`、`truncationReasons` 和 `VL3D-E4004` warning 中明确报告，避免无界展开导致 OOM。

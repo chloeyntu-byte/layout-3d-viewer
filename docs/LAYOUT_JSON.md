@@ -48,3 +48,18 @@ Layer `classificationSource`, `technologyMaterial`, and `stackSource` explain th
 classification and approximate display order. `VIADEF` still provides electrical
 endpoint evidence independently; a display stack index never establishes a net.
 Conflicting materials stay hidden and produce `VL3D-E5010`.
+
+## Optional text labels
+
+GDSII/OASIS imports add an optional top-level array with the text labels of the stream:
+
+```json
+"labels": [ { "text": "VDD", "layer": "M1", "x": 20.5, "y": 30.5, "hierPath": "TOP/I1_LEAF", "mapped": true, "layerNumber": 1, "datatype": 0 } ]
+```
+
+Coordinates are world micrometres. `layer` is the name resolved through the layer map or
+profile; a label on an unmapped layer keeps the raw `"<layer>/<datatype>"` string with
+`mapped: false`. At most 200000 labels are written; `exportStatus.labelsTruncated`,
+`labelsEmitted` and `maxLabels` report the bound. Labels are informational: they never create
+pins or nets. Readers that do not know the field ignore it; in the browser it is available as
+`api.layout.labels()` (see [EXTENSION_API.md](EXTENSION_API.md)).

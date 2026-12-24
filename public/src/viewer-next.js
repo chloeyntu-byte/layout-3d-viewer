@@ -13,6 +13,7 @@ import {
   traceScopedNets,
 } from './model.js';
 import { buildSearchIndex, querySearchIndex } from './search-index.js';
+import { attachViewer } from './extension-host.js'; // extension-host hook: Extension API host (window.VL3D)
 
 window.__VL3D_MODULE_STARTED = true;
 window.__VL3D_APP_BOOTING = true;
@@ -1234,7 +1235,8 @@ class SimpleOrbitControls {
     const pickPin = !moved && !this.drag.pan;
     this.drag = null;
     if (moved) this.finishInteraction();
-    else if (pickPin) { const pin = hitTestPin(event.clientX, event.clientY); if (pin) selectPin(pin); }
+    else if (pickPin) { const pin = hitTestPin(event.clientX, event.clientY); if (pin) selectPin(pin); extensionHooks.pick(event, pin); }
+    else extensionHooks.pick(event, null); // extension-host hook: 'pick' (raycasts only when an extension listens)
   }
 
   onPointerCancel(event) {
@@ -1316,6 +1318,55 @@ class SimpleOrbitControls {
 }
 
 const controls = new SimpleOrbitControls(camera, renderer.domElement);
+
+// extension-host hook: per-shape colour override installed by api.overlay.shapeScalars/shapeColors.
+// (record, baseColor, target) => true (final colour written to target) | THREE.Color (dimmed base) | null.
+let shapeColorOverride = null;
+// extension-host hook: the only bridge from viewer internals to public/src/extension-host.js. Getters and
+// callbacks only, so the host always reads live state; keep member names stable when refactoring.
+const extensionHooks = attachViewer({
+  scene, camera, controls, canvas, viewport,
+  data: () => currentData,
+  electricalData: () => currentElectricalData,
+  index: () => currentIndex,
+  bounds: () => currentBounds,
+  layoutKey: () => currentLayoutKey(),
+  loadKey: () => pendingLoadKey,
+  sourceName: () => currentSourceName,
+  layerMeta: () => layerMeta,
+  layerVisible: (name) => layerVisibility.get(normalizedLayerName(name)) !== false && routingToggle?.checked !== false,
+  layerSemantic, metalNumber, isAuxiliaryLayer,
+  isConnectorLayer: layerIsConnector,
+  worldX, worldZ, layerBaseY, layerVisualHeight, connectorSpan,
+  worldUnitsPerUm: () => Number(zScale?.value || 1) * verticalUnit(),
+  style: () => renderStyle,
+  theme: () => (themeSelect?.value === 'light' ? 'light' : 'dark'),
+  themeBackground: () => currentTheme().background,
+  surfaceTint: () => surfaceTintColor,
+  selection: () => ({
+    netKeys: selectedNetKeys, instancePaths: selectedHierarchyPaths, instancePath: selectedInstancePath,
+    record: selectedRenderRecord, traceIndices: selectedPhysicalShapeIndices, traceResult: physicalTraceResult,
+    tracePending: Boolean(physicalTraceController),
+  }),
+  selectNet: (key, additive) => traceNet(key, additive),
+  selectPin: (pin) => selectPin(pin, false),
+  selectInstance: (path) => selectInstance(path, true),
+  clearSelection: () => clearAllSelection(),
+  focusBBox: (bbox, options) => focusLayoutBBox(bbox, options),
+  fit: () => fitCamera(true),
+  setCameraView: (position, target) => {
+    cancelCameraFlight(); rememberView();
+    camera.position.copy(position); controls.target.copy(target);
+    controls.syncFromCamera(); controls.update(); requestRender();
+  },
+  pickRoots: () => [routingRoot, connectorRoot],
+  setShapeColorOverride: (override, refresh = true) => {
+    shapeColorOverride = override;
+    forceFullColorRefresh = true;
+    if (refresh && currentData) updateAllColors();
+  },
+  requestRender: () => requestRender(),
+});
 
 // While moving: at most 1x. At rest: supersample a little (also on 1x screens) within a pixel
 // budget, which is the cheapest anti-aliasing for thin edges because it costs one frame, not every frame.
@@ -1449,12 +1500,14 @@ function renderFrame() {
     lastAutoRotateAt = 0;
     if (fastMode) endFastModeSoon(180);
   }
+  extensionHooks.beforeRender(fastMode); // extension-host hook: hides opted-in overlay groups in fast mode
   renderer.render(scene, camera);
   lastRenderCalls = renderer.info.render.calls;
   lastRenderTriangles = renderer.info.render.triangles;
   drawScaleOverlay();
   drawSelectedPinAnnotation();
   drawAttitudeOverlay();
+  extensionHooks.afterRender(); // extension-host hook: labels re-placed only when the camera moved
   lastRenderMs = performance.now() - startedAt;
   renderSerial += 1;
   updatePerformanceInfo();
@@ -1616,6 +1669,7 @@ function applyRenderStyle(name, persist = true) {
     url.searchParams.set('style', renderStyle);
     window.history.replaceState(null, '', url);
   }
+  extensionHooks.viewChanged(); // extension-host hook: render style changed
   if (!currentData) { requestRender(); return; }
   rebuildLayerMeta();
   updateLayerPanel();
@@ -1659,7 +1713,12 @@ function createEdgeMaterial() {
   });
 }
 
-function styledRecordColor(record, baseColor) {
+function styledRecordColor(record, baseColor, fill = false) {
+  if (shapeColorOverride) { // extension-host hook: heat-map / custom shape colours win over selection tints
+    const override = shapeColorOverride(record, baseColor || record.baseColor, temporaryColor, fill);
+    if (override === true) return temporaryColor;
+    if (override) baseColor = override;
+  }
   const members = record.records?.length ? record.records : [record];
   const activeFilter = selectedHierarchyPaths.size > 0 || selectedNetKeys.size > 0 || selectedPhysicalShapeIndices.size > 0 || highlightedMasterKey;
   const pathMatch = selectedHierarchyPaths.size > 0
@@ -1690,7 +1749,7 @@ function recordFillStyleColor(record) {
   const fillColor = record.layer
     ? layerFillColors.get(normalizedLayerName(record.layer))
     : record.baseColor;
-  return styledRecordColor(record, fillColor);
+  return styledRecordColor(record, fillColor, true); // extension-host hook: `true` marks the fill (tinted) colour
 }
 
 function createInstancedEdges(records, matrixForRecord) {
@@ -2168,6 +2227,7 @@ function commitLayerTransforms() {
   updateCameraClipping();
   layerAdjusting = false;
   if (fastMode) endFastModeSoon(50);
+  extensionHooks.viewChanged(); // extension-host hook: Z scale committed
   requestRender();
 }
 
@@ -2179,6 +2239,7 @@ function scheduleLayerTransformPreview() {
       layerTransformFrame = null;
       updateRoutingLayerTransforms();
       updateCameraClipping();
+      extensionHooks.viewChanged(); // extension-host hook: Z scale preview
       requestRender();
     });
   }
@@ -2221,6 +2282,7 @@ function updateAllColors() {
   lastXrayColorMode = xrayColorMode;
   refreshSelectionPanelState();
   updateInspector();
+  extensionHooks.inspectorUpdated(); // extension-host hook: 'selection:changed' + extension selection actions
   lastColorUpdateMs = performance.now() - startedAt;
   requestRender();
 }
@@ -2291,6 +2353,7 @@ function updateLayerVisibility(layerName, visible) {
   layerVisibility.set(normalized, visible);
   if (routingLayerGroups.has(normalized)) routingLayerGroups.get(normalized).visible = visible;
   if (connectorLayerGroups.has(normalized)) connectorLayerGroups.get(normalized).visible = visible;
+  extensionHooks.layersChanged(); // extension-host hook (coalesced per task)
   updateStats();
   updateSelectionLegend();
   if (byId('layerFilter')?.value === 'shown') updateLayerPanel();
@@ -4305,6 +4368,7 @@ async function activateLayout(rawData, sourceName, generation, startedAt) {
   window.clearTimeout(fastModeTimer);
   fastMode = false;
   focusDim = false;
+  extensionHooks.layoutCleared(); // extension-host hook: drop per-layout overlays before the scene is rebuilt
   clearLayoutScene();
   buildRoutingGeometry();
   applyAutomaticViaLod();
@@ -4330,6 +4394,7 @@ async function activateLayout(rawData, sourceName, generation, startedAt) {
   hideLoading();
   window.__VL3D_APP_BOOTING = false;
   setPhysicalTraceStatus(physicalMode() ? 'Select a pin to trace connected geometry.' : 'Named nets follow exported electrical metadata.');
+  extensionHooks.layoutLoaded(); // extension-host hook: 'layout:loaded'
   requestRender();
   return true;
 }
@@ -4460,6 +4525,7 @@ function bindEvents() {
   routingToggle?.addEventListener('change', () => {
     routingRoot.visible = routingToggle.checked;
     connectorRoot.visible = routingToggle.checked;
+    extensionHooks.layersChanged(); // extension-host hook
     updateWireframeVisibility();
     updateSelectionLegend();
     if (byId('layerFilter')?.value === 'shown') updateLayerPanel();
@@ -4479,6 +4545,7 @@ function bindEvents() {
     applyTheme();
     rebuildGridAndAxes();
     updateAllColors();
+    extensionHooks.viewChanged(); // extension-host hook: theme changed
   });
   paletteSelect?.addEventListener('change', applyPaletteSelection);
   zScale?.addEventListener('input', () => {
@@ -4747,6 +4814,7 @@ async function main() {
   syncNavigationControls();
   restoreRememberedSettings();
   bindEvents();
+  extensionHooks.boot(); // extension-host hook: load built-in and mounted extensions (never blocks the viewer)
   new ResizeObserver(resizeRenderer).observe(viewport);
   showWorkspacePanel('explorer');
   syncLoadSourceFields();
@@ -4790,4 +4858,4 @@ async function main() {
   requestRender();
 }
 
-main().catch(showError);
+main().catch(showError).finally(() => extensionHooks.viewerReady()); // extension-host hook: window.VL3D.ready

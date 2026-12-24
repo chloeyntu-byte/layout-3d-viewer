@@ -1660,3 +1660,28 @@ body.demo-mode .topbar, body.demo-mode .statusbar { width: auto; inset: auto; tr
 .pin-pulse:not(.run) i:first-child, .pin-pulse.run i:first-child { opacity: .95; }
 @keyframes vl3d-pin-pulse { 0% { transform: scale(.6); opacity: .95; } 100% { transform: scale(3.4); opacity: 0; } }
 @media (prefers-reduced-motion: reduce) { .pin-pulse.run i { animation: none; } }
+
+/* ---- extension API (public/src/extension-host.js): labels, legends, toasts, panels ---- */
+.vl3d-ext-labels { position: absolute; inset: 0; z-index: 5; overflow: hidden; pointer-events: none; }
+.vl3d-ext-label { position: absolute; left: 0; top: 0; max-width: 240px; padding: 3px 7px; border: 1.5px solid var(--accent-2); border-radius: 5px; color: var(--text); background: var(--surface); box-shadow: var(--shadow); font-size: 11px; font-weight: 650; line-height: 1.35; will-change: transform; }
+.vl3d-ext-label-text { display: block; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.vl3d-ext-label.multiline .vl3d-ext-label-text { white-space: pre; line-height: 1.4; }
+.vl3d-ext-label.anchor-top::after { content: ""; position: absolute; left: 50%; bottom: -6px; width: 9px; height: 9px; margin-left: -5px; border-right: 1.5px solid; border-bottom: 1.5px solid; border-color: inherit; background: inherit; transform: rotate(45deg); }
+.vl3d-ext-label.kind-info { border-color: var(--line-strong); }
+.vl3d-ext-label.kind-value { border-color: var(--accent-2); font-variant-numeric: tabular-nums; }
+.vl3d-ext-label.kind-warn { border-color: var(--warn); }
+.vl3d-ext-legends { position: absolute; right: 12px; bottom: 84px; z-index: 5; display: grid; gap: 6px; pointer-events: none; }
+.vl3d-ext-legend { width: 188px; padding: 6px 8px 5px; border: 1px solid var(--line); border-radius: 6px; color: var(--text); background: var(--panel); box-shadow: var(--shadow); font-size: 10px; }
+.vl3d-ext-legend-title { margin-bottom: 4px; font-weight: 750; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.vl3d-ext-legend-bar { height: 10px; border: 1px solid var(--line); border-radius: 2px; }
+.vl3d-ext-legend-ticks { display: flex; justify-content: space-between; margin-top: 3px; color: var(--muted); font-variant-numeric: tabular-nums; }
+.vl3d-ext-legend-note { margin-top: 1px; color: var(--faint); font-size: 9px; }
+.vl3d-ext-toasts { position: absolute; top: 12px; left: 50%; z-index: 7; display: grid; gap: 6px; width: min(420px, calc(100% - 24px)); transform: translateX(-50%); pointer-events: none; }
+.vl3d-ext-toast { padding: 7px 10px; border: 1px solid var(--line); border-left: 3px solid var(--accent-2); border-radius: 5px; color: var(--text); background: var(--surface); box-shadow: var(--shadow); font-size: 12px; line-height: 1.45; overflow-wrap: anywhere; }
+.vl3d-ext-toast.kind-warn { border-left-color: var(--warn); }
+.vl3d-ext-toast.kind-error { border-left-color: var(--danger); }
+.vl3d-ext-panel-body { display: grid; gap: 6px; min-width: 0; padding: 2px 0 6px; font-size: 12px; }
+.vl3d-ext-panel-body .list-note, .vl3d-ext-panel-body p { margin: 0; color: var(--muted); font-size: 11px; line-height: 1.5; }
+.vl3d-ext-toolbar:empty { display: none; }
+body[data-vl3d-style="studio"] .vl3d-ext-label { box-shadow: none; }
+@media (max-width: 560px) { .vl3d-ext-legends { right: 8px; bottom: 64px; } .vl3d-ext-legend { width: 150px; } }

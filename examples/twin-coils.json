@@ -1,0 +1,1409 @@
+{
+ "schemaVersion": 2,
+ "sourceSchemaVersion": 2,
+ "units": "um",
+ "dbuPerMicron": 1000,
+ "library": "EXAMPLE_LIB",
+ "cell": "TWIN_COILS",
+ "view": "layout",
+ "generatedAt": "2026-01-01T00:00:00Z",
+ "bbox": {
+  "min": [
+   -130.0,
+   -72.0
+  ],
+  "max": [
+   130.0,
+   74.0
+  ]
+ },
+ "layers": [
+  {
+   "index": 0,
+   "name": "M1",
+   "kind": "metal",
+   "semantic": "metal",
+   "routing": true,
+   "defaultVisible": true,
+   "color": "#cc9b66",
+   "z": 0.4,
+   "height": 0.3,
+   "zBottomUm": 0.4,
+   "zTopUm": 0.7,
+   "thickness": 0.3,
+   "approximate": true,
+   "shapeCount": 7
+  },
+  {
+   "index": 1,
+   "name": "M5",
+   "kind": "metal",
+   "semantic": "metal",
+   "routing": true,
+   "defaultVisible": true,
+   "color": "#c2c46b",
+   "z": 4.0,
+   "height": 0.6,
+   "zBottomUm": 4.0,
+   "zTopUm": 4.6,
+   "thickness": 0.6,
+   "approximate": true,
+   "shapeCount": 3
+  },
+  {
+   "index": 2,
+   "name": "V5",
+   "kind": "via",
+   "semantic": "via",
+   "routing": true,
+   "defaultVisible": true,
+   "color": "#8ea5c8",
+   "z": 4.6,
+   "height": 0.4,
+   "zBottomUm": 4.6,
+   "zTopUm": 5.0,
+   "thickness": 0.4,
+   "approximate": true,
+   "shapeCount": 8,
+   "lowerLayer": "M5",
+   "upperLayer": "M6",
+   "connectivitySource": "explicit"
+  },
+  {
+   "index": 3,
+   "name": "M6",
+   "kind": "metal",
+   "semantic": "metal",
+   "routing": true,
+   "defaultVisible": true,
+   "color": "#ec5aa5",
+   "z": 5.0,
+   "height": 1.2,
+   "zBottomUm": 5.0,
+   "zTopUm": 6.2,
+   "thickness": 1.2,
+   "approximate": true,
+   "shapeCount": 2
+  }
+ ],
+ "shapes": [
+  {
+   "id": 100,
+   "layer": "M6",
+   "purpose": "drawing",
+   "type": "polygon",
+   "ownerCell": "COIL_A",
+   "hierPath": "TWIN_COILS/COIL_A",
+   "net": "",
+   "bbox": {
+    "min": [
+     -107.5609,
+     -41.8711
+    ],
+    "max": [
+     -11.9396,
+     49.2517
+    ]
+   },
+   "points": [
+    [
+     -15.9769,
+     17.6803
+    ],
+    [
+     -43.9627,
+     43.1363
+    ],
+    [
+     -78.9764,
+     41.4112
+    ],
+    [
+     -101.436,
+     16.5193
+    ],
+    [
+     -99.7218,
+     -15.4321
+    ],
+    [
+     -77.0038,
+     -35.7348
+    ],
+    [
+     -48.1148,
+     -34.0337
+    ],
+    [
+     -29.9675,
+     -13.4914
+    ],
+    [
+     -31.6526,
+     12.3348
+    ],
+    [
+     -50.0165,
+     28.3287
+    ],
+    [
+     -72.7794,
+     26.6634
+    ],
+    [
+     -86.6229,
+     10.4817
+    ],
+    [
+     -84.983,
+     -9.2172
+    ],
+    [
+     -70.9888,
+     -20.9141
+    ],
+    [
+     -54.3554,
+     -19.3079
+    ],
+    [
+     -44.7989,
+     -7.5099
+    ],
+    [
+     -46.3585,
+     6.0557
+    ],
+    [
+     -55.9458,
+     13.4813
+    ],
+    [
+     -66.4385,
+     11.9912
+    ],
+    [
+     -71.7501,
+     4.6418
+    ],
+    [
+     -70.137,
+     -4.0444
+    ],
+    [
+     -76.0361,
+     -5.14
+    ],
+    [
+     -78.1185,
+     6.0733
+    ],
+    [
+     -69.8074,
+     17.573
+    ],
+    [
+     -54.2776,
+     19.7784
+    ],
+    [
+     -40.6864,
+     9.2517
+    ],
+    [
+     -38.5504,
+     -9.3282
+    ],
+    [
+     -51.2758,
+     -25.0384
+    ],
+    [
+     -72.9107,
+     -27.1276
+    ],
+    [
+     -90.7543,
+     -12.2131
+    ],
+    [
+     -92.8099,
+     12.4793
+    ],
+    [
+     -75.7123,
+     32.4649
+    ],
+    [
+     -47.961,
+     34.4951
+    ],
+    [
+     -25.828,
+     15.2185
+    ],
+    [
+     -23.8177,
+     -15.5925
+    ],
+    [
+     -45.2705,
+     -39.8766
+    ],
+    [
+     -79.1416,
+     -41.8711
+    ],
+    [
+     -105.5796,
+     -18.244
+    ],
+    [
+     -107.5609,
+     18.6876
+    ],
+    [
+     -81.7612,
+     47.2813
+    ],
+    [
+     -41.7689,
+     49.2517
+    ],
+    [
+     -11.9396,
+     22.1188
+    ]
+   ]
+  },
+  {
+   "id": 101,
+   "layer": "M5",
+   "purpose": "drawing",
+   "type": "polygon",
+   "ownerCell": "COIL_A",
+   "hierPath": "TWIN_COILS/COIL_A",
+   "net": "",
+   "bbox": {
+    "min": [
+     -77.0866,
+     -7.5922
+    ],
+    "max": [
+     4.0,
+     -1.5922
+    ]
+   },
+   "points": [
+    [
+     -77.0866,
+     -7.5922
+    ],
+    [
+     4.0,
+     -7.5922
+    ],
+    [
+     4.0,
+     -1.5922
+    ],
+    [
+     -77.0866,
+     -1.5922
+    ]
+   ]
+  },
+  {
+   "id": 102,
+   "layer": "V5",
+   "purpose": "drawing",
+   "type": "polygon",
+   "ownerCell": "COIL_A",
+   "hierPath": "TWIN_COILS/COIL_A",
+   "net": "",
+   "bbox": {
+    "min": [
+     -75.0866,
+     -6.5922
+    ],
+    "max": [
+     -74.0866,
+     -5.5922
+    ]
+   },
+   "points": [
+    [
+     -75.0866,
+     -6.5922
+    ],
+    [
+     -74.0866,
+     -6.5922
+    ],
+    [
+     -74.0866,
+     -5.5922
+    ],
+    [
+     -75.0866,
+     -5.5922
+    ]
+   ]
+  },
+  {
+   "id": 103,
+   "layer": "V5",
+   "purpose": "drawing",
+   "type": "polygon",
+   "ownerCell": "COIL_A",
+   "hierPath": "TWIN_COILS/COIL_A",
+   "net": "",
+   "bbox": {
+    "min": [
+     -75.0866,
+     -3.5922
+    ],
+    "max": [
+     -74.0866,
+     -2.5922
+    ]
+   },
+   "points": [
+    [
+     -75.0866,
+     -3.5922
+    ],
+    [
+     -74.0866,
+     -3.5922
+    ],
+    [
+     -74.0866,
+     -2.5922
+    ],
+    [
+     -75.0866,
+     -2.5922
+    ]
+   ]
+  },
+  {
+   "id": 104,
+   "layer": "V5",
+   "purpose": "drawing",
+   "type": "polygon",
+   "ownerCell": "COIL_A",
+   "hierPath": "TWIN_COILS/COIL_A",
+   "net": "",
+   "bbox": {
+    "min": [
+     -72.0866,
+     -6.5922
+    ],
+    "max": [
+     -71.0866,
+     -5.5922
+    ]
+   },
+   "points": [
+    [
+     -72.0866,
+     -6.5922
+    ],
+    [
+     -71.0866,
+     -6.5922
+    ],
+    [
+     -71.0866,
+     -5.5922
+    ],
+    [
+     -72.0866,
+     -5.5922
+    ]
+   ]
+  },
+  {
+   "id": 105,
+   "layer": "V5",
+   "purpose": "drawing",
+   "type": "polygon",
+   "ownerCell": "COIL_A",
+   "hierPath": "TWIN_COILS/COIL_A",
+   "net": "",
+   "bbox": {
+    "min": [
+     -72.0866,
+     -3.5922
+    ],
+    "max": [
+     -71.0866,
+     -2.5922
+    ]
+   },
+   "points": [
+    [
+     -72.0866,
+     -3.5922
+    ],
+    [
+     -71.0866,
+     -3.5922
+    ],
+    [
+     -71.0866,
+     -2.5922
+    ],
+    [
+     -72.0866,
+     -2.5922
+    ]
+   ]
+  },
+  {
+   "id": 106,
+   "layer": "M6",
+   "purpose": "drawing",
+   "type": "polygon",
+   "ownerCell": "COIL_B",
+   "hierPath": "TWIN_COILS/COIL_B",
+   "net": "",
+   "bbox": {
+    "min": [
+     16.4391,
+     -41.8711
+    ],
+    "max": [
+     112.0604,
+     49.2517
+    ]
+   },
+   "points": [
+    [
+     108.0231,
+     17.6803
+    ],
+    [
+     80.0373,
+     43.1363
+    ],
+    [
+     45.0236,
+     41.4112
+    ],
+    [
+     22.564,
+     16.5193
+    ],
+    [
+     24.2782,
+     -15.4321
+    ],
+    [
+     46.9962,
+     -35.7348
+    ],
+    [
+     75.8852,
+     -34.0337
+    ],
+    [
+     94.0325,
+     -13.4914
+    ],
+    [
+     92.3474,
+     12.3348
+    ],
+    [
+     73.9835,
+     28.3287
+    ],
+    [
+     51.2206,
+     26.6634
+    ],
+    [
+     37.3771,
+     10.4817
+    ],
+    [
+     39.017,
+     -9.2172
+    ],
+    [
+     53.0112,
+     -20.9141
+    ],
+    [
+     69.6446,
+     -19.3079
+    ],
+    [
+     79.2011,
+     -7.5099
+    ],
+    [
+     77.6415,
+     6.0557
+    ],
+    [
+     68.0542,
+     13.4813
+    ],
+    [
+     57.5615,
+     11.9912
+    ],
+    [
+     52.2499,
+     4.6418
+    ],
+    [
+     53.863,
+     -4.0444
+    ],
+    [
+     47.9639,
+     -5.14
+    ],
+    [
+     45.8815,
+     6.0733
+    ],
+    [
+     54.1926,
+     17.573
+    ],
+    [
+     69.7224,
+     19.7784
+    ],
+    [
+     83.3136,
+     9.2517
+    ],
+    [
+     85.4496,
+     -9.3282
+    ],
+    [
+     72.7242,
+     -25.0384
+    ],
+    [
+     51.0893,
+     -27.1276
+    ],
+    [
+     33.2457,
+     -12.2131
+    ],
+    [
+     31.1901,
+     12.4793
+    ],
+    [
+     48.2877,
+     32.4649
+    ],
+    [
+     76.039,
+     34.4951
+    ],
+    [
+     98.172,
+     15.2185
+    ],
+    [
+     100.1823,
+     -15.5925
+    ],
+    [
+     78.7295,
+     -39.8766
+    ],
+    [
+     44.8584,
+     -41.8711
+    ],
+    [
+     18.4204,
+     -18.244
+    ],
+    [
+     16.4391,
+     18.6876
+    ],
+    [
+     42.2388,
+     47.2813
+    ],
+    [
+     82.2311,
+     49.2517
+    ],
+    [
+     112.0604,
+     22.1188
+    ]
+   ]
+  },
+  {
+   "id": 107,
+   "layer": "M5",
+   "purpose": "drawing",
+   "type": "polygon",
+   "ownerCell": "COIL_B",
+   "hierPath": "TWIN_COILS/COIL_B",
+   "net": "",
+   "bbox": {
+    "min": [
+     46.9134,
+     -7.5922
+    ],
+    "max": [
+     128.0,
+     -1.5922
+    ]
+   },
+   "points": [
+    [
+     46.9134,
+     -7.5922
+    ],
+    [
+     128.0,
+     -7.5922
+    ],
+    [
+     128.0,
+     -1.5922
+    ],
+    [
+     46.9134,
+     -1.5922
+    ]
+   ]
+  },
+  {
+   "id": 108,
+   "layer": "V5",
+   "purpose": "drawing",
+   "type": "polygon",
+   "ownerCell": "COIL_B",
+   "hierPath": "TWIN_COILS/COIL_B",
+   "net": "",
+   "bbox": {
+    "min": [
+     48.9134,
+     -6.5922
+    ],
+    "max": [
+     49.9134,
+     -5.5922
+    ]
+   },
+   "points": [
+    [
+     48.9134,
+     -6.5922
+    ],
+    [
+     49.9134,
+     -6.5922
+    ],
+    [
+     49.9134,
+     -5.5922
+    ],
+    [
+     48.9134,
+     -5.5922
+    ]
+   ]
+  },
+  {
+   "id": 109,
+   "layer": "V5",
+   "purpose": "drawing",
+   "type": "polygon",
+   "ownerCell": "COIL_B",
+   "hierPath": "TWIN_COILS/COIL_B",
+   "net": "",
+   "bbox": {
+    "min": [
+     48.9134,
+     -3.5922
+    ],
+    "max": [
+     49.9134,
+     -2.5922
+    ]
+   },
+   "points": [
+    [
+     48.9134,
+     -3.5922
+    ],
+    [
+     49.9134,
+     -3.5922
+    ],
+    [
+     49.9134,
+     -2.5922
+    ],
+    [
+     48.9134,
+     -2.5922
+    ]
+   ]
+  },
+  {
+   "id": 110,
+   "layer": "V5",
+   "purpose": "drawing",
+   "type": "polygon",
+   "ownerCell": "COIL_B",
+   "hierPath": "TWIN_COILS/COIL_B",
+   "net": "",
+   "bbox": {
+    "min": [
+     51.9134,
+     -6.5922
+    ],
+    "max": [
+     52.9134,
+     -5.5922
+    ]
+   },
+   "points": [
+    [
+     51.9134,
+     -6.5922
+    ],
+    [
+     52.9134,
+     -6.5922
+    ],
+    [
+     52.9134,
+     -5.5922
+    ],
+    [
+     51.9134,
+     -5.5922
+    ]
+   ]
+  },
+  {
+   "id": 111,
+   "layer": "V5",
+   "purpose": "drawing",
+   "type": "polygon",
+   "ownerCell": "COIL_B",
+   "hierPath": "TWIN_COILS/COIL_B",
+   "net": "",
+   "bbox": {
+    "min": [
+     51.9134,
+     -3.5922
+    ],
+    "max": [
+     52.9134,
+     -2.5922
+    ]
+   },
+   "points": [
+    [
+     51.9134,
+     -3.5922
+    ],
+    [
+     52.9134,
+     -3.5922
+    ],
+    [
+     52.9134,
+     -2.5922
+    ],
+    [
+     51.9134,
+     -2.5922
+    ]
+   ]
+  },
+  {
+   "id": 112,
+   "layer": "M1",
+   "purpose": "drawing",
+   "type": "polygon",
+   "ownerCell": "NEIGHBOURS",
+   "hierPath": "TWIN_COILS/NEIGHBOURS",
+   "net": "VBIAS",
+   "bbox": {
+    "min": [
+     -130.0,
+     -72.0
+    ],
+    "max": [
+     130.0,
+     -68.0
+    ]
+   },
+   "points": [
+    [
+     -130.0,
+     -72.0
+    ],
+    [
+     130.0,
+     -72.0
+    ],
+    [
+     130.0,
+     -68.0
+    ],
+    [
+     -130.0,
+     -68.0
+    ]
+   ]
+  },
+  {
+   "id": 113,
+   "layer": "M5",
+   "purpose": "drawing",
+   "type": "polygon",
+   "ownerCell": "NEIGHBOURS",
+   "hierPath": "TWIN_COILS/NEIGHBOURS",
+   "net": "SIG",
+   "bbox": {
+    "min": [
+     -130.0,
+     70.0
+    ],
+    "max": [
+     130.0,
+     74.0
+    ]
+   },
+   "points": [
+    [
+     -130.0,
+     70.0
+    ],
+    [
+     130.0,
+     70.0
+    ],
+    [
+     130.0,
+     74.0
+    ],
+    [
+     -130.0,
+     74.0
+    ]
+   ]
+  },
+  {
+   "id": 114,
+   "layer": "M1",
+   "purpose": "drawing",
+   "type": "polygon",
+   "ownerCell": "NEIGHBOURS",
+   "hierPath": "TWIN_COILS/NEIGHBOURS",
+   "net": "VSS",
+   "bbox": {
+    "min": [
+     -9.0,
+     54.0
+    ],
+    "max": [
+     -7.8,
+     66.0
+    ]
+   },
+   "points": [
+    [
+     -9.0,
+     54.0
+    ],
+    [
+     -7.8,
+     54.0
+    ],
+    [
+     -7.8,
+     66.0
+    ],
+    [
+     -9.0,
+     66.0
+    ]
+   ]
+  },
+  {
+   "id": 115,
+   "layer": "M1",
+   "purpose": "drawing",
+   "type": "polygon",
+   "ownerCell": "NEIGHBOURS",
+   "hierPath": "TWIN_COILS/NEIGHBOURS",
+   "net": "OUT",
+   "bbox": {
+    "min": [
+     -5.8,
+     54.0
+    ],
+    "max": [
+     -4.6,
+     66.0
+    ]
+   },
+   "points": [
+    [
+     -5.8,
+     54.0
+    ],
+    [
+     -4.6,
+     54.0
+    ],
+    [
+     -4.6,
+     66.0
+    ],
+    [
+     -5.8,
+     66.0
+    ]
+   ]
+  },
+  {
+   "id": 116,
+   "layer": "M1",
+   "purpose": "drawing",
+   "type": "polygon",
+   "ownerCell": "NEIGHBOURS",
+   "hierPath": "TWIN_COILS/NEIGHBOURS",
+   "net": "VSS",
+   "bbox": {
+    "min": [
+     -2.6,
+     54.0
+    ],
+    "max": [
+     -1.4,
+     66.0
+    ]
+   },
+   "points": [
+    [
+     -2.6,
+     54.0
+    ],
+    [
+     -1.4,
+     54.0
+    ],
+    [
+     -1.4,
+     66.0
+    ],
+    [
+     -2.6,
+     66.0
+    ]
+   ]
+  },
+  {
+   "id": 117,
+   "layer": "M1",
+   "purpose": "drawing",
+   "type": "polygon",
+   "ownerCell": "NEIGHBOURS",
+   "hierPath": "TWIN_COILS/NEIGHBOURS",
+   "net": "OUT",
+   "bbox": {
+    "min": [
+     0.6,
+     54.0
+    ],
+    "max": [
+     1.8,
+     66.0
+    ]
+   },
+   "points": [
+    [
+     0.6,
+     54.0
+    ],
+    [
+     1.8,
+     54.0
+    ],
+    [
+     1.8,
+     66.0
+    ],
+    [
+     0.6,
+     66.0
+    ]
+   ]
+  },
+  {
+   "id": 118,
+   "layer": "M1",
+   "purpose": "drawing",
+   "type": "polygon",
+   "ownerCell": "NEIGHBOURS",
+   "hierPath": "TWIN_COILS/NEIGHBOURS",
+   "net": "VSS",
+   "bbox": {
+    "min": [
+     3.8,
+     54.0
+    ],
+    "max": [
+     5.0,
+     66.0
+    ]
+   },
+   "points": [
+    [
+     3.8,
+     54.0
+    ],
+    [
+     5.0,
+     54.0
+    ],
+    [
+     5.0,
+     66.0
+    ],
+    [
+     3.8,
+     66.0
+    ]
+   ]
+  },
+  {
+   "id": 119,
+   "layer": "M1",
+   "purpose": "drawing",
+   "type": "polygon",
+   "ownerCell": "NEIGHBOURS",
+   "hierPath": "TWIN_COILS/NEIGHBOURS",
+   "net": "OUT",
+   "bbox": {
+    "min": [
+     7.0,
+     54.0
+    ],
+    "max": [
+     8.2,
+     66.0
+    ]
+   },
+   "points": [
+    [
+     7.0,
+     54.0
+    ],
+    [
+     8.2,
+     54.0
+    ],
+    [
+     8.2,
+     66.0
+    ],
+    [
+     7.0,
+     66.0
+    ]
+   ]
+  }
+ ],
+ "instances": [
+  {
+   "id": 0,
+   "hierPath": "TWIN_COILS/COIL_A",
+   "parentPath": "TWIN_COILS",
+   "name": "COIL_A",
+   "master": {
+    "library": "EXAMPLE_LIB",
+    "cell": "COIL_A",
+    "view": "layout"
+   },
+   "worldBBox": {
+    "min": [
+     -107.5609,
+     -41.8711
+    ],
+    "max": [
+     4.0,
+     49.2517
+    ]
+   },
+   "bbox": {
+    "min": [
+     -107.5609,
+     -41.8711
+    ],
+    "max": [
+     4.0,
+     49.2517
+    ]
+   },
+   "depth": 1
+  },
+  {
+   "id": 1,
+   "hierPath": "TWIN_COILS/COIL_B",
+   "parentPath": "TWIN_COILS",
+   "name": "COIL_B",
+   "master": {
+    "library": "EXAMPLE_LIB",
+    "cell": "COIL_B",
+    "view": "layout"
+   },
+   "worldBBox": {
+    "min": [
+     16.4391,
+     -41.8711
+    ],
+    "max": [
+     128.0,
+     49.2517
+    ]
+   },
+   "bbox": {
+    "min": [
+     16.4391,
+     -41.8711
+    ],
+    "max": [
+     128.0,
+     49.2517
+    ]
+   },
+   "depth": 1
+  },
+  {
+   "id": 2,
+   "hierPath": "TWIN_COILS/NEIGHBOURS",
+   "parentPath": "TWIN_COILS",
+   "name": "NEIGHBOURS",
+   "master": {
+    "library": "EXAMPLE_LIB",
+    "cell": "NEIGHBOURS",
+    "view": "layout"
+   },
+   "worldBBox": {
+    "min": [
+     -130.0,
+     -72.0
+    ],
+    "max": [
+     130.0,
+     74.0
+    ]
+   },
+   "bbox": {
+    "min": [
+     -130.0,
+     -72.0
+    ],
+    "max": [
+     130.0,
+     74.0
+    ]
+   },
+   "depth": 1
+  }
+ ],
+ "pins": [
+  {
+   "id": 0,
+   "terminal": "A1",
+   "name": "A1",
+   "net": "A1",
+   "layer": "M6",
+   "purpose": "pin",
+   "ownerCell": "COIL_A",
+   "hierPath": "TWIN_COILS/COIL_A",
+   "worldBBox": {
+    "min": [
+     -16.9583,
+     16.8995
+    ],
+    "max": [
+     -10.9583,
+     22.8995
+    ]
+   },
+   "points": [
+    [
+     -16.9583,
+     16.8995
+    ],
+    [
+     -10.9583,
+     16.8995
+    ],
+    [
+     -10.9583,
+     22.8995
+    ],
+    [
+     -16.9583,
+     22.8995
+    ]
+   ],
+   "source": "synthetic"
+  },
+  {
+   "id": 1,
+   "terminal": "A2",
+   "name": "A2",
+   "net": "A2",
+   "layer": "M5",
+   "purpose": "pin",
+   "ownerCell": "COIL_A",
+   "hierPath": "TWIN_COILS/COIL_A",
+   "worldBBox": {
+    "min": [
+     -2.0,
+     -7.5922
+    ],
+    "max": [
+     4.0,
+     -1.5922
+    ]
+   },
+   "points": [
+    [
+     -2.0,
+     -7.5922
+    ],
+    [
+     4.0,
+     -7.5922
+    ],
+    [
+     4.0,
+     -1.5922
+    ],
+    [
+     -2.0,
+     -1.5922
+    ]
+   ],
+   "source": "synthetic"
+  },
+  {
+   "id": 2,
+   "terminal": "B1",
+   "name": "B1",
+   "net": "B1",
+   "layer": "M6",
+   "purpose": "pin",
+   "ownerCell": "COIL_B",
+   "hierPath": "TWIN_COILS/COIL_B",
+   "worldBBox": {
+    "min": [
+     107.0417,
+     16.8995
+    ],
+    "max": [
+     113.0417,
+     22.8995
+    ]
+   },
+   "points": [
+    [
+     107.0417,
+     16.8995
+    ],
+    [
+     113.0417,
+     16.8995
+    ],
+    [
+     113.0417,
+     22.8995
+    ],
+    [
+     107.0417,
+     22.8995
+    ]
+   ],
+   "source": "synthetic"
+  },
+  {
+   "id": 3,
+   "terminal": "B2",
+   "name": "B2",
+   "net": "B2",
+   "layer": "M5",
+   "purpose": "pin",
+   "ownerCell": "COIL_B",
+   "hierPath": "TWIN_COILS/COIL_B",
+   "worldBBox": {
+    "min": [
+     122.0,
+     -7.5922
+    ],
+    "max": [
+     128.0,
+     -1.5922
+    ]
+   },
+   "points": [
+    [
+     122.0,
+     -7.5922
+    ],
+    [
+     128.0,
+     -7.5922
+    ],
+    [
+     128.0,
+     -1.5922
+    ],
+    [
+     122.0,
+     -1.5922
+    ]
+   ],
+   "source": "synthetic"
+  }
+ ],
+ "connections": [],
+ "shapeCount": 20,
+ "instanceCount": 3,
+ "pinCount": 4,
+ "connectionCount": 0,
+ "technology": {
+  "profile": "example-process",
+  "source": "synthetic",
+  "approximate": true,
+  "geometryApproximate": true
+ },
+ "deviceScopes": {},
+ "deviceMetadataComplete": true,
+ "exportStatus": {
+  "complete": true,
+  "truncated": false
+ },
+ "description": "Entirely synthetic pair of identical octagonal spirals (M6 with M5 underpasses). A1/A2 and B1/B2 are the terminals. Drive both coils in phase and their dipole fields add; drive them in anti-phase (a figure-8 inductor) and the far field cancels. M1/M5 lines named VBIAS, SIG and OUT/VSS stand in for nearby circuitry."
+}
