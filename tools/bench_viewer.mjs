@@ -29,6 +29,7 @@ function usage() {
   --viewport WxH       Browser viewport (default 1280x800)
   --load-timeout <s>   Per-layout load timeout (default 900)
   --skip <list>        Comma list of phases to skip: motion,net,module,xray,layer,zscale,pick
+  --query <params>     Extra URL query for the following --root (e.g. viewOptions=off), repeatable per root
   --quality <value>    Set the viewer's #qualitySelect after loading (e.g. performance: no idle
                        supersampling; keeps software-rendered runs short without changing CPU work)
   --idle-timeout <s>   Wait for an idle frame after each action at most this long (default 600)
@@ -57,6 +58,7 @@ function parseArgs(argv) {
     else if (argument === '--skip') for (const item of next().split(',')) options.skip.add(item.trim());
     else if (argument === '--chromium') options.chromium = next();
     else if (argument === '--quality') options.quality = next();
+    else if (argument === '--query') { const last = options.roots.at(-1); if (last) last.query = next(); else options.query = next(); }
     else if (argument === '--idle-timeout') options.idleTimeout = Number(next()) || 600;
     else if (argument === '--help' || argument === '-h') { console.log(usage()); process.exit(0); }
     else throw new Error(`Unknown argument ${argument}\n${usage()}`);
@@ -117,6 +119,40 @@ function instrumentPage() {
       if (ms > 30 && bench.slow.length < 200) bench.slow.push({ at: started, ms, kind: 'raf' });
     }
   });
+  // Active event listeners on live targets (window, document, connected nodes) by type; listeners released by
+  // removeEventListener or an AbortSignal are dropped, listeners of removed DOM nodes do not count.
+  const listenerEntries = new Set();
+  const listenerKeys = new WeakMap();
+  const nativeAdd = EventTarget.prototype.addEventListener;
+  const nativeRemove = EventTarget.prototype.removeEventListener;
+  const captureOf = (options) => (typeof options === 'boolean' ? options : Boolean(options?.capture));
+  const liveTarget = (target) => target === window || target === document || (target instanceof Node && target.isConnected);
+  Object.defineProperty(bench, 'listeners', { enumerable: true, get() {
+    const counts = {};
+    for (const entry of listenerEntries) { const target = entry.target.deref(); if (target && liveTarget(target)) counts[entry.type] = (counts[entry.type] || 0) + 1; }
+    return counts;
+  } });
+  EventTarget.prototype.addEventListener = function addEventListener(type, listener, options) {
+    if (listener && !options?.signal?.aborted && !(this instanceof AbortSignal)) {
+      let perTarget = listenerKeys.get(this);
+      if (!perTarget) { perTarget = new Map(); listenerKeys.set(this, perTarget); }
+      let map = perTarget.get(listener);
+      if (!map) { map = new Map(); perTarget.set(listener, map); }
+      const key = `${type}|${captureOf(options)}`;
+      if (!map.has(key)) {
+        const entry = { target: new WeakRef(this), type };
+        map.set(key, entry); listenerEntries.add(entry);
+        options?.signal?.addEventListener?.('abort', () => { listenerEntries.delete(entry); map.delete(key); }, { once: true });
+      }
+    }
+    return nativeAdd.call(this, type, listener, options);
+  };
+  EventTarget.prototype.removeEventListener = function removeEventListener(type, listener, options) {
+    const map = listenerKeys.get(this)?.get(listener);
+    const key = `${type}|${captureOf(options)}`;
+    if (map?.has(key)) { listenerEntries.delete(map.get(key)); map.delete(key); }
+    return nativeRemove.call(this, type, listener, options);
+  };
   const nativeTimeout = window.setTimeout.bind(window);
   window.setTimeout = (callback, delay, ...rest) => nativeTimeout((...args) => {
     const started = performance.now();
@@ -217,7 +253,8 @@ async function measure(entry, layoutKey, options, browserPath, run) {
     page.on('crash', () => errors.push('page crashed'));
     const client = await context.newCDPSession(page);
     await client.send('Performance.enable');
-    const url = `http://127.0.0.1:${server.port}/?library=${encodeURIComponent(library)}&cell=${encodeURIComponent(cell)}&view=${encodeURIComponent(view)}`;
+    const extraQuery = entry.query || options.query || '';
+    const url = `http://127.0.0.1:${server.port}/?library=${encodeURIComponent(library)}&cell=${encodeURIComponent(cell)}&view=${encodeURIComponent(view)}${extraQuery ? `&${extraQuery}` : ''}`;
     const navigationStarted = Date.now();
     await page.goto(url, { waitUntil: 'domcontentloaded' });
     await page.waitForFunction((name) => (window.__VL3D_STATE?.cell === name && window.__VL3D_STATE?.idleRender === true)
@@ -226,7 +263,7 @@ async function measure(entry, layoutKey, options, browserPath, run) {
     result.loadWallMs = Date.now() - navigationStarted;
     const loaded = await page.evaluate(() => ({
       state: window.__VL3D_STATE, failed: window.__VL3D_FAILURE_MESSAGE || '', perf: window.__VL3D_PERF?.load || null,
-      json: window.__BENCH.json, longTasks: window.__BENCH.longTasks, slow: window.__BENCH.slow, live: { ...window.__BENCH.live },
+      json: window.__BENCH.json, listeners: { ...window.__BENCH.listeners }, longTasks: window.__BENCH.longTasks, slow: window.__BENCH.slow, live: { ...window.__BENCH.live },
       bufferMB: window.__BENCH.bufferBytes / 1048576,
       resource: performance.getEntriesByType('resource').filter((item) => /\/data\//.test(item.name) && !/manifest/.test(item.name))
         .map((item) => ({ name: item.name, fetchMs: item.responseEnd - item.startTime, bytes: item.encodedBodySize })),
@@ -249,6 +286,7 @@ async function measure(entry, layoutKey, options, browserPath, run) {
       drawCalls: s.drawCalls, triangles: s.triangles, glBuffers: loaded.live.buffers, glTextures: loaded.live.textures,
       glPrograms: loaded.live.programs, glVaos: loaded.live.vaos, glBufferMB: round(loaded.bufferMB),
       viaMerge: s.viaMerge, visibleRecords: s.visibleRecords,
+      listenersAfterLoad: Object.values(loaded.listeners || {}).reduce((sum, count) => sum + count, 0),
     });
     Object.assign(result, await heapUsed(client));
     if (options.quality) {
@@ -428,6 +466,9 @@ async function measure(entry, layoutKey, options, browserPath, run) {
       result.zScaleCommitMs = round(commitMs, 2);
     }
     Object.assign(result, Object.fromEntries(Object.entries(await heapUsed(client)).map(([key, value]) => [`${key}End`, value])));
+    const listeners = await page.evaluate(() => ({ ...window.__BENCH.listeners }));
+    result.listenersEnd = Object.values(listeners).reduce((sum, count) => sum + count, 0);
+    result.listenersByType = listeners;
   } catch (error) {
     result.error = String(error?.message || error).split('\n')[0];
   } finally {
@@ -442,7 +483,7 @@ async function measure(entry, layoutKey, options, browserPath, run) {
 const SUMMARY_KEYS = ['loadMs', 'readMs', 'fetchMs', 'jsonParseMs', 'buildMs', 'longestTaskMs', 'firstFrameMs', 'drawCalls', 'triangles', 'glBuffers',
   'glBufferMB', 'jsHeapMB', 'stillFrameMs', 'motionFrameMs', 'motionFirstFrameMs', 'motionDrawCalls', 'motionRestoreMs',
   'netSelectMs', 'xrayOnMs', 'clearSelectionMs', 'moduleSelectMs', 'pickMs', 'hoverMs', 'layerToggleMs', 'zScaleInputMs',
-  'zScaleFrameMs', 'zScaleCommitMs'];
+  'zScaleFrameMs', 'zScaleCommitMs', 'listenersAfterLoad', 'listenersEnd'];
 
 function summarize(results) {
   const groups = new Map();

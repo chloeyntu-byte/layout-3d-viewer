@@ -2,7 +2,7 @@
 // Stateless: every request carries its inputs, so the client can terminate a
 // stale job and start a fresh worker at any time.
 import { analyzeCoil, fieldVolume, volumeElements, recognizeCoils, unpackShapes } from '../../analysis/em-core.js';
-import { modulesFromPacked } from './compute.js';
+import { modulesFromPacked, packOthers } from './compute.js';
 import { passiveModules } from '../../analysis/passive-names.js';
 
 self.onmessage = (event) => {
@@ -17,7 +17,9 @@ self.onmessage = (event) => {
       self.postMessage({ type: 'match', job, key, modules: passiveModules(message.input) });
     } else if (message.type === 'modules') {
       const result = modulesFromPacked(message, (fraction) => self.postMessage({ type: 'progress', job, key, fraction }));
-      self.postMessage({ type: 'modules', job, key, ...result });
+      const others = packOthers(result.others, message.modules);
+      self.postMessage({ type: 'modules', job, key, coils: result.coils, others },
+        [others.offsets.buffer, others.indices.buffer, others.boxes.buffer, others.info.buffer]);
     } else if (message.type === 'recognize') {
       const shapes = unpackShapes(message.packed);
       let last = -1;

@@ -151,6 +151,47 @@ export function passiveModules({ instances = [], deviceScopes = {}, topCell = ''
   return all.filter((m) => !all.some((other) => other !== m && other.hierPath !== m.hierPath && within(m.hierPath, other.hierPath)));
 }
 
+// Hierarchy paths from the top cell ('') down to `path` itself.
+export function ancestorPaths(path) {
+  const parts = String(path || '').split('/').filter(Boolean);
+  const out = [''];
+  for (let k = 1; k <= parts.length; k += 1) out.push(parts.slice(0, k).join('/'));
+  return out;
+}
+
+// The passive module containing hierarchy path `path`, or null, from the path's
+// own ancestors only: the same rules as passiveModules() over the whole layout
+// (outermost match wins, the manual list adds, excludes and overrides), but the
+// cost is the hierarchy depth, not the layout size.
+//   instanceAt(path) -> { hierPath, name?, master?: { cell } } | null
+export function passiveModuleOf(path, { instanceAt = () => null, deviceScopes = {}, topCell = '', patterns = DEFAULT_PASSIVE_PATTERNS, manual = [] } = {}) {
+  const chain = ancestorPaths(path);
+  const instances = []; const scopes = {};
+  for (const p of chain) {
+    if (!p) continue;
+    const instance = instanceAt(p);
+    if (instance) instances.push(instance);
+    if (deviceScopes?.[p]) scopes[p] = deviceScopes[p];
+  }
+  const target = String(path || '');
+  return passiveModules({ instances, deviceScopes: scopes, topCell, patterns, manual })
+    .find((module) => within(target, module.hierPath)) || null;
+}
+
+// Index of the module (in `byPath`: hierPath -> index) containing `path`, by
+// walking the path's ancestors; -1 when none does.
+export function moduleIndexOf(path, byPath) {
+  if (!byPath.size) return -1;
+  if (byPath.has('')) return byPath.get('');
+  let p = String(path || '');
+  while (p) {
+    if (byPath.has(p)) return byPath.get(p);
+    const cut = p.lastIndexOf('/');
+    p = cut < 0 ? '' : p.slice(0, cut);
+  }
+  return -1;
+}
+
 function boxOf(shapes) {
   const b = { min: [Infinity, Infinity], max: [-Infinity, -Infinity] };
   for (const s of shapes) {
@@ -168,6 +209,8 @@ function boxOf(shapes) {
 // carries two pins (a module without pins): every group of at least 30% of the
 // largest size that uses the module's thickest metal is a winding with its
 // ports guessed at the conductor's two ends.
+export const MAX_GUESSED_WINDINGS = 32;
+
 export function windingsOfModule(module, shapes, layers, pins, { excludeLayers = [] } = {}) {
   const byName = new Map((layers || []).map((l) => [String(l.name).toUpperCase(), l]));
   const skip = new Set(excludeLayers.map((l) => String(l).toUpperCase()));
@@ -181,16 +224,23 @@ export function windingsOfModule(module, shapes, layers, pins, { excludeLayers =
   // Without any group carrying two pins (no pins at all, or one pin per group), every
   // group of at least 30% of the largest size is a winding with its ports guessed.
   const anyPins = groups.some((g) => pinsForShapes(g, pins).length >= 2);
-  const largest = Math.max(0, ...groups.map(size));
+  const largest = groups.reduce((m, g) => Math.max(m, size(g)), 0); // no spread: a module can have 1e5+ groups
   // ... and that uses the module's thickest metal (shields and rings sit on thinner, lower metals).
   const thickness = (name) => { const l = byName.get(String(name).toUpperCase()); return Number(l?.thicknessUm) || (Number(l?.zTopUm) - Number(l?.zBottomUm)) || 0; };
   const metalOf = (g) => g.filter((s) => isMetalLayer(byName.get(String(s.layer).toUpperCase())));
-  const thickest = Math.max(0, ...conductors.filter((s) => isMetalLayer(byName.get(String(s.layer).toUpperCase()))).map((s) => thickness(s.layer)));
+  const thickest = conductors.reduce((m, s) => (isMetalLayer(byName.get(String(s.layer).toUpperCase())) ? Math.max(m, thickness(s.layer)) : m), 0);
   const onThickest = (g) => metalOf(g).some((s) => thickness(s.layer) >= 0.8 * thickest);
+  // Guessed windings are capped (largest first): a pin-less module of many equal small
+  // conductors would otherwise make every one of them a winding.
+  let guessed = null;
+  if (!anyPins) {
+    guessed = new Set(groups.filter((g) => size(g) >= 0.3 * largest && onThickest(g))
+      .sort((a, b) => size(b) - size(a)).slice(0, MAX_GUESSED_WINDINGS));
+  }
   const windings = []; const others = [];
   for (const group of groups) {
     const groupPins = pinsForShapes(group, pins);
-    const driven = anyPins ? groupPins.length >= 2 : size(group) >= 0.3 * largest && onThickest(group);
+    const driven = anyPins ? groupPins.length >= 2 : guessed.has(group);
     if (!driven) {
       others.push({ shapeIndices: group.map((s) => s.index), pins: groupPins.length, role: groupPins.length ? 'single-pin' : 'shield', bbox: boxOf(group) });
       continue;
@@ -216,8 +266,8 @@ export function passiveCoils(modules, shapesOf, pinsOf, layers, options = {}) {
   const coils = []; const others = [];
   for (const module of modules) {
     const { windings, others: rest } = windingsOfModule(module, shapesOf(module), layers, pinsOf(module), options);
-    coils.push(...windings);
-    others.push(...rest.map((o) => ({ ...o, module: module.hierPath })));
+    for (const coil of windings) coils.push(coil);
+    for (const o of rest) others.push({ ...o, module: module.hierPath });
   }
   return { coils, others };
 }

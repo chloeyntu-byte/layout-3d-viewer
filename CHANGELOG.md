@@ -30,7 +30,11 @@
 - Saved views (camera, selection, layers, section, isolation) per layout, view links (`?viewState=`), examples menu with `GET /api/examples`, `GET /api/examples/<id>` and `?example=<id>`, keyboard help (`?`).
 - Extension API: `api.view` (find, preview, section, isolate, explode, layer solo, view state) and `selection.selectNets()`.
 
+### Added (browser client: view options)
+- *View options* panel (Appearance & visibility): every optional visual or interaction feature is a module with one switch, grouped, filterable, with a one-line description and a cost class. A feature that is off holds no listeners, DOM or GL objects and adds no per-frame work. Presets *Defaults*, *Low resource* (chosen automatically once for software rendering) and *All off*; `?viewOptions=` and `?lowResource=` URL parameters; `window.__VL3D_VIEW_OPTIONS` for automation. Existing controls keep their ids.
+
 ### Changed (browser client)
+- `public/src/viewer-next.js` is split into modules under `public/src/viewer/` (see `docs/ARCHITECTURE.md`); the entry file name is unchanged.
 - The *Via LOD* label reads *Exact vias (physical trace)* in the physical trace mode, where connector merging does not apply.
 
 ### Performance (browser client)

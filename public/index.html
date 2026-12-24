@@ -21,6 +21,7 @@
         <button id="sectionHandle" class="section-handle" type="button" hidden title="Drag to move the section plane (arrow keys when focused)" aria-label="Section plane handle; arrow keys move the plane">⇔</button>
         <div id="findPreviewMarker" class="find-preview-marker" hidden aria-hidden="true"></div>
         <div id="hoverTip" class="hover-tip" role="tooltip" hidden></div>
+        <div id="viewOptionsNotice" class="view-options-notice" role="status" hidden></div>
         <div id="contextMenu" class="context-menu" role="menu" aria-label="Shape actions" hidden></div>
         <div id="minimap" class="minimap" hidden><button id="minimapToggle" type="button" class="minimap-toggle" title="Top-view map (M): click or drag to move the view" aria-controls="minimapCanvas">Map</button><canvas id="minimapCanvas" tabindex="0" aria-label="Top-view minimap; arrow keys move the view"></canvas></div>
         <div id="selectionLegend" class="selection-legend" aria-label="Selection legend" hidden><span class="legend-module">▧ Module</span><span class="legend-route">═ Traced route</span><span class="legend-pin">◎ Selected pin</span><span id="hiddenRoutesNote"></span></div>
@@ -186,6 +187,10 @@
             <label class="toggle compact-toggle" title="Floating names of large modules when zoomed out"><input id="moduleLabelsToggle" type="checkbox" checked /><span>Module names</span></label>
             <label id="textLabelsControl" class="toggle compact-toggle" title="Text labels from the layout (stream import)" hidden><input id="textLabelsToggle" type="checkbox" /><span>Text labels</span></label>
           </div>
+          <section id="viewOptionsPanel" class="view-options" aria-labelledby="viewOptionsTitle">
+            <div class="view-options-head"><h3 id="viewOptionsTitle">View options</h3><input id="viewOptionsSearch" type="search" placeholder="Filter options" aria-label="Filter view options" autocomplete="off" spellcheck="false" /><span class="view-options-presets" role="group" aria-label="Presets"><button type="button" data-view-preset="defaults" title="Every option at its default">Defaults</button><button type="button" data-view-preset="low" title="Recommended without a GPU (software rendering)">Low resource</button><button type="button" data-view-preset="off" title="Every optional feature off">All off</button></span></div>
+            <div id="viewOptionsList" class="view-options-list"></div>
+          </section>
           <details class="performance-details"><summary>Rendering details</summary><div id="performanceInfo" class="performance-chip">Renderer ready</div></details>
           </div>
         </details>
@@ -370,6 +375,7 @@
             <span class="summary-hint">Tap to collapse</span>
           </summary>
           <div class="drawer-body inspector-scroll">
+            <div id="inspectorModeSlot" class="inspector-mode-slot"></div>
             <section class="inspector-section selection-section">
               <div class="inspector-heading">
                 <div>

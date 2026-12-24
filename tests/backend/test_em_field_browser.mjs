@@ -386,6 +386,50 @@ try {
   assert.equal(await page.locator('.vl3d-ext-legend').count(), 0);
   assert.ok((await page.locator('#emfNoPassive').textContent()).includes('No passive device found by name'));
 
+  // ---- passives service with the mode off: containing() matches one hierarchy path, groups one module at most --------
+  await openLayout(page, 'RX_DEMO');
+  const service = await page.evaluate(async () => {
+    const passives = await window.VL3D.services.get('passives');
+    const { session } = window.VL3D.extensions.get('em-field');
+    const data = window.VL3D.layout.viewData();
+    const tank = data.shapes.findIndex((s) => s.hierPath === 'RX_DEMO/TANK0' && /^M6$/i.test(s.layer));
+    const outside = data.shapes.findIndex((s) => !s.hierPath.startsWith('RX_DEMO/TANK0') && /^M\d$/i.test(s.layer));
+    const out = {};
+    out.miss = await passives.containing(outside);
+    out.afterMiss = { jobs: session.moduleJobs.size, match: !!session.matchJob, recognition: session.recognition, scopes: !!session.scopeCache };
+    const progress = [];
+    const hit = await passives.containing(tank, { onProgress: (p) => progress.push(p.stage) });
+    out.hit = hit && { id: hit.id, ports: hit.ports.map((q) => q.name).sort(), module: hit.module };
+    out.afterHit = { jobs: session.moduleJobs.size, match: !!session.matchJob, recognized: window.VL3D.extensions.get('em-field').state().recognized };
+    out.progress = [...new Set(progress)];
+    const stopped = new AbortController(); stopped.abort();
+    out.preAborted = await passives.list({ signal: stopped.signal }).then(() => 'resolved', (e) => e.name);
+    const early = new AbortController();
+    const pending = passives.list({ signal: early.signal });
+    early.abort();
+    out.aborted = await pending.then(() => 'resolved', (e) => e.name);
+    const listProgress = [];
+    const list = await passives.list({ onProgress: (p) => listProgress.push(p) });
+    out.list = list.map((r) => r.id);
+    out.listStages = [...new Set(listProgress.map((p) => p.stage))];
+    out.lastFraction = listProgress.at(-1)?.fraction;
+    out.again = (await passives.containing(tank))?.id;
+    return out;
+  });
+  assert.equal(service.miss, null);
+  assert.deepEqual(service.afterMiss, { jobs: 0, match: false, recognition: null, scopes: false }, 'a miss starts no recognition at all');
+  assert.deepEqual(service.hit.ports, ['N', 'P', 'VDD'], 'ports, then the tap as an extra pin');
+  assert.equal(service.hit.module, 'RX_DEMO/TANK0');
+  assert.deepEqual(service.afterHit, { jobs: 1, match: false, recognized: false }, 'a hit groups its own module only');
+  assert.ok(service.progress.includes('recognise'), JSON.stringify(service.progress));
+  assert.equal(service.preAborted, 'AbortError');
+  assert.equal(service.aborted, 'AbortError');
+  assert.deepEqual(service.list, [service.hit.id], 'list() and containing() agree');
+  assert.ok(service.listStages.includes('match'), JSON.stringify(service.listStages));
+  assert.equal(service.lastFraction, 1);
+  assert.equal(service.again, service.hit.id);
+  evidence.passivesModeOff = service;
+
   // ---- a coil inside a circuit: windings from pins, shields and look-alike names left out; geometry guess on demand --
   await openLayout(page, 'RX_DEMO', '&mode=em-field');
   state = await emIdle(page);

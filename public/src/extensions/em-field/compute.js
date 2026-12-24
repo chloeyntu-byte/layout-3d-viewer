@@ -70,7 +70,10 @@ export class FieldCompute {
       const result = analyzeCoil(payload.shapes, payload.layers, payload.ports, payload.options || {});
       return { type: 'analysis', key: payload.key, elements: result.elements, cells: result.cells, summary: summarize(result) };
     }
-    if (payload.type === 'modules') return { type: 'modules', key: payload.key, ...modulesFromPacked(payload) };
+    if (payload.type === 'modules') {
+      const result = modulesFromPacked(payload);
+      return { type: 'modules', key: payload.key, coils: result.coils, others: packOthers(result.others, payload.modules) };
+    }
     if (payload.type === 'match') return { type: 'match', key: payload.key, modules: passiveModules(payload.input) };
     if (payload.type === 'recognize') {
       const coils = recognizeCoils({ shapes: unpackShapes(payload.packed), layers: payload.layers, devices: payload.devices, pins: payload.pins, synonyms: payload.synonyms || undefined });
@@ -117,9 +120,47 @@ export function modulesFromPacked({ packed, layers, modules, pins }, onProgress 
   const coils = []; const others = [];
   modules.forEach((module, m) => {
     const result = windingsOfModule(module, groups[m], layers, pins[m] || []);
-    coils.push(...result.windings);
-    others.push(...result.others.map((other) => ({ ...other, module: module.hierPath })));
+    // Loops, not push(...list): a whole layout as one module gives more groups than the argument limit.
+    for (const coil of result.windings) coils.push(coil);
+    for (const other of result.others) others.push({ ...other, module: module.hierPath });
     if (onProgress) onProgress((m + 1) / modules.length);
   });
   return { coils, others };
+}
+
+// Non-winding conductor groups of the modules (shields, rings, single-pin
+// conductors) in a few typed arrays: a large module (a whole layout named like
+// a passive) can have tens of thousands of them, and typed arrays cross to the
+// page without a per-object copy.
+const ROLES = ['shield', 'single-pin'];
+export function packOthers(others, modules) {
+  const moduleIndex = new Map(modules.map((m, k) => [m.hierPath, k]));
+  const offsets = new Int32Array(others.length + 1);
+  for (let k = 0; k < others.length; k += 1) offsets[k + 1] = offsets[k] + others[k].shapeIndices.length;
+  const indices = new Int32Array(offsets[others.length]);
+  const boxes = new Float64Array(4 * others.length);
+  const info = new Int32Array(3 * others.length); // module, role, pins
+  others.forEach((other, k) => {
+    indices.set(other.shapeIndices, offsets[k]);
+    boxes.set([other.bbox.min[0], other.bbox.min[1], other.bbox.max[0], other.bbox.max[1]], 4 * k);
+    info[3 * k] = moduleIndex.has(other.module) ? moduleIndex.get(other.module) : -1;
+    info[3 * k + 1] = Math.max(0, ROLES.indexOf(other.role));
+    info[3 * k + 2] = other.pins || 0;
+  });
+  return { count: others.length, offsets, indices, boxes, info };
+}
+
+// Rebuilds others [from, to) of a packed list (callers slice large lists).
+export function unpackOthers(packed, modules, from = 0, to = packed.count) {
+  const out = [];
+  for (let k = from; k < to; k += 1) {
+    const m = packed.info[3 * k];
+    out.push({
+      shapeIndices: Array.from(packed.indices.subarray(packed.offsets[k], packed.offsets[k + 1])),
+      pins: packed.info[3 * k + 2], role: ROLES[packed.info[3 * k + 1]],
+      bbox: { min: [packed.boxes[4 * k], packed.boxes[4 * k + 1]], max: [packed.boxes[4 * k + 2], packed.boxes[4 * k + 3]] },
+      module: m >= 0 ? modules[m].hierPath : null,
+    });
+  }
+  return out;
 }

@@ -67,7 +67,11 @@ try {
   assert.match(await pageResponse.text(), /Layout 3D Viewer/);
   const viewerResponse = await fetch(`http://127.0.0.1:${port}/public/src/viewer-next.js`);
   assert.equal(viewerResponse.status, 200);
-  assert.match(await viewerResponse.text(), /vendor\/three\.module\.min\.js/);
+  // The entry module only wires public/src/viewer/*; the renderer module is the one that imports three.js.
+  assert.match(await viewerResponse.text(), /'\.\/viewer\/[\w-]+\.js'/);
+  const rendererResponse = await fetch(`http://127.0.0.1:${port}/public/src/viewer/renderer.js`);
+  assert.equal(rendererResponse.status, 200);
+  assert.match(await rendererResponse.text(), /vendor\/three\.module\.min\.js/);
   const threeResponse = await fetch(`http://127.0.0.1:${port}/public/vendor/three.module.min.js`);
   assert.equal(threeResponse.status, 200);
   assert.equal(Number(threeResponse.headers.get('content-length')), 338836);

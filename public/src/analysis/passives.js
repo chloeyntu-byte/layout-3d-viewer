@@ -44,18 +44,32 @@ export function passiveRecord(coil, layers, index = 0) {
   };
 }
 
-// getCoils({ signal }) -> Promise<coils>; getLayers() -> stack layers.
-export function createPassivesService(getCoils, getLayers) {
+const aborted = () => Object.assign(new Error('aborted'), { name: 'AbortError', cancelled: true });
+
+// getCoils({ signal, onProgress }) -> Promise<coils>; getLayers() -> stack layers;
+// findCoil(shapeIndex, { signal, onProgress }) -> Promise<coil | null>, optional:
+// a provider that can answer without recognising the whole layout (without it
+// containing() searches the full list).
+export function createPassivesService(getCoils, getLayers, findCoil = null) {
+  const check = (opts) => { if (opts?.signal?.aborted) throw aborted(); };
   const records = async (opts = {}) => {
+    check(opts);
     const coils = await getCoils(opts);
-    if (opts.signal?.aborted) throw Object.assign(new Error('aborted'), { name: 'AbortError' });
+    check(opts);
     const layers = getLayers();
     return coils.map((coil, index) => passiveRecord(coil, layers, index));
   };
   return Object.freeze({
     list: (opts) => records(opts),
-    async containing(shapeIndex, opts) {
+    async containing(shapeIndex, opts = {}) {
       const index = Number(shapeIndex);
+      if (!Number.isInteger(index) || index < 0) return null;
+      check(opts);
+      if (findCoil) {
+        const coil = await findCoil(index, opts);
+        check(opts);
+        return coil ? passiveRecord(coil, getLayers()) : null;
+      }
       return (await records(opts)).find((record) => record.shapeIndices.includes(index)) || null;
     },
   });

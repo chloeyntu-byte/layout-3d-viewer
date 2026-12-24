@@ -114,7 +114,8 @@ Passives are found **by name**, not by guessing from geometry:
    carries two pins (typically a stream import without pins), each group of
    at least 30 % of the largest size that uses the module's thickest metal is
    a winding with its ports *guessed* at the two ends of its longest
-   conductor path (marked "ports guessed").
+   conductor path (marked "ports guessed"); at most the 32 largest such groups
+   per module are windings, the rest are listed as shields.
 4. **Manual list** (per layout key, in this browser): modules added with **Add
    passive from selection** (they replace any name match around them), removed
    matches, kind changes, nets / trace results / promoted groups used as coil
@@ -125,12 +126,16 @@ Passives are found **by name**, not by guessing from geometry:
    the top three metals only when asked, and lists candidates that are not
    already passives; **Add** puts one on the manual list.
 
-Name matching takes milliseconds; the conductor grouping runs only inside the
-matched modules, in a Web Worker, after their shapes are collected from
-`layout.viewData()` in slices of at most ~20 ms. Nothing is scanned when no
-module matches, and nothing runs at all until the mode is switched on (or the
-`passives` service is asked). Results are cached per layout key; **Re-detect**
-repeats them.
+Name matching runs in a Web Worker (the instance list is copied to it in
+slices). The conductor grouping runs only inside the matched modules, also in
+the worker; their shapes come from the host's per-(hierarchy path, layer) index
+(`layout.index().shapesByScopeLayer`, no pass over the whole layout) and are
+footprinted and packed in slices of at most ~20 ms of main-thread time, so a
+whole layout whose top cell is named like a passive does not block the page
+either. Nothing is scanned when no module matches, and nothing runs at all
+until the mode is switched on (or the `passives` service is asked). Results are
+cached per layout key and per module; **Re-detect** repeats them. The mode, the
+panel and the `passives` service share the same recognition.
 
 When the layer stack has no classified metal layers (a raw import without a
 layer profile) the panel says so and asks for a profile.
@@ -194,6 +199,22 @@ ports[{ name, layer, at, bbox, pin }], layers, turns, outerUm, innerUm`).
 kind matched it), `user` (manual list) or `heuristic` (an accepted geometry
 guess is stored as `user`). Recognition runs on the first call if it has not
 run yet.
+
+Both calls take `{ signal, onProgress }`. `signal` (an `AbortSignal`) rejects
+the call with an `AbortError`; the shared recognition behind it stops when no
+other caller (the mode, another `list()`) still waits for it. `onProgress`
+receives `{ stage: 'match' | 'collect' | 'recognise', fraction }`.
+
+`containing(shapeIndex)` does not recognise the whole layout: it matches only
+the hierarchy path of that shape (each ancestor's instance name, master cell
+name and device kind, the top cell name, the manual list) against the name
+table. A shape outside every passive module (or not on a conductor layer)
+answers `null` at once, without reading any other shape; a shape inside one
+groups that module's conductors only and caches the result, which a later
+`list()` reuses. A tool that wants a default excitation for the shape under the
+cursor can therefore call it on any layout size; only a layout whose top cell
+itself matches makes it group the whole layout (in slices and the worker, as
+above).
 
 ## Model
 

@@ -37,20 +37,27 @@ try {
   // Every browser module that the released code imports must ship with it (missing ones fail at startup).
   const srcDir = join(output, 'public', 'src');
   const npmFiles = JSON.parse(readFileSync(join(root, 'package.json'), 'utf8')).files || [];
+  // npm `files` entries may be single-directory globs (public/src/viewer/*.js).
+  const npmShips = (path) => npmFiles.some((entry) => entry === path
+    || (entry.endsWith('/*.js') && dirname(path) === entry.slice(0, -5) && path.endsWith('.js')));
   for (const name of readdirSync(srcDir).filter((file) => file.endsWith('.js'))) {
-    for (const match of readFileSync(join(srcDir, name), 'utf8').matchAll(/from\s+'\.\/([\w.-]+\.js)'/g)) {
+    for (const match of readFileSync(join(srcDir, name), 'utf8').matchAll(/(?:from|import)\s+'\.\/([\w./-]+\.js)'/g)) {
       assert(existsSync(join(srcDir, match[1])), `Release is missing public/src/${match[1]} imported by ${name}`);
-      assert(npmFiles.includes(`public/src/${match[1]}`), `package.json files is missing public/src/${match[1]}`);
+      assert(npmShips(`public/src/${match[1]}`), `package.json files is missing public/src/${match[1]}`);
     }
   }
   // Modules below public/src (built-in extensions, analysis cores, workers) must ship what they import.
   const walk = (dir) => readdirSync(dir, { withFileTypes: true }).flatMap((entry) => (entry.isDirectory() ? walk(join(dir, entry.name)) : [join(dir, entry.name)]));
   for (const file of walk(srcDir).filter((name) => name.endsWith('.js') && dirname(name) !== srcDir)) {
     const text = readFileSync(file, 'utf8');
-    const specifiers = [...text.matchAll(/(?:from\s+|import\()'(\.{1,2}\/[^']+\.js)'/g),
+    const specifiers = [...text.matchAll(/(?:from\s+|import\s*\(?)'(\.{1,2}\/[^']+\.js)'/g),
       ...text.matchAll(/new URL\('(\.{1,2}\/[^']+\.js)', import\.meta\.url\)/g)].map((match) => match[1]);
     for (const specifier of specifiers) {
       assert(existsSync(resolve(dirname(file), specifier)), `Release is missing ${specifier} imported by ${file.slice(output.length + 1)}`);
+    }
+    // Viewer modules resolve worker/data URLs against SRC_URL (= public/src/).
+    for (const match of text.matchAll(/new URL\('(\.{1,2}\/[^']+\.js)', SRC_URL\)/g)) {
+      assert(existsSync(resolve(srcDir, match[1])), `Release is missing ${match[1]} loaded by ${file.slice(output.length + 1)}`);
     }
   }
   for (const file of ['public/src/extensions/em-field/index.js', 'public/src/analysis/em-core.js', 'docs/EM_OVERLAY.md', 'examples/twin-coils.json']) {

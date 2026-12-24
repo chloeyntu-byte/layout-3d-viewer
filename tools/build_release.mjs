@@ -107,6 +107,7 @@ const REQUIRED_FILES = Object.freeze([
   'public/src/extensions/em-field/panel.js',
   'public/src/extensions/em-field/render.js',
   'docs/EM_OVERLAY.md',
+  'docs/ARCHITECTURE.md',
   'examples/twin-coils.json',
   'tools/make_example_twin_coils.py',
   'public/src/extension-excitation.js',
@@ -181,6 +182,9 @@ const REQUIRED_NPM_ENTRIES = Object.freeze([
   'public/index.html',
   'public/styles.css',
   'public/src/viewer-next.js',
+  'public/src/viewer/*.js',
+  'public/src/viewer/panels/*.js',
+  'public/src/viewer/options/*.js',
   'public/src/search-index.js',
   'public/vendor/three.core.min.js',
   'public/vendor/three.module.min.js',
@@ -252,6 +256,16 @@ function profileFiles() {
     .sort();
 }
 
+// The browser viewer's modules (public/src/viewer/**) ship as a whole: every file the entry may import.
+function viewerModuleFiles() {
+  const base = join(repository, 'public', 'src', 'viewer');
+  if (!existsSync(base)) throw new Error('Missing required viewer module directory public/src/viewer');
+  const walk = (directory) => readdirSync(directory, { withFileTypes: true }).flatMap((entry) => (entry.isDirectory()
+    ? walk(join(directory, entry.name))
+    : entry.isFile() && extname(entry.name) === '.js' ? [normalizedRelativePath(relative(repository, join(directory, entry.name)))] : []));
+  return walk(base).sort();
+}
+
 function verifyAutomaticNpmFiles() {
   const allowed = new Set(['README.md', 'README.zh-CN.md', 'LICENSE', 'LICENSE.md', 'LICENCE', 'LICENCE.md', 'NOTICE', 'NOTICE.md']);
   const unexpected = readdirSync(repository, { withFileTypes: true })
@@ -267,7 +281,7 @@ function collectFiles() {
     readdirSync(join(repository, directory), { withFileTypes: true })
       .filter((entry) => entry.isFile() && /^test_[\w-]+\.(?:py|mjs)$/.test(entry.name))
       .map((entry) => `${directory}/${entry.name}`));
-  const candidates = [...REQUIRED_FILES, ...OPTIONAL_FILES.filter((path) => existsSync(join(repository, path))), ...profileFiles(), ...tests];
+  const candidates = [...REQUIRED_FILES, ...OPTIONAL_FILES.filter((path) => existsSync(join(repository, path))), ...profileFiles(), ...viewerModuleFiles(), ...tests];
   const unique = [...new Set(candidates)].sort();
   for (const path of REQUIRED_FILES) {
     if (!existsSync(join(repository, path))) throw new Error(`Missing required release file: ${path}`);
@@ -453,6 +467,9 @@ function verifyNpmAllowlist() {
   'public/src/layout-worker.js',
   'public/src/trace-client.js',
     'public/src/viewer-next.js',
+    'public/src/viewer/*.js',
+    'public/src/viewer/panels/*.js',
+    'public/src/viewer/options/*.js',
     'public/vendor/THREE-LICENSE.txt',
     'public/vendor/THREE-VERSION.txt',
     'public/vendor/three.core.min.js',
@@ -496,6 +513,7 @@ function verifyNpmAllowlist() {
     'public/src/analysis/*.js',
     'public/src/extensions/em-field/*.js',
     'docs/EM_OVERLAY.md',
+    'docs/ARCHITECTURE.md',
     'tools/make_example_twin_coils.py',
     'public/src/extension-excitation.js',
     'public/src/extension-modes-ui.js',

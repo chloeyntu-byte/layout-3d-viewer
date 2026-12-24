@@ -20,7 +20,7 @@ export const EXTENSION_API_VERSION = 1;
 const EVENT_TYPES = new Set([
   'layout:loaded', 'layout:cleared', 'selection:changed', 'pick', 'hover',
   'layers:changed', 'view:changed', 'camera:changed', 'camera:motion',
-  'mode:changed', 'excitation:changed',
+  'mode:changed', 'excitation:changed', 'view:option',
 ]);
 // Overlays draw after the layout (three.js sorts by the nearest Group's renderOrder first), so
 // transparent extension materials with depthTest:true / depthWrite:false are occluded by metal.
@@ -972,7 +972,7 @@ function createPanel(owner, options = {}) {
 
 function ensureToolbar() {
   if (toolbarCluster?.isConnected) return toolbarCluster;
-  const toolbar = document.querySelector('.view-toolbar');
+  const toolbar = bridge?.toolbarSlot?.() || document.querySelector('.view-toolbar');
   if (!toolbar) return null;
   toolbarCluster = document.createElement('div');
   toolbarCluster.className = 'toolbar-cluster vl3d-ext-toolbar';
@@ -1187,6 +1187,12 @@ function createApi(owner, descriptor = {}) {
       soloLayer: (layer) => bridge?.view?.soloLayer(layer || null),
       captureState: () => bridge?.view?.captureState() || null,
       applyState: (state) => Boolean(bridge?.view?.applyState(state)),
+      // View options registry of the viewer core (one switch per optional feature).
+      options: Object.freeze({
+        list: () => bridge?.viewOptions?.list() || [],
+        get: (id) => bridge?.viewOptions?.get(id),
+        set: (id, value) => bridge?.viewOptions?.set(id, value),
+      }),
     }),
     extensions: Object.freeze({
       list: () => [...extensions.values()].filter((entry) => entry.active).map((entry) => ({
@@ -1449,7 +1455,7 @@ function renderModeSwitcher() {
   if (!hasDocument || !bridge) return;
   if (!modeEntries.size) { modeSwitcher?.remove(); modeSwitcher = null; return; }
   if (!modeSwitcher) {
-    const toolbar = document.querySelector('.view-toolbar');
+    const toolbar = bridge?.toolbarSlot?.() || document.querySelector('.view-toolbar');
     if (!toolbar) return;
     modeSwitcher = createModeSwitcher({
       toolbar,
@@ -1576,7 +1582,13 @@ function activateMode(id, params = {}) {
     };
     activeMode = activation;
     const panel = hasDocument ? createPanel(entry.extension, { id: `mode-${entry.id}`, title: entry.title, location: 'inspector', order: 5, open: true }) : null;
-    if (panel) panel.closest('details')?.setAttribute('data-mode', entry.id);
+    if (panel) {
+      const section = panel.closest('details');
+      section?.setAttribute('data-mode', entry.id);
+      // The active mode's panel sits at the top of the inspector when the viewer offers a slot.
+      const slot = bridge?.inspectorModeSlot?.();
+      if (slot && section) slot.append(section);
+    }
     const ctx = Object.freeze({
       panel,
       params: Object.freeze({ ...activation.params }),
@@ -1911,6 +1923,8 @@ export function attachViewer(viewerBridge) {
   bridge = viewerBridge;
   viewerBridge.scene.add(overlayRoot);
   syncHoverListener();
+  // 'view:option' { id, value }: forwarded only while somebody listens (emit() returns early otherwise).
+  viewerBridge.viewOptions?.subscribe?.((change) => emit('view:option', change));
   return hooks;
 }
 

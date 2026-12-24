@@ -126,6 +126,18 @@ pin 面板默认使用 **Physical geometry**；选中一个 pin 即开始追踪�
 - **Saved views**：保存相机、选择、层显隐、剖切和隔离状态并命名；“Link” / “Copy link to this view” 复制带 `viewState` 参数的 URL。
 - `?` 打开完整的键位与鼠标帮助。
 
+## 视图选项
+
+**Appearance & visibility → View options** 列出所有可选的显示与交互功能（描边、分层淡化、悬停提示、单击选择、右键菜单、
+pin 名、模块名、文本标签、小地图、离屏箭头、按层明暗、剖切面及其幽灵与封盖、拉层、视角书签、边线、画质、过孔 LOD、运动预览），
+按组排列，可按名称筛选，每项带一句说明和代价标记：*free*（不用就没有开销）、*light*（交互时少量开销）、*frame*（开启后静止帧多做一些工作）。
+关闭的功能不挂监听、不建 DOM 或 GL 对象，也不参与每帧绘制。设置按浏览器记住。
+
+- 预设：**Defaults**、**Low resource**（没有 GPU、软件渲染时推荐：关描边与幽灵、剖切不画幽灵、模块名最多 8 个、画质 Fast）、**All off**。
+  第一次在软件渲染的浏览器里打开时自动采用 Low resource 并提示一次；改过任何选项后不再自动覆盖。
+- URL：`?viewOptions=off,minimap=1`（预设名与 `id=值`，只对本次生效）、`?lowResource=1` / `0`。
+- 原有开关（`#outlineToggle`、`#hoverInfoToggle`、`#edgeDetail`、`#qualitySelect` 等）保留 id，移入对应的行。
+
 ## 层识别与三维显示
 
 默认显示金属、VIA、poly/GT 和 contact/CT。active/DIFF/AA、well、implant、

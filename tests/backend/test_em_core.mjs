@@ -440,6 +440,99 @@ function loadExample(name) {
   assert.deepEqual(custom.map((m) => m.hierPath), ['T/LX_MAIN']);
   // Passives record carries the 'name' source.
   assert.equal(passiveRecord({ ...run('twin-coils.json').coils[0], key: 'k' }, loadExample('twin-coils.json').layers).source, 'name');
+
+  // One shape's module from its own ancestors only == the module the whole-layout match puts it in.
+  assert.deepEqual(pn.ancestorPaths('A/B/C'), ['', 'A', 'A/B', 'A/B/C']);
+  assert.deepEqual(pn.ancestorPaths(''), ['']);
+  const lists = {
+    'twin-coils.json': [[], [{ type: 'exclude', hierPath: 'TWIN_COILS/COIL_B' }, { type: 'module', hierPath: 'TWIN_COILS/NEIGHBOURS', kind: 'inductor' }]],
+    'octagon-inductor.json': [[], [{ type: 'module', hierPath: 'OCT_IND/SPIRAL', kind: 'transformer' }], [{ type: 'exclude', hierPath: '' }]],
+    'stacked-transformer.json': [[]], 'coil-in-circuit.json': [[]], 'hierarchy-demo.json': [[]],
+  };
+  let checked = 0;
+  for (const [name, manuals] of Object.entries(lists)) {
+    const { data } = loadExample(name);
+    const byPath = new Map(data.instances.map((i) => [i.hierPath, i]));
+    for (const manual of manuals) {
+      const all = pn.passiveModules({ instances: data.instances, deviceScopes: data.deviceScopes, topCell: data.cell, manual });
+      const index = new Map(all.map((m, k) => [m.hierPath, k]));
+      const paths = new Set([...data.shapes.map((s) => String(s.hierPath || '')), ...data.instances.map((i) => i.hierPath)]);
+      for (const path of paths) {
+        const one = pn.passiveModuleOf(path, { instanceAt: (p) => byPath.get(p) || null, deviceScopes: data.deviceScopes, topCell: data.cell, manual });
+        const k = pn.moduleIndexOf(path, index);
+        assert.deepEqual(one && [one.hierPath, one.kind, one.source], k >= 0 ? [all[k].hierPath, all[k].kind, all[k].source] : null, `${name} ${path} ${JSON.stringify(manual)}`);
+        checked += 1;
+      }
+    }
+  }
+  assert.ok(checked > 20);
+  assert.equal(pn.moduleIndexOf('A/B', new Map()), -1);
+  assert.equal(pn.moduleIndexOf('A/B/C', new Map([['A/B', 3]])), 3);
+  assert.equal(pn.moduleIndexOf('A/BC', new Map([['A/B', 3]])), -1);
+  assert.equal(pn.moduleIndexOf('X', new Map([['', 0]])), 0);
+}
+
+// ---- a large pin-less module: no argument-spread limits, guessed windings capped ---------------------------------
+{
+  const big = [{ name: 'M1', semantic: 'metal', zBottomUm: 1, zTopUm: 2, thicknessUm: 1, electrical: {} }];
+  const shapes = [];
+  for (let k = 0; k < 150000; k += 1) {
+    const x = (k % 500) * 4; const y = Math.floor(k / 500) * 4;
+    shapes.push({ index: k, layer: 'M1', hierPath: '', bbox: { min: [x, y], max: [x + 1, y + 1] }, footprints: [[[x, y], [x + 1, y], [x + 1, y + 1], [x, y + 1]]] });
+  }
+  const started = performance.now();
+  const { windings, others } = pn.windingsOfModule({ hierPath: '', kind: 'inductor', source: 'name' }, shapes, big, []);
+  assert.equal(windings.length, pn.MAX_GUESSED_WINDINGS);
+  assert.equal(others.length, shapes.length - pn.MAX_GUESSED_WINDINGS);
+  results.push({ name: 'pin-less module of 150k groups (ms, info)', value: performance.now() - started, reference: 1, error: 0, limit: 1 });
+}
+
+// ---- packing many shapes (buffers grow; finish() returns exact-length views) ----------------------------------
+{
+  const packer = em.createShapePacker();
+  const ring = (k) => [[k, 0], [k + 1, 0], [k + 1, 1], [k, 1]];
+  for (let k = 0; k < 5000; k += 1) packer.add({ index: k, layer: k % 2 ? 'm2' : 'M1', footprints: [ring(k)], holes: k % 7 ? [] : [ring(k + 0.25).map(([x, y]) => [x * 0.5, y * 0.5])], group: String(k % 3) });
+  packer.add({ index: 9, layer: 'M1', footprints: [[[0, 0], [1, 1]]] }); // degenerate: skipped
+  const packed = packer.finish();
+  const shapes = em.unpackShapes(packed);
+  assert.equal(shapes.length, 5000);
+  assert.deepEqual(packed.layers, ['M1', 'M2']);
+  assert.deepEqual(shapes[4999].footprints, [ring(4999)]);
+  assert.equal(shapes[4999].hierPath, String(4999 % 3));
+  assert.equal(shapes[7].holes.length, 1);
+  assert.equal(packed.coords.length, 2 * shapes.reduce((n, s) => n + s.footprints[0].length + (s.holes?.[0]?.length || 0), 0));
+}
+
+// ---- module results cross to the page as typed arrays ---------------------------------------------------------
+{
+  const { packOthers, unpackOthers } = await import('../../public/src/extensions/em-field/compute.js');
+  const modules = [{ hierPath: 'A' }, { hierPath: '' }];
+  const others = [
+    { shapeIndices: [3, 4, 9], pins: 0, role: 'shield', bbox: { min: [0, 1], max: [2, 3] }, module: 'A' },
+    { shapeIndices: [], pins: 1, role: 'single-pin', bbox: { min: [-1, -1], max: [1, 1] }, module: '' },
+    { shapeIndices: [7], pins: 0, role: 'shield', bbox: { min: [5, 5], max: [6, 6] }, module: 'A' },
+  ];
+  const packed = packOthers(others, modules);
+  assert.ok(packed.indices instanceof Int32Array && packed.count === 3);
+  assert.deepEqual(unpackOthers(packed, modules), others);
+  assert.deepEqual(unpackOthers(packed, modules, 2, 3), [others[2]]);
+}
+
+// ---- passives service: containing() through a provider that does not list everything --------------------------
+{
+  const example = loadExample('twin-coils.json');
+  const coils = em.recognizeCoils({ shapes: example.shapes, layers: example.layers, pins: example.pins });
+  let listed = 0; const asked = [];
+  const service = createPassivesService(async () => { listed += 1; return coils; }, () => example.layers,
+    async (index) => { asked.push(index); return coils.find((c) => c.shapeIndices.includes(index)) || null; });
+  assert.equal((await service.containing(coils[1].shapeIndices[0])).shapeIndices.length, coils[1].shapeIndices.length);
+  assert.equal(await service.containing(-1), null);
+  assert.equal(await service.containing(1e9), null);
+  assert.equal(listed, 0, 'containing() does not list the whole layout');
+  assert.deepEqual(asked, [coils[1].shapeIndices[0], 1e9]);
+  const controller = new AbortController(); controller.abort();
+  await assert.rejects(service.list({ signal: controller.signal }), { name: 'AbortError' });
+  await assert.rejects(service.containing(0, { signal: controller.signal }), { name: 'AbortError' });
 }
 
 // ---- the extension modules load without a DOM ---------------------------------------------

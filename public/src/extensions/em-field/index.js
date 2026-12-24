@@ -10,17 +10,95 @@ import { keepOutCheck, keepOutCsv, keepOutJson, resolveThresholdT } from '../../
 import { createPassivesService } from '../../analysis/passives.js';
 import {
   DEFAULT_PASSIVE_PATTERNS, passiveKind, parsePassivePatterns, formatPassivePatterns, normalizePatterns,
-  coilFromConductor,
+  coilFromConductor, passiveModuleOf, moduleIndexOf,
 } from '../../analysis/passive-names.js';
-import { FieldCompute } from './compute.js';
+import { FieldCompute, unpackOthers } from './compute.js';
 import { FieldRenderer, COLORMAPS, colormapCss } from './render.js';
 import { buildPanel } from './panel.js';
 
 export const id = 'em-field';
 
-const SLICE_MS = 20; // main-thread budget per slice while collecting shapes for recognition
+const SLICE_MS = 20;   // main-thread budget per slice while collecting shapes for recognition
+const SLICE_STOP = 12; // a slice stops taking work after this long (one more item still fits the budget)
 const cancelled = () => Object.assign(new Error('cancelled'), { cancelled: true });
-const nextTask = () => new Promise((resolve) => setTimeout(resolve, 0));
+const abortError = () => Object.assign(new Error('aborted'), { name: 'AbortError', cancelled: true });
+
+// Yield to the event loop (a message task: no 4 ms timer clamping between slices).
+const yieldQueue = [];
+let yieldChannel = null;
+const nextTask = () => new Promise((resolve) => {
+  if (typeof MessageChannel === 'undefined') { setTimeout(resolve, 0); return; }
+  if (!yieldChannel) {
+    yieldChannel = new MessageChannel();
+    yieldChannel.port1.onmessage = () => yieldQueue.shift()?.();
+  }
+  yieldQueue.push(resolve);
+  yieldChannel.port2.postMessage(0);
+});
+
+// Main-thread work in slices: `due()` says when to stop, `yield()` gives the
+// event loop a turn and throws when `signal` aborted; slice lengths go to `stats`.
+function slicer(signal, stats) {
+  let start = performance.now();
+  return {
+    due: () => performance.now() - start >= SLICE_STOP,
+    async yield() {
+      stats.slices += 1;
+      stats.maxSliceMs = Math.max(stats.maxSliceMs, performance.now() - start);
+      await nextTask();
+      if (signal?.aborted) throw abortError();
+      start = performance.now();
+    },
+    end() { stats.maxSliceMs = Math.max(stats.maxSliceMs, performance.now() - start); },
+    resume() { start = performance.now(); }, // after an await that was not a slice boundary
+  };
+}
+
+// Resolve with `promise`, or reject when `signal` aborts first (then `onAbort()`).
+function abortable(promise, signal, onAbort = null) {
+  if (!signal) return promise;
+  if (signal.aborted) { onAbort?.(); return Promise.reject(abortError()); }
+  return new Promise((resolve, reject) => {
+    const stop = () => { onAbort?.(); reject(abortError()); };
+    signal.addEventListener('abort', stop, { once: true });
+    promise.then((value) => { signal.removeEventListener('abort', stop); resolve(value); },
+      (error) => { signal.removeEventListener('abort', stop); reject(error); });
+  });
+}
+
+// Work several callers wait for. Each join() may pass its own signal and
+// progress callback; the work is aborted when every joined caller has left
+// through its signal (callers without a signal keep it running), or by cancel().
+class SharedJob {
+  constructor(run) {
+    this.controller = new AbortController();
+    this.waiters = 0;
+    this.listeners = new Set();
+    this.promise = Promise.resolve().then(() => run(this.controller.signal, (progress) => {
+      for (const listener of this.listeners) { try { listener(progress); } catch { /* caller's problem */ } }
+    }));
+    this.promise.catch(() => {});
+  }
+
+  cancel() { this.controller.abort(); }
+
+  join({ signal, onProgress } = {}) {
+    if (signal?.aborted) {
+      if (this.waiters <= 0) this.controller.abort(); // nobody else asked for it
+      return Promise.reject(abortError());
+    }
+    this.waiters += 1;
+    if (onProgress) this.listeners.add(onProgress);
+    let left = false;
+    const leave = () => { if (left) return; left = true; this.waiters -= 1; if (onProgress) this.listeners.delete(onProgress); };
+    return abortable(this.promise, signal, () => {
+      leave();
+      if (this.waiters <= 0) this.controller.abort();
+    }).finally(leave);
+  }
+}
+
+const moduleKey = (module) => `${module.hierPath}\u0000${module.kind}\u0000${module.source}`;
 
 const DEFAULTS = Object.freeze({
   frequencyHz: 5e9, mode: 'shells', thresholdDb: 40, opacity: 0.55, colormap: 'inferno', resolution: 64,
@@ -133,7 +211,9 @@ class EmFieldSession {
     this.renderers = [];
     this.keepOut = null;
     // passives service: recognition on demand, also while the overlay is off.
-    this.passives = createPassivesService(() => this.ensureCoils(), () => this.layers());
+    // containing() matches the shape's own hierarchy path first and groups one module at most.
+    this.moduleJobs = new Map();          // module key -> SharedJob producing its windings
+    this.passives = createPassivesService((opts) => this.ensureCoils(opts), () => this.layers(), (index, opts) => this.coilContaining(index, opts));
     this.showField = false;
     this.generation = 0;
     this.status = '';
@@ -420,8 +500,8 @@ class EmFieldSession {
     this.coilCache.delete(this.layoutKey);
     this.coilsKey = null;
     this.coils = [];
+    // With the mode off nothing runs now: the next list()/containing() call recognises again.
     if (this.showField) this.update();
-    else this.ensureCoils().catch((error) => { if (!error?.cancelled) console.warn('EM field: recognition failed', error); });
   }
 
   // ---- name patterns and the manual list -------------------------------------------------
@@ -555,149 +635,384 @@ class EmFieldSession {
 
   cancelRecognition() {
     this.recognitionToken = null;
+    const jobs = [this.recognizing?.job, this.matchJob?.job, ...this.moduleJobs.values()].filter(Boolean);
     this.recognizing = null;
+    this.matchJob = null;
+    this.moduleJobs.clear();
+    for (const job of new Set(jobs)) job.cancel();
     this.recognizer.reset();
   }
 
-  // Recognised coils for the current layout (cached per layout key).
-  ensureCoils() {
-    // Also reached through the passives service while the mode is off.
+  // The passives service may be asked while the mode is off: follow the host's layout.
+  syncLayout() {
     const current = this.api.layout.info()?.key || '';
     if (current !== this.layoutKey && !this.showField) {
       this.cancelRecognition();
       this.layoutKey = current;
       this.coils = []; this.coilsKey = null; this.drive.clear();
+      this.modules = null; this.passiveOthers = null; this.scopeCache = null;
     }
-    const key = this.layoutKey;
-    if (this.coilsKey === key) return Promise.resolve(this.coils);
-    if (this.recognizing?.key === key) return this.recognizing.promise;
-    const token = {};
-    this.recognitionToken = token;
-    const promise = (async () => {
-      let coils = this.coilCache.get(key);
-      if (!coils) {
-        coils = await this.collectAndRecognise(token, 'names');
-        if (this.recognitionToken !== token) throw cancelled();
-        this.coilCache.set(key, coils);
-        while (this.coilCache.size > 8) this.coilCache.delete(this.coilCache.keys().next().value);
-      }
-      this.coils = [...coils];
-      coils.forEach((coil, k) => this.registerCoil(coil, k < 8));
-      this.coilsKey = key;
-      this.panel.refresh();
-      return this.coils;
-    })();
-    this.recognizing = { key, promise };
-    promise.finally(() => { if (this.recognizing?.promise === promise) this.recognizing = null; }).catch(() => {});
-    return promise;
   }
 
-  // Default: modules matched by name (device kinds, instance and cell names,
-  // the top cell) plus the manual list; their conductor shapes are collected in
-  // short slices, packed and split into windings in the worker. Nothing is
-  // scanned when no module matches. mode 'guess': the experimental geometry
-  // heuristic over the top metals (only on request).
-  async collectAndRecognise(token, mode) {
+  // Recognised coils for the current layout (cached per layout key). One shared
+  // job: list() callers and the mode join it; it stops when every caller that
+  // passed a signal has aborted and nobody else waits.
+  ensureCoils({ signal, onProgress } = {}) {
+    this.syncLayout();
+    const key = this.layoutKey;
+    if (this.coilsKey === key) return Promise.resolve(this.coils);
+    if (this.recognizing?.key !== key) {
+      const job = new SharedJob((jobSignal, emit) => this.recogniseLayout(key, jobSignal, emit));
+      this.recognizing = { key, job };
+      job.promise.finally(() => { if (this.recognizing?.job === job) this.recognizing = null; }).catch(() => {});
+    }
+    return this.recognizing.job.join({ signal, onProgress });
+  }
+
+  async recogniseLayout(key, signal, emit) {
+    const status = (p) => {
+      emit(p);
+      if (this.showField) this.setStatus(p.stage === 'match' ? 'Matching module names…' : p.stage === 'collect' ? `Collecting passive modules… ${Math.round(100 * p.fraction)}%` : `Recognising… ${Math.round(100 * p.fraction)}%`);
+    };
+    let entry = this.coilCache.get(key);
+    if (!entry) {
+      const started = performance.now();
+      const modules = await this.matchModules({ signal, onProgress: status });
+      const matchMs = performance.now() - started;
+      const results = await this.windingsFor(modules, { signal, onProgress: status });
+      const coils = []; const others = [];
+      for (const module of modules) {
+        const result = results.get(moduleKey(module));
+        if (!result) continue;
+        for (const coil of result.windings) coils.push(coil);
+        for (const other of result.others) others.push(other);
+      }
+      const ctx = this.layoutContext();
+      for (const item of this.manualList().filter((it) => it.type === 'conductor')) {
+        const coil = this.conductorCoil(item, ctx);
+        if (coil) coils.push(coil);
+      }
+      if (signal.aborted) throw abortError();
+      const stats = results.stats || {};
+      entry = { coils, others, modules, patternSource: this.patternsInfo().source };
+      this.recognition = {
+        status: 'done', mode: 'names', modules: modules.length, ...stats, matchMs, totalMs: performance.now() - started, coils: coils.length,
+      };
+      this.recognitionMs = this.recognition.totalMs;
+      this.coilCache.set(key, entry);
+      while (this.coilCache.size > 8) this.coilCache.delete(this.coilCache.keys().next().value);
+    }
+    if (this.layoutKey !== key) throw cancelled();
+    this.modules = entry.modules;
+    this.passiveOthers = entry.others;
+    this.patternSource = entry.patternSource;
+    this.coils = [...entry.coils];
+    this.coils.forEach((coil, k) => this.registerCoil(coil, k < 8));
+    this.coilsKey = key;
+    if (this.showField) this.setStatus('');
+    this.panel.refresh();
+    return this.coils;
+  }
+
+  // The coil that contains shape `shapeIndex`, without recognising the whole
+  // layout: only the shape's own hierarchy path is matched against the name
+  // rules; a shape outside every passive module answers null at once, a shape
+  // inside one groups that module's conductors only (cached per module).
+  async coilContaining(shapeIndex, { signal, onProgress } = {}) {
+    this.syncLayout();
+    if (this.coilsKey === this.layoutKey) return this.coils.find((coil) => coil.shapeIndices.includes(shapeIndex)) || null;
+    const ctx = this.layoutContext();
+    const shape = ctx.data?.shapes?.[shapeIndex];
+    if (!shape) return null;
+    const layer = upper(shape.layer);
+    const conductorItems = () => this.manualList().filter((item) => item.type === 'conductor' && item.shapeIndices?.includes(shapeIndex));
+    if (!ctx.conductor.has(layer) || ctx.skip.has(layer)) {
+      const item = conductorItems()[0];
+      return item ? this.conductorCoil(item, ctx) : null;
+    }
+    const patterns = this.patternsInfo();
+    const module = passiveModuleOf(String(shape.hierPath || ''), {
+      instanceAt: this.instanceLookup(ctx), deviceScopes: ctx.data?.deviceScopes || {}, topCell: ctx.topCell,
+      patterns: patterns.table, manual: this.manualList(),
+    });
+    if (module) {
+      const results = await this.windingsFor([module], { signal, onProgress });
+      const coil = results.get(moduleKey(module))?.windings.find((c) => c.shapeIndices.includes(shapeIndex));
+      if (coil) return coil;
+    }
+    const item = conductorItems()[0];
+    return item ? this.conductorCoil(item, ctx) : null;
+  }
+
+  conductorCoil(item, ctx = this.layoutContext()) {
+    const shapes = this.api.layout.shapes({ indices: item.shapeIndices }).filter((s) => ctx.conductor.has(upper(s.layer)));
+    const coil = shapes.length ? coilFromConductor(shapes, ctx.layers, this.api.layout.pins?.() || [], { label: item.label || 'Selected conductor', kind: item.kind }) : null;
+    if (!coil) return null;
+    coil.module = null;
+    coil.key = this.coilKey(coil);
+    return coil;
+  }
+
+  layoutContext() {
+    const { api } = this;
+    const data = api.layout.viewData?.() || api.layout.data();
+    const layers = this.layers();
+    const conductor = new Set(layers.filter((l) => isMetalLayer(l) || isViaLayer(l)).map((l) => upper(l.name)));
+    return {
+      key: this.layoutKey, data, index: api.layout.index?.() || null, layers, conductor,
+      skip: new Set((this.settings.excludeLayers || []).map(upper)),
+      topCell: data?.cell || api.layout.info()?.cell || '',
+    };
+  }
+
+  instanceLookup(ctx) {
+    if (ctx.index?.instancesByPath) return (path) => ctx.index.instancesByPath.get(path) || null;
+    if (this.instanceMap?.data !== ctx.data) {
+      this.instanceMap = { data: ctx.data, byPath: new Map((ctx.data?.instances || []).map((i) => [String(i.hierPath || ''), i])) };
+    }
+    return (path) => this.instanceMap.byPath.get(path) || null;
+  }
+
+  // Modules matched by name over the whole layout (in the worker; the instance
+  // list is copied in short slices).
+  matchModules({ signal, onProgress } = {}) {
+    if (signal?.aborted) return Promise.reject(abortError());
+    const patterns = this.patternsInfo();
+    const manual = this.manualList();
+    const key = `${this.layoutKey}\u0000${JSON.stringify(patterns.table)}\u0000${JSON.stringify(manual)}`;
+    if (this.matchJob?.key !== key) {
+      const job = new SharedJob(async (jobSignal, emit) => {
+        const ctx = this.layoutContext();
+        const stats = { slices: 0, maxSliceMs: 0 };
+        const slice = slicer(jobSignal, stats);
+        emit({ stage: 'match', fraction: 0 });
+        const source = ctx.data?.instances || [];
+        const instances = new Array(source.length);
+        for (let k = 0; k < source.length; k += 1) {
+          const i = source[k];
+          instances[k] = { hierPath: i.hierPath, name: i.name, master: { cell: i.master?.cell || '' } };
+          if ((k & 255) === 255 && slice.due()) await slice.yield();
+        }
+        slice.end();
+        const matched = await this.recognizer.match({
+          instances, deviceScopes: ctx.data?.deviceScopes || {}, topCell: ctx.topCell, patterns: patterns.table, manual,
+        });
+        if (jobSignal.aborted) throw abortError();
+        emit({ stage: 'match', fraction: 1 });
+        return matched.modules;
+      });
+      this.matchJob = { key, job };
+      job.promise.catch(() => { if (this.matchJob?.job === job) this.matchJob = null; });
+    }
+    return this.matchJob.job.join({ signal, onProgress });
+  }
+
+  // Windings of passive modules: Map moduleKey -> { windings, others }, with
+  // `stats` of the main-thread work. Modules already done or in progress are
+  // shared; the rest are collected in one batch.
+  async windingsFor(modules, { signal, onProgress } = {}) {
+    if (signal?.aborted) throw abortError();
+    const missing = modules.filter((m) => !this.moduleJobs.has(moduleKey(m)));
+    if (missing.length) {
+      const job = new SharedJob((jobSignal, emit) => this.recogniseModules(missing, jobSignal, emit));
+      for (const m of missing) this.moduleJobs.set(moduleKey(m), job);
+      job.promise.catch(() => { for (const m of missing) if (this.moduleJobs.get(moduleKey(m)) === job) this.moduleJobs.delete(moduleKey(m)); });
+    }
+    const jobs = [...new Set(modules.map((m) => this.moduleJobs.get(moduleKey(m))))];
+    const fractions = jobs.map(() => 0);
+    const parts = await Promise.all(jobs.map((job, k) => job.join({
+      signal,
+      onProgress: onProgress && ((p) => { fractions[k] = p.fraction; onProgress({ stage: p.stage, fraction: fractions.reduce((a, b) => a + b, 0) / jobs.length }); }),
+    })));
+    const merged = new Map();
+    const stats = { scopes: 0, candidates: 0, slices: 0, maxSliceMs: 0, collectMs: 0, workerMs: 0 };
+    for (const part of parts) {
+      part.forEach((value, k) => merged.set(k, value));
+      for (const name of Object.keys(stats)) stats[name] = name === 'maxSliceMs' ? Math.max(stats[name], part.stats[name]) : stats[name] + part.stats[name];
+    }
+    merged.stats = stats;
+    return merged;
+  }
+
+  // One batch: the modules' conductor shapes, taken from the host's
+  // (hierPath, layer) index (no pass over the whole layout unless the top cell
+  // itself is a passive), footprinted and packed in slices of at most SLICE_MS,
+  // then split into windings in the worker.
+  async recogniseModules(modules, signal, emit) {
+    const ctx = this.layoutContext();
+    const started = performance.now();
+    const stats = { scopes: 0, candidates: 0, slices: 0, maxSliceMs: 0, collectMs: 0, workerMs: 0 };
+    const slice = slicer(signal, stats);
+    emit({ stage: 'collect', fraction: 0 });
+    const byPath = new Map(modules.map((m, k) => [m.hierPath, k]));
+    const scopes = await this.conductorScopes(ctx, slice);
+    const picked = [];
+    let total = 0;
+    for (let k = 0; k < scopes.length; k += 1) {
+      const scope = scopes[k];
+      if (!ctx.skip.has(scope.layer)) {
+        const m = moduleIndexOf(scope.path, byPath);
+        if (m >= 0) { picked.push([scope, m]); total += scope.shapes.length; }
+      }
+      if ((k & 255) === 255 && slice.due()) await slice.yield();
+    }
+    stats.scopes = picked.length;
+    slice.end();
+    const { shapeFootprints } = await import('../../geometry.js');
+    slice.resume();
+    const packer = createShapePacker();
+    let done = 0;
+    for (const [scope, m] of picked) {
+      const group = String(m);
+      for (let j = 0; j < scope.shapes.length; j += 1) {
+        const shape = scope.shapes[j];
+        const index = scope.indices ? scope.indices[j] : shape.shapeIndex;
+        let footprints = null;
+        try { footprints = shapeFootprints(shape); } catch { footprints = null; }
+        if (footprints?.length) { packer.add({ index, layer: scope.layer, footprints, holes: shape.holes, group }); stats.candidates += 1; }
+        done += 1;
+        if ((done & 63) === 0 && slice.due()) { emit({ stage: 'collect', fraction: 0.6 * (done / total) }); await slice.yield(); }
+      }
+    }
+    // Pins of each module (from the index's per-path lists).
+    const pins = modules.map(() => []);
+    const plainPin = (p) => ({ name: p.terminal || p.name || '', layer: p.layer || '', bbox: p.bbox, netKey: p.netKey || '', hierPath: p.hierPath || '' });
+    if (ctx.index?.pinsByPath) {
+      let k = 0;
+      for (const [path, list] of ctx.index.pinsByPath) {
+        const m = moduleIndexOf(String(path || ''), byPath);
+        if (m >= 0) for (const p of list) pins[m].push(plainPin(p));
+        if ((++k & 255) === 0 && slice.due()) await slice.yield();
+      }
+    } else {
+      for (const p of this.api.layout.pins?.() || []) {
+        const m = moduleIndexOf(String(p.hierPath || ''), byPath);
+        if (m >= 0) pins[m].push(plainPin(p));
+      }
+    }
+    const packed = packer.finish();
+    const plainLayers = ctx.layers.map((l) => ({
+      name: l.name, semantic: l.semantic, kind: l.kind, zBottomUm: l.zBottomUm, zTopUm: l.zTopUm, thicknessUm: l.thicknessUm,
+      lowerLayer: l.lowerLayer, upperLayer: l.upperLayer, electrical: { ...(l.electrical || {}) },
+    }));
+    slice.end();
+    stats.collectMs = performance.now() - started;
+    if (signal.aborted) throw abortError();
+    emit({ stage: 'recognise', fraction: 0.6 });
+    const workerStart = performance.now();
+    const message = await abortable(
+      this.recognizer.modules(packed, plainLayers, modules, pins, (f) => emit({ stage: 'recognise', fraction: 0.6 + 0.4 * f })),
+      // Stop the worker only when this batch is its only job (others would fail with it).
+      signal, () => { if (this.recognizer.pending.size <= 1) this.recognizer.reset(); },
+    );
+    stats.workerMs = performance.now() - workerStart;
+    slice.resume();
+    // Split by module (results are applied in slices: a large module can carry many groups).
+    const results = new Map(modules.map((m) => [moduleKey(m), { windings: [], others: [] }]));
+    const keyOf = new Map(modules.map((m) => [m.hierPath, moduleKey(m)]));
+    for (const coil of message.coils || []) {
+      coil.key = this.coilKey(coil);
+      results.get(keyOf.get(coil.module))?.windings.push(coil);
+    }
+    const packedOthers = message.others;
+    for (let k = 0; k < (packedOthers?.count || 0); k += 256) {
+      for (const other of unpackOthers(packedOthers, modules, k, Math.min(packedOthers.count, k + 256))) results.get(keyOf.get(other.module))?.others.push(other);
+      if (slice.due()) await slice.yield();
+    }
+    slice.end();
+    emit({ stage: 'recognise', fraction: 1 });
+    results.stats = stats;
+    return results;
+  }
+
+  // The layout's conductor shapes grouped by (hierarchy path, layer), from the
+  // host index when there is one; built once per layout in slices.
+  async conductorScopes(ctx, slice) {
+    const signature = `${ctx.key}\u0000${[...ctx.conductor].join(',')}`;
+    if (this.scopeCache?.signature === signature && this.scopeCache.data === ctx.data) return this.scopeCache.list;
+    const list = [];
+    if (ctx.index?.shapesByScopeLayer) {
+      let k = 0;
+      for (const [scopeKey, shapes] of ctx.index.shapesByScopeLayer) {
+        const cut = scopeKey.lastIndexOf('|');
+        const layer = upper(scopeKey.slice(cut + 1));
+        if (ctx.conductor.has(layer)) list.push({ path: scopeKey.slice(0, cut), layer, shapes });
+        if ((++k & 255) === 0 && slice.due()) await slice.yield();
+      }
+    } else {
+      const byKey = new Map();
+      const shapes = ctx.data?.shapes || [];
+      for (let i = 0; i < shapes.length; i += 1) {
+        const shape = shapes[i];
+        const layer = upper(shape.layer);
+        if (ctx.conductor.has(layer)) {
+          const path = String(shape.hierPath || '');
+          const scopeKey = `${path}|${layer}`;
+          let scope = byKey.get(scopeKey);
+          if (!scope) { scope = { path, layer, shapes: [], indices: [] }; byKey.set(scopeKey, scope); }
+          scope.shapes.push(shape); scope.indices.push(Number.isInteger(shape.shapeIndex) ? shape.shapeIndex : i);
+        }
+        if ((i & 1023) === 1023 && slice.due()) await slice.yield();
+      }
+      for (const scope of byKey.values()) list.push(scope);
+    }
+    this.scopeCache = { signature, data: ctx.data, list };
+    return list;
+  }
+
+  // Experimental geometry heuristic over the top metals (only on request).
+  async collectAndRecognise(token, mode = 'guess') {
     const { api } = this;
     const started = performance.now();
-    const stats = { mode, modules: 0, scanned: 0, candidates: 0, slices: 0, maxSliceMs: 0, matchMs: 0, collectMs: 0, workerMs: 0, totalMs: 0 };
-    const check = () => { if ((mode === 'guess' ? this.guessToken : this.recognitionToken) !== token) throw cancelled(); };
+    const stats = { mode, scanned: 0, candidates: 0, slices: 0, maxSliceMs: 0, collectMs: 0, workerMs: 0, totalMs: 0 };
+    const check = () => { if (this.guessToken !== token) throw cancelled(); };
     const layers = this.layers();
     const data = api.layout.viewData?.() || api.layout.data();
     const conductor = new Set(layers.filter((l) => isMetalLayer(l) || isViaLayer(l)).map((l) => upper(l.name)));
-    const skipLayers = new Set((this.settings.excludeLayers || []).map(upper));
-    let modules = [];
-    let top = null;
-    if (mode === 'names') {
-      const patterns = this.patternsInfo();
-      const instances = (data?.instances || []).map((i) => ({ hierPath: i.hierPath, name: i.name, master: { cell: i.master?.cell || '' } }));
-      const matched = await this.recognizer.match({
-        instances, deviceScopes: data?.deviceScopes || {}, topCell: data?.cell || api.layout.info()?.cell || '',
-        patterns: patterns.table, manual: this.manualList(),
-      });
-      check();
-      modules = matched.modules;
-      this.modules = modules;
-      this.patternSource = patterns.source;
-      stats.modules = modules.length;
-      stats.matchMs = performance.now() - started;
-    } else {
-      top = topConductorLayers(layers, 3);
-    }
-    const conductorItems = mode === 'names' ? this.manualList().filter((item) => item.type === 'conductor') : [];
-    this.recognition = { status: 'collecting', ...stats };
-    const coils = [];
-    let others = [];
-    if (mode === 'guess' || modules.length) {
-      const { shapeFootprints } = await import('../../geometry.js');
-      check();
-      const within = (path, m) => m.hierPath === '' || path === m.hierPath || path.startsWith(`${m.hierPath}/`);
-      const list = data?.shapes || [];
-      const packer = createShapePacker();
-      let i = 0;
-      while (i < list.length) {
-        const sliceStart = performance.now();
-        while (i < list.length && performance.now() - sliceStart < SLICE_MS) {
-          const end = Math.min(list.length, i + 1024);
-          for (; i < end; i += 1) {
-            const shape = list[i];
-            const layer = upper(shape.layer);
-            if (!conductor.has(layer)) continue;
-            let group = '';
-            if (mode === 'names') {
-              if (skipLayers.has(layer)) continue;
-              const path = String(shape.hierPath || '');
-              const m = modules.findIndex((module) => within(path, module));
-              if (m < 0) continue;
-              group = String(m);
-            } else if (!top.has(layer)) continue;
-            let footprints;
-            try { footprints = shapeFootprints(shape); } catch { continue; }
-            if (!footprints.length) continue;
-            packer.add({ index: Number.isInteger(shape.shapeIndex) ? shape.shapeIndex : i, layer, footprints, holes: shape.holes, group });
-            stats.candidates += 1;
-          }
+    const top = topConductorLayers(layers, 3);
+    const { shapeFootprints } = await import('../../geometry.js');
+    check();
+    const list = data?.shapes || [];
+    const packer = createShapePacker();
+    let i = 0;
+    while (i < list.length) {
+      const sliceStart = performance.now();
+      while (i < list.length && performance.now() - sliceStart < SLICE_MS) {
+        const end = Math.min(list.length, i + 256);
+        for (; i < end; i += 1) {
+          const shape = list[i];
+          const layer = upper(shape.layer);
+          if (!conductor.has(layer) || !top.has(layer)) continue;
+          let footprints;
+          try { footprints = shapeFootprints(shape); } catch { continue; }
+          if (!footprints.length) continue;
+          packer.add({ index: Number.isInteger(shape.shapeIndex) ? shape.shapeIndex : i, layer, footprints, holes: shape.holes, group: '' });
+          stats.candidates += 1;
         }
-        stats.scanned = i;
-        stats.slices += 1;
-        stats.maxSliceMs = Math.max(stats.maxSliceMs, performance.now() - sliceStart);
-        if (list.length > 20000) this.setStatus(`${mode === 'guess' ? 'Guessing from geometry' : 'Collecting passive modules'}… ${Math.round((100 * i) / list.length)}%`);
-        await nextTask();
-        check();
       }
-      const packStart = performance.now();
-      const packed = packer.finish();
-      const plainLayers = layers.map((l) => ({
-        name: l.name, semantic: l.semantic, kind: l.kind, zBottomUm: l.zBottomUm, zTopUm: l.zTopUm, thicknessUm: l.thicknessUm,
-        lowerLayer: l.lowerLayer, upperLayer: l.upperLayer, electrical: { ...(l.electrical || {}) },
-      }));
-      const pins = (api.layout.pins?.() || []).map((p) => ({ name: p.name, layer: p.layer, bbox: p.bbox, netKey: p.netKey, hierPath: p.hierPath }));
-      stats.maxSliceMs = Math.max(stats.maxSliceMs, performance.now() - packStart);
-      stats.collectMs = performance.now() - started;
-      this.recognition = { status: 'recognising', ...stats };
-      const workerStart = performance.now();
-      const progress = (fraction) => { if ((mode === 'guess' ? this.guessToken : this.recognitionToken) === token) this.setStatus(`Recognising… ${Math.round(100 * fraction)}%`); };
-      const message = mode === 'guess'
-        ? await this.recognizer.recognize(packed, plainLayers, [], pins, null, progress)
-        : await this.recognizer.modules(packed, plainLayers, modules, modules.map((m) => pins.filter((p) => within(String(p.hierPath || ''), m))), progress);
+      stats.scanned = i;
+      stats.slices += 1;
+      stats.maxSliceMs = Math.max(stats.maxSliceMs, performance.now() - sliceStart);
+      if (list.length > 20000) this.setStatus(`Guessing from geometry… ${Math.round((100 * i) / list.length)}%`);
+      await nextTask();
       check();
-      stats.workerMs = performance.now() - workerStart;
-      coils.push(...message.coils);
-      others = message.others || [];
     }
-    for (const item of conductorItems) {
-      const shapes = api.layout.shapes({ indices: item.shapeIndices }).filter((s) => conductor.has(upper(s.layer)));
-      const coil = shapes.length ? coilFromConductor(shapes, layers, api.layout.pins?.() || [], { label: item.label || 'Selected conductor', kind: item.kind }) : null;
-      if (coil) { coil.module = null; coils.push(coil); }
-    }
+    const packed = packer.finish();
+    const plainLayers = layers.map((l) => ({
+      name: l.name, semantic: l.semantic, kind: l.kind, zBottomUm: l.zBottomUm, zTopUm: l.zTopUm, thicknessUm: l.thicknessUm,
+      lowerLayer: l.lowerLayer, upperLayer: l.upperLayer, electrical: { ...(l.electrical || {}) },
+    }));
+    const pins = (api.layout.pins?.() || []).map((p) => ({ name: p.name, layer: p.layer, bbox: p.bbox, netKey: p.netKey, hierPath: p.hierPath }));
+    stats.collectMs = performance.now() - started;
+    const workerStart = performance.now();
+    const progress = (fraction) => { if (this.guessToken === token) this.setStatus(`Recognising… ${Math.round(100 * fraction)}%`); };
+    const message = await this.recognizer.recognize(packed, plainLayers, [], pins, null, progress);
+    check();
+    stats.workerMs = performance.now() - workerStart;
     stats.totalMs = performance.now() - started;
-    if (mode === 'names') {
-      this.recognitionMs = stats.totalMs;
-      this.passiveOthers = others;
-      this.recognition = { status: 'done', ...stats, coils: coils.length };
-    }
+    this.guessStats = stats;
     this.setStatus('');
-    return coils;
+    return message.coils;
   }
 
   coilKey(coil) {
@@ -1219,7 +1534,7 @@ class EmFieldSession {
     if (!entries.length) { this.clearHighlight(); return; }
     const indices = entries.flatMap((e) => e.indices);
     const raw = entries.flatMap((e) => e.values);
-    const scale = displayScale(Math.max(...raw), this.settings.unit);
+    const scale = displayScale(raw.reduce((m, v) => Math.max(m, v), -Infinity), this.settings.unit);
     this.highlighted = true;
     this.api.overlay.shapeScalars('em-keepout', { indices, values: raw.map((v) => v * scale.factor) }, {
       colormap: this.settings.colormap, log: true, dimOthers: true,

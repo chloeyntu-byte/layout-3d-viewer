@@ -1,36 +1,25 @@
 import assert from 'node:assert/strict';
-import { readFileSync } from 'node:fs';
-import vm from 'node:vm';
 import { spawnSync } from 'node:child_process';
-import * as THREE from '../../public/vendor/three.module.min.js';
-import { hardNonConductiveLayerName, nonConductiveLayerName } from '../../public/src/geometry.js';
 
-// Execute the actual pure layer functions without creating a GUI or a WebGL context.
-const source = readFileSync(new URL('../../public/src/viewer-next.js', import.meta.url), 'utf8');
-const names = ['normalizedLayerName', 'explicitLayerSemantic', 'declaredLayerSemantic', 'layerSemantic',
-  'metalNumber', 'viaPair', 'layerFromLookup', 'connectorPair', 'layerStackValue', 'isAuxiliaryLayer', 'defaultLayerVisibility',
-  'syntheticLayer',
-  'declaredLayerEndpoints', 'hasLayerStackEvidence', 'parallelStackLayer', 'normalizeLayerMetadata',
-  'preferredMetalLayer', 'inferredConnectorName', 'unclassifiedLayerWarning', 'approximateStackWarning',
-  'completeRoutingStack', 'layerThickness', 'rebuildLayerMeta', 'verticalUnit', 'layerBaseY',
-  'layerVisualHeight', 'connectorSpan', 'firstExistingLayer', 'existingMetalLayer', 'beginFastMode', 'setAllLayersVisible'];
-function actualFunction(name) {
-  const start = source.indexOf(`function ${name}(`);
-  assert(start >= 0, `Missing viewer function ${name}`);
-  const end = source.indexOf('\n}\n', start);
-  assert(end > start, `Missing function boundary for ${name}`);
-  return source.slice(start, end + 3);
-}
-const context = vm.createContext({ hardNonConductiveLayerName, nonConductiveLayerName,
-  LAYER_COLORS: {}, THREE, layerMeta: new Map(), layerVisibility: new Map(),
-  layerFillColors: new Map(), resolvedFillColor: () => '#8ecae6', zScale: { value: 0.1 },
-  performance: { now: () => 1 }, window: { clearTimeout() {} }, fastMode: false,
-  fastModeTimer: null, lastFastInteractionAt: 0, fastDraftLayerCount: 0,
-  selectedRenderRecord: null, selectedNetKeys: new Set(), currentIndex: {},
-  setRoutingSurfaceVisibility() {}, connectorRoot: {}, instanceRoot: {}, pinRoot: {},
-  wireframeToggle: { checked: false }, updatePerformanceInfo() {}, requestRender() {}, syncRenderDPR() {}, setEdgeOpacity() {}, edgeObjects: [], routingToggle: { checked: true },
+// Execute the actual pure layer functions without creating a GUI or a WebGL context: the layer and
+// motion-preview modules only need a few DOM inputs, so a minimal stand-in document is enough.
+const inputs = { zScale: { value: 0.1 }, wireframeToggle: { checked: false }, routingToggle: { checked: true } };
+const element = (id) => inputs[id] || { addEventListener() {}, classList: { add() {}, remove() {}, toggle() {} }, style: {}, dataset: {} };
+globalThis.window = { location: { search: '' }, addEventListener() {}, clearTimeout() {}, setTimeout() { return 0; } };
+globalThis.document = { getElementById: element, querySelector: () => null, body: { classList: { add() {} } } };
+globalThis.localStorage = { getItem: () => null, setItem() {} };
+const { S, app } = await import('../../public/src/viewer/state.js');
+const layers = await import('../../public/src/viewer/layers.js');
+const motion = await import('../../public/src/viewer/motion.js');
+// Calls that leave the tested modules (rendering, panels) are stubbed through the late-bound `app` table.
+Object.assign(app, { updatePerformanceInfo() {}, requestRender() {}, syncRenderDPR() {}, setEdgeOpacity() {} });
+Object.assign(S, { currentIndex: {}, edgeObjects: [] });
+// `context.<name>` reads/writes shared state (S), calls the module exports, and stubs `app` entries.
+const functions = { ...layers, ...motion };
+const context = new Proxy({}, {
+  get: (target, name) => (name in S ? S[name] : name in functions ? functions[name] : app[name]),
+  set: (target, name, value) => { if (name in S) S[name] = value; else app[name] = value; return true; },
 });
-vm.runInContext(names.map(actualFunction).join('\n'), context);
 const plain = (value) => JSON.parse(JSON.stringify(value));
 let checks = 0;
 function check(name, body) { body(); checks += 1; console.log(`PASS: ${name}`); }

@@ -258,6 +258,7 @@ The find box and the view tools of the viewer. Plain data in and out.
 | `view.section()` / `view.setSection({ enabled?, angleDeg?, offset?, flip?, ghost? })` | the section plane: a vertical plane whose normal makes `angleDeg` with +x in the layout plane; the kept side is `cos·x + sin·y >= offset` (µm), the other side when `flip`; `ghost` draws the removed side faintly. `view.sectionAlongSelection()` places it across the longest straight run of the selected net, shape or module |
 | `view.isolate(hierPath \| null, { mode? })` | `mode: 'only'` (default) shows only that module's subtree, `'hide'` hides it; `null` restores |
 | `view.explode(amount?)` | extra gap between stacked layers (0–4, in average layer pitches); returns the current value |
+| `view.options.list()` / `.get(id)` / `.set(id, value)` | the viewer's own optional features (outline, minimap, hover tooltip, section, …), one switch each: `list()` returns `[{ id, title, group, description, value, default, cost }]`. A feature that is off holds no listeners, DOM or GL objects. Event `view:option` `{ id, value, source }` |
 | `view.soloLayer(layer \| null)` | show only one layer; `null` restores the previous layer visibility |
 | `view.captureState()` / `view.applyState(state)` | the saved-view object (camera, Z scale, explode, hidden layers, selected nets/modules/pin, section, isolation) the *Saved views* panel stores and `?viewState=` carries; `applyState` returns `false` without a layout |
 

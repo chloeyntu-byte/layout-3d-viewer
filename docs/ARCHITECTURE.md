@@ -1,0 +1,74 @@
+# Browser viewer architecture
+
+`public/index.html` loads one ES module, `public/src/viewer-next.js`. It only imports the viewer
+modules under `public/src/viewer/`, wires the late-bound `app` table and runs `main()`. Everything
+else lives in small modules with explicit imports and exports.
+
+## Rules
+
+* **Layered imports, no cycles.** A module imports only from modules below it (list below, top to
+  bottom). The few calls that go *up* (for example colours → inspector refresh) go through the
+  `app` table in `viewer/state.js`, filled once by the entry before `main()`. They are still direct
+  function calls (a property load), never events.
+* **Shared state is one object.** `S` in `viewer/state.js` holds every top-level variable that more
+  than one module reads or writes (current layout, selection sets, batches, timers…). Its fields are
+  created up front, so the object keeps one shape. Module-private state stays a module `let`.
+* **Hot paths stay direct.** Per-frame work, recolouring, picking and load slices call imported
+  functions directly. Optional features add work only through the hook lists of the option registry
+  while they are on.
+* URLs that used to be relative to `viewer-next.js` (`../data/…`, `../../api/…`, the worker) are
+  resolved against `SRC_URL` (= `public/src/`, exported by `viewer/dom.js`).
+* `// extension-host hook` comments mark every call into `extension-host.js`; the bridge object is
+  built in `viewer/host-bridge.js` (keep member names stable).
+
+## Modules (low to high)
+
+| Module | Responsibility |
+|---|---|
+| `boot.js` | Startup failure reporting for the fallback page (evaluated first) |
+| `state.js` | `S` (shared state) and `app` (late-bound functions) |
+| `dom.js` | Element references, URL parameters, `SRC_URL` |
+| `util.js` | Numbers, coded errors, HTML escaping, bounds |
+| `option-registry.js` | (leaf, no imports) View options: registry, `on` flags, scene/overlay/prepare hooks, key table, presets, persistence |
+| `theme.js` | Layer palettes, render styles, themes (data and lookups) |
+| `renderer.js` / `scene-graph.js` | WebGL 2 renderer; scene, camera, root groups, lights, scratch objects |
+| `layers.js` | Layer metadata: names, semantics, stack order, heights, world coordinates (node-testable) |
+| `controls.js` / `motion.js` | Orbit/pan/zoom controller and navigation presets; motion preview ("fast mode") |
+| `overlays-2d.js` | Scale bar and attitude gizmo |
+| `shader-state.js`, `materials.js` | Uniforms/planes shared with the surface shader patch; materials and disposal |
+| `colors.js` | Emphasis masks, typed-array colour slots, dirty-range uploads, `updateAllColors()` |
+| `render-loop.js` | On-demand rendering, pixel ratio, viewport size, the frame callback |
+| `scene-build.js` | Records and batches: build plans, sliced preparation, commit, via LOD, layer transforms |
+| `picking.js`, `camera.js`, `pins.js` | Grid picking; framing, flights, presets; pin records and markers |
+| `selection.js`, `public-state.js` | Nets, instances, physical trace, net groups, find preview; `window.__VL3D_STATE` |
+| `labels.js`, `isolation.js`, `screen-overlays.js` | Text labels; layer solo / module isolation; the screen label layer |
+| `section.js`, `pointing.js`, `explode.js`, `bookmarks.js` | Cores of the section plane, pointing (hover/click/menu), explode, saved views |
+| `panels/*.js` | Layer, hierarchy, net and inspector panels; the generated View options panel |
+| `load-ui.js`, `loader.js`, `examples.js`, `find.js` | Load dialog and library sessions; loading pipeline; examples and key help; find box |
+| `ux-reset.js`, `appearance.js`, `events.js` | Per-layout reset; theme/palette/style; toolbar, keyboard and pointer bindings |
+| `options/*.js` | One module per view option (below) |
+| `host-bridge.js` | The `attachViewer({...})` bridge to `extension-host.js` |
+
+## View options
+
+Every optional visual or interaction feature is one module in `viewer/options/` that calls
+`defineOption({ id, title, group, description, default, cost, enable(ctx), disable(), apply?(value) })`.
+`cost` is `free` (nothing until used), `light` (small cost on interaction) or `frame` (work on still
+frames while active). Rules for a feature module:
+
+* `enable()` creates what the feature needs: listeners (bind them with an `AbortController` signal),
+  DOM, GL objects, and its entries in `sceneHooks` / `overlayHooks` / `prepareHooks` / the key table.
+* `disable()` releases all of it. When off, the feature holds no listeners, timers, DOM or GL objects
+  and adds nothing to a frame. Core code that has to branch on a feature reads `on.<id>`.
+* Existing controls keep their DOM ids: `control: '<id>'` mirrors the option both ways, and the View
+  options panel moves the control into the option's row.
+
+Values persist per browser (`vl3d.viewOptions.v1`; older per-feature keys are still read and written).
+Presets: *Defaults*, *Low resource* (recommended for software rendering; chosen automatically on the
+first visit of a software-rendered browser unless an option was changed, not under automation) and
+*All off*. URL: `?viewOptions=off,minimap=1` (not persisted), `?lowResource=1|0`. Automation:
+`window.__VL3D_VIEW_OPTIONS` (`list/get/set/subscribe/presets/applyPreset`, plus `active()` and
+`hooks()`); extensions reach the same object through the bridge's `viewOptions`.
+
+Adding an option: create `viewer/options/<name>.js`, import it from `viewer/options/index.js` (the
+order there is the panel order), and make the core feature start from nothing in `enable()`.

@@ -1759,6 +1759,28 @@ body[data-vl3d-style="studio"] .vl3d-ext-label { box-shadow: none; }
 .key-help-grid dt { font-family: ui-monospace, monospace; font-weight: 700; white-space: nowrap; }
 .key-help-grid dd { margin: 0; color: var(--muted); }
 .pointing-options { flex-wrap: wrap; }
+.view-options { flex: 1 1 100%; display: grid; gap: 6px; padding: 8px 0 2px; border-top: 1px solid var(--line); }
+.view-options-head { display: flex; flex-wrap: wrap; align-items: center; gap: 6px 10px; }
+.view-options-head h3 { margin: 0; font-size: 12px; text-transform: uppercase; letter-spacing: .05em; color: var(--muted); }
+.view-options-head input[type="search"] { flex: 1 1 160px; min-width: 0; max-width: 260px; }
+.view-options-presets { display: inline-flex; flex-wrap: wrap; gap: 4px; }
+.view-options-presets button { padding: 2px 8px; font-size: 11px; }
+.view-options-list { display: grid; grid-template-columns: repeat(auto-fill, minmax(min(100%, 300px), 1fr)); gap: 6px 14px; max-height: min(40vh, 380px); overflow: auto; overscroll-behavior: contain; }
+.view-options-group { display: grid; gap: 2px; align-content: start; min-width: 0; margin: 0; padding: 4px 6px 6px; border: 1px solid var(--line); border-radius: 6px; }
+.view-options-group legend { padding: 0 4px; font-size: 11px; font-weight: 700; color: var(--accent-2); }
+.view-option { display: grid; grid-template-columns: auto 1fr auto; align-items: start; gap: 2px 8px; padding: 3px 0; }
+.view-option > label:first-child, .view-option > input, .view-option > select { margin-top: 1px; }
+.view-option > label.compact-toggle, .view-option > label.control { padding: 0; margin: 0; border: 0; background: none; }
+.view-option select { width: 10.5em; font-size: 11px; }
+.view-option input[type="number"] { width: 5em; font-size: 11px; }
+.view-option-text { display: grid; grid-template-columns: auto 1fr; align-items: baseline; gap: 0 6px; min-width: 0; font-size: 12px; cursor: default; }
+.view-option-title { font-weight: 600; color: var(--text); }
+.view-option-cost { justify-self: start; padding: 0 5px; border-radius: 8px; font-size: 10px; line-height: 15px; color: var(--muted); border: 1px solid var(--line); }
+.view-option-cost[data-cost="frame"] { color: var(--accent); border-color: var(--accent-soft); }
+.view-option-description { grid-column: 1 / -1; color: var(--muted); font-size: 11px; line-height: 1.35; }
+.view-options-notice { position: absolute; z-index: 7; left: 50%; top: 10px; transform: translateX(-50%); max-width: min(560px, calc(100% - 24px)); padding: 6px 10px; border: 1px solid var(--line-strong); border-radius: 6px; background: var(--panel); color: var(--text); font-size: 12px; box-shadow: var(--shadow); }
+.view-options-notice button { margin-left: 6px; padding: 1px 7px; font-size: 11px; }
+.inspector-mode-slot:empty { display: none; }
 @media (max-width: 900px) {
   .minimap { bottom: 40px; }
   .net-legend { max-width: calc(100% - 16px); }

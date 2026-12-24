@@ -1463,7 +1463,7 @@ export function recognizeCoils({ shapes, layers, devices = [], pins = [], topMet
     if (!own.length) continue;
     const components = connectedComponents(own, layers).map((group) => group.map((i) => own[i]));
     const size = (group) => { const b = unionBBox(group); return Math.max(b.max[0] - b.min[0], b.max[1] - b.min[1]); };
-    const largest = Math.max(...components.map(size));
+    const largest = components.reduce((m, g) => Math.max(m, size(g)), -Infinity);
     components.filter((group) => size(group) >= 0.3 * largest).forEach((group, k) => {
       const coil = describeCoil(group, layers, pins, { source: 'device', label: `${path}${components.length > 1 ? ` #${k + 1}` : ''}` });
       if (!coil) return;
@@ -1579,21 +1579,37 @@ export function affectedShapes(spec, magnitude, shapes, layers, { exclude = new 
 // finish() -> { meta: Int32Array, coords: Float64Array, layers: string[],
 // groups: string[] } with transferable buffers. `group` is an optional string
 // (e.g. a device path) carried per shape as `hierPath`.
+// Packs shapes into two typed arrays for a cheap transfer to the worker. The
+// buffers grow by doubling, so finish() returns views without copying (the
+// caller transfers their buffers).
 export function createShapePacker() {
-  const meta = []; const coords = []; const layerIds = new Map(); const groupIds = new Map([['', 0]]);
+  let meta = new Int32Array(1024); let m = 0;
+  let coords = new Float64Array(4096); let c = 0;
+  const layerIds = new Map(); const groupIds = new Map([['', 0]]);
   const id = (map, key) => { if (!map.has(key)) map.set(key, map.size); return map.get(key); };
+  const room = (needMeta, needCoords) => {
+    if (m + needMeta > meta.length) { const next = new Int32Array(Math.max(meta.length * 2, m + needMeta)); next.set(meta.subarray(0, m)); meta = next; }
+    if (c + needCoords > coords.length) { const next = new Float64Array(Math.max(coords.length * 2, c + needCoords)); next.set(coords.subarray(0, c)); coords = next; }
+  };
   return {
+    get count() { return m; },
     add(shape) {
-      const rings = [...(shape.footprints || []).map((r) => [0, r]), ...(shape.holes || []).map((r) => [1, r])].filter(([, r]) => r && r.length >= 3);
+      const rings = [];
+      let points = 0;
+      for (const ring of shape.footprints || []) if (ring && ring.length >= 3) { rings.push(0, ring); points += ring.length; }
+      for (const ring of shape.holes || []) if (ring && ring.length >= 3) { rings.push(1, ring); points += ring.length; }
       if (!rings.length) return;
-      meta.push(shape.index, id(layerIds, String(shape.layer || '').toUpperCase()), id(groupIds, shape.group || ''), rings.length);
-      for (const [hole, ring] of rings) {
-        meta.push(hole, ring.length);
-        for (const point of ring) coords.push(Number(point[0]), Number(point[1]));
+      room(4 + rings.length, 2 * points);
+      meta[m++] = shape.index; meta[m++] = id(layerIds, String(shape.layer || '').toUpperCase());
+      meta[m++] = id(groupIds, shape.group || ''); meta[m++] = rings.length / 2;
+      for (let r = 0; r < rings.length; r += 2) {
+        const ring = rings[r + 1];
+        meta[m++] = rings[r]; meta[m++] = ring.length;
+        for (const point of ring) { coords[c++] = Number(point[0]); coords[c++] = Number(point[1]); }
       }
     },
     finish() {
-      return { meta: Int32Array.from(meta), coords: Float64Array.from(coords), layers: [...layerIds.keys()], groups: [...groupIds.keys()] };
+      return { meta: meta.subarray(0, m), coords: coords.subarray(0, c), layers: [...layerIds.keys()], groups: [...groupIds.keys()] };
     },
   };
 }

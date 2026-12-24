@@ -1,7 +1,7 @@
 #!/usr/bin/env node
 import assert from 'node:assert/strict';
 import { spawnSync } from 'node:child_process';
-import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, renameSync, statSync, symlinkSync, writeFileSync } from 'node:fs';
+import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, renameSync, statSync, symlinkSync, writeFileSync } from 'node:fs';
 import { createServer } from 'node:net';
 import { tmpdir } from 'node:os';
 import { dirname, join, resolve } from 'node:path';
@@ -361,7 +361,12 @@ for (const code of codes) {
   assert.equal(html.includes(`id="${shortCode}"`), true, `${shortCode} alias missing from public error index`);
 }
 
-const viewerSource = readFileSync(join(repository, 'public', 'src', 'viewer-next.js'), 'utf8');
+// The browser viewer is the entry module plus the modules under public/src/viewer/.
+const viewerModuleDirectory = join(repository, 'public', 'src', 'viewer');
+const viewerModuleFiles = (directory) => readdirSync(directory, { withFileTypes: true }).flatMap((entry) => (entry.isDirectory()
+  ? viewerModuleFiles(join(directory, entry.name)) : entry.name.endsWith('.js') ? [join(directory, entry.name)] : []));
+const viewerSource = [join(repository, 'public', 'src', 'viewer-next.js'), ...viewerModuleFiles(viewerModuleDirectory).sort()]
+  .map((file) => readFileSync(file, 'utf8')).join('\n');
 const fallbackSource = readFileSync(join(repository, 'public', 'src', 'fallback.js'), 'utf8');
 assert.equal(viewerSource.includes('throw new Error'), false);
 assert.equal(fallbackSource.includes('throw new Error'), false);
