@@ -2,11 +2,11 @@
 
 [English](README.md)
 
-层级感知的 IC 版图三维查看器：打开 JSON、GDSII、OASIS（可选 Virtuoso OA 库），转过来看平面视图里被遮住的金属，按叠层拆开看过孔，在一个搜索框里找 pin、子模块和 net。MIT 许可，本地运行。
+层级感知的 IC 版图三维查看器：打开 JSON、GDSII、OASIS（可选 Virtuoso OA 库），转过来看平面视图里被遮住的金属，按叠层拆开看过孔，在一个搜索框里找 pin、子模块和 net，还能看电感的磁场罩到哪里。MIT 许可，本地运行。
 
-![Layout 3D Viewer 旋转一个 LC VCO 版图：移动时画线框，停下恢复实体](docs/screenshots/web-orbit.webp)
+![LC VCO 电感周围的磁场，三层半透明等值壳；右侧为两个反相线圈的等高线切面](docs/screenshots/web-field.webp)
 
-*浏览器客户端，Studio 风格，示例为一个 LC VCO 版图（约 12.4 万个图形；库名、器件名和工艺层名已换成通用名）。产品页：[rf-fieldwork.com/layout](https://rf-fieldwork.com/layout/)。*
+*浏览器客户端。左：LC VCO 版图中电感周围的磁场估算（约 12.4 万个图形；库名、器件名和层名已换成通用名，叠层数据为虚构）。右：自带示例 `twin-coils` 的等高线切面。两张截图裁切后并排。产品页：[rf-fieldwork.com/layout](https://rf-fieldwork.com/layout/)。*
 
 ## 功能
 
@@ -15,26 +15,36 @@
 - 层级浏览：搜索并高亮 instance 与 master，各层级独立的 pin，按层显示开关，以及 Instances / Wires + vias 总开关。
 - 统一搜索框可找 pin、模块、net、文本标签、层和 master：模糊匹配（`vddcore` 能找到 `VDD_CORE`）、`*`/`?` 通配符和 `p:` `m:` `n:` `t:` `l:` `c:` 前缀；方向键在三维里先预亮结果，Enter 飞过去，Ctrl+Enter 追加 net，多条 net 用不同颜色并在视口角落列出可移除的图例。
 - 指哪认哪：悬停显示层 · net · 模块 · 尺寸，单击选 net（双击选模块，Alt+点击逐层下探），右键菜单可只看/隐藏该层；离屏箭头、俯视小地图和浮动模块名帮助定位。
-- 截面剖切（`S`）：剖面按层色封盖，另一侧可留幽灵，一键沿选中 net 放置；另有层间拉开（`E`）、模块隔离（`I`）、静止帧选中描边、视角书签与可分享的视角链接。
+- 截面剖切（`S`）：任意角度，剖面按层色封盖，可一键沿选中 net 放置。剖面标尺给出层厚、z 范围、介质间距、导体宽度与间距，并可两点测距，读数都是物理 µm。
+- 层间拉开（`E`）、模块隔离（`I`）、静止帧选中描边、视角书签与可分享的视角链接。
+- *View options*：每个可选显示功能一个开关，并标明代价；关闭的功能没有开销。没有 GPU 时自动采用低资源预设。
 - *Metal* 与 *Studio* 两种渲染风格（Studio 平涂明亮，适合演示和浅色背景）；过孔默认不画边线，密集版图更干净。
 - pin 追踪：**Physical geometry** 按几何接触并经已声明的 via 端点追踪（不需要 net 名）；**Named nets** 按层级作用域内的 net 名追踪。不完整或被截断的结果会明确标注。
 - pin 标签保留原名，并显示层、figure 编号和实例路径；*Locate pin*、*Fit routes*、*Module*、*Back* 是互相独立的视角操作。
 - 原生 Tk/OpenGL 桌面客户端和浏览器客户端（`public/`）使用同一组配色；三维视图截图可保存为 PNG 或复制到剪贴板（Linux 需要 `wl-copy` 或 `xclip`）。
 - 可嵌入其他 Tk 程序的三维预览（输入多边形、过孔和 pin，输出带 pin 标签的三维视图），见 [docs/EMBEDDING.md](docs/EMBEDDING.md)。
-- 浏览器客户端的扩展接口：其他工具可读取版图和层叠、按数值给图形着色并显示色标、添加三维叠加物、标签、面板和按钮，并经本地服务器访问自己的后端（`vl3d web --extension DIR`），见 [docs/EXTENSION_API.md](docs/EXTENSION_API.md)。
-- 内置 *EM field* 叠加层（浏览器）：识别电感和变压器线圈，按给定频率标出各金属层的趋肤深度、t/δ 和 R_ac/R_dc，并以三维等值壳、体渲染或带等高线的切面显示静磁近似下的磁场分布，列出落在强场区内的邻近图形，见 [docs/EM_OVERLAY.md](docs/EM_OVERLAY.md)。
+- 浏览器客户端的扩展接口：其他工具可读取版图和层叠、按数值给图形着色并显示色标、添加三维叠加物、标签、面板、按钮和分析模式，并经本地服务器访问自己的后端（`vl3d web --extension DIR`），见 [docs/EXTENSION_API.md](docs/EXTENSION_API.md)。
+- *Analysis ▾ → Skin depth & magnetic field*（浏览器）：按名字识别电感和变压器，也可手动选择；按给定频率列出各金属层的趋肤深度、t/δ 和 R_ac/R_dc；以等值壳、体渲染或等高线切面显示线圈周围的静磁近似磁场；按 |B| 阈值列出落在禁区内的模块、器件或 net，可导出 CSV/JSON。电流可由激励文件提供。见 [docs/EM_OVERLAY.md](docs/EM_OVERLAY.md) 和 [docs/EXCITATION.md](docs/EXCITATION.md)（英文）。
 - 可选的 OA 流程：选择 OA 库并直接打开 cell（需要你自己的 Cadence 环境，见下）。
 
 ## 截图
 
 | | |
 |---|---|
+| ![禁区清单与定位到的开关单元；趋肤深度表与线圈截面](docs/screenshots/web-keepout.webp) | ![同时选中四条 net，各一种颜色，带图例、描边、pin 名和小地图](docs/screenshots/web-nets.webp) |
+| **磁场禁区与趋肤深度**：谁落在强场里，各层 δ 是多少 | **多条 net 同时看**：各一种颜色，图例可移除，带 pin 名和小地图 |
+| ![剖面上标出层高、导体宽度、间距和两点测距](docs/screenshots/web-section.webp) | ![各层拉开，标出层名与 z 范围](docs/screenshots/web-explode.webp) |
+| **剖面标尺**（`S`）：层厚、间距、宽度与 *Measure on the cut* | **拉层**（`E`）：各层拉开并标出 z 范围 |
+| ![View options 面板与代价标记；Analysis 菜单为 Off](docs/screenshots/web-options.webp) | ![版图旋转：移动时画线框，停下恢复实体](docs/screenshots/web-orbit.webp) |
+| **视图选项与分析切换器**：可选功能都能关 | **快速运动预览**：移动时线框，停下恢复实体 |
 | ![在搜索框输入 N_G，pin 和 net 分类列出](docs/screenshots/web-find.webp) | ![找到 N_GMD：视角飞到电感腿，光柱标出 pin，其余淡化](docs/screenshots/web-pin.webp) |
 | **统一搜索框**（`/`）：pin、子模块、net 分类列出 | **找到 pin**：视角飞行、光柱与光圈、其余淡化 |
 | ![找到 SW3：开关管画出外框，右侧列出它自己的 pin](docs/screenshots/web-module.webp) | ![从 N_GMD 按物理几何追踪，高亮 3623 个相连图形](docs/screenshots/web-net.webp) |
 | **找到子模块**：外框，检查器列出它自己的 pin | **net / 追踪**：按 net 名，或从 pin 按物理几何 |
 | ![层列表按叠层排序，Z 向间距已拉开](docs/screenshots/web-layers.webp) | ![同一视角的三种外观：Studio 深色、Metal、Studio 浅色](docs/screenshots/web-styles.webp) |
 | **金属叠层**：按工艺顺序排列，逐层开关，Z 向拉伸 | **外观**：Studio（深色 / 浅色）与 Metal |
+
+图中的 VCO 版图不随仓库提供，名称已通用化，叠层数据为虚构；剖面标尺一图使用合成图形。部分图片由截图裁切后并排而成。
 
 原生桌面客户端的截图见 `docs/screenshots/01–06`，使用仓库自带的合成示例。
 
@@ -55,6 +65,8 @@ git clone <本仓库地址> layout-3d-viewer && cd layout-3d-viewer
 ```
 
 在窗口中点击 **Load example**，会打开 `examples/octagon-inductor.json`（完全合成的八边形电感，可用 `python3 tools/make_example_inductor.py` 重新生成）。选中 `UNDERPASS` 模块再选 pin `P2`，追踪会沿 M5 下穿线经 V5 过孔阵列进入 M6 螺旋（共 6 个图形）。
+
+浏览器客户端：运行 `./bin/vl3d web --no-oa`，打开它打印的地址。*Examples* 菜单列出自带示例；打开 *Octagon inductor* 或 *Twin coils* 后，选 *Analysis ▾ → Skin depth & magnetic field*。
 
 仓库不包含 `node_modules`，运行查看器也不需要它。需要跑浏览器回归测试的开发者执行 `npm ci`（只按 `package-lock.json` 安装 `playwright-core`，不会下载浏览器）。可用 **Open file**，或在 *Load setup* 中填写 `.json`、`.gds`、`.oas` 路径来打开自己的版图。更多安装说明见 [docs/INSTALL.md](docs/INSTALL.md)，使用说明见 [docs/USAGE.md](docs/USAGE.md)。
 
@@ -95,7 +107,11 @@ npm test                                                     # 单元与集成�
 - GDSII / OASIS 不含 net、terminal、pin 语义；除非提供 pin 注解文件，否则只有几何和层次（见 [docs/PIN_ANNOTATION.md](docs/PIN_ANNOTATION.md)）。
 - 版图 JSON 必须已经是微米单位（见 [docs/LAYOUT_JSON.md](docs/LAYOUT_JSON.md)）。
 - 截图按钮截取的是不含 pin 标签覆盖层的三维场景。复制到剪贴板仅限 Linux，需要 `wl-copy` 或 `xclip`，否则请用 *Save screenshot*。
-- 浏览器客户端保留为兼容入口，原生客户端是主界面。
+- 磁场是由直流电流分布得到的静磁近似，不含衬底涡流和邻近效应，签核请用电磁仿真工具。无源器件按名字识别，识别不到的需手动添加；没有 pin 时端口是推测的。
+- 性能只在软件渲染下实测，未在有 GPU 的机器上验证。
+- 1.2 的分析、剖切、查找和视图工具都在浏览器客户端。原生客户端的“近似叠层”提示尚未使用导体层精度字段。
+- 经可选 KLayout 路径导入的文本标签，未在能读 GDS 的 KLayout 上实测。
+- 在 Linux 上开发和测试，Windows 与 macOS 未测试。
 
 ## 未随仓库提供的内容
 

@@ -2,11 +2,11 @@
 
 [中文说明](README.zh-CN.md)
 
-Hierarchy-aware 3D viewer for IC layouts: open JSON, GDSII or OASIS files (and, optionally, Virtuoso OA libraries), turn the layout to see metal hidden in plan view, split the stack by layer, and find pins, submodules and nets from one search box. MIT licensed, runs locally. Product page: [rf-fieldwork.com/layout](https://rf-fieldwork.com/layout/).
+Hierarchy-aware 3D viewer for IC layouts: open JSON, GDSII or OASIS files (and, optionally, Virtuoso OA libraries), turn the layout to see metal hidden in plan view, split the stack by layer, find pins, submodules and nets from one search box, and see how far an inductor's magnetic field reaches. MIT licensed, runs locally. Product page: [rf-fieldwork.com/layout](https://rf-fieldwork.com/layout/).
 
-![Layout 3D Viewer turning an LC VCO layout: outlines while it moves, solids when it stops](docs/screenshots/web-orbit.webp)
+![Magnetic field around an LC VCO's inductor as three translucent shells, and a contour slice through two coils driven in anti-phase](docs/screenshots/web-field.webp)
 
-*Browser client, Studio style, on an LC VCO layout (about 124k shapes; library, device and process-layer names made generic).*
+*Browser client. Left: estimated field shells around the inductor of an LC VCO layout (about 124k shapes; library, device and layer names made generic, layer stack made up). Right: a contour slice through the bundled `twin-coils` example. Two cropped captures side by side.*
 
 ## What it does
 
@@ -15,26 +15,36 @@ Hierarchy-aware 3D viewer for IC layouts: open JSON, GDSII or OASIS files (and, 
 - Hierarchy explorer: search and highlight instances and masters, per-level pins, per-layer visibility and an Instances / Wires + vias switch.
 - One find box for pins, modules, nets, text labels, layers and master cells: fuzzy matching (`vddcore` finds `VDD_CORE`), `*`/`?` wildcards and `p:` `m:` `n:` `t:` `l:` `c:` prefixes; arrow keys preview the result in 3D before you commit, Enter flies there, Ctrl+Enter adds nets in distinct colours with removable legend chips.
 - Pointing: hover shows layer · net · module · size, a click selects the net (double click: the module, Alt+click: the next shape down), a right-click menu solos or hides the layer; off-screen arrows, a top-view minimap and floating module names keep you oriented.
-- Section plane (`S`) with filled, layer-coloured cut faces and a ghost of the removed side, placed across the selected net with one click; layer explode (`E`), module isolation (`I`), a still-frame selection outline, saved views and shareable view links.
+- Section plane (`S`) at any angle with filled, layer-coloured cut faces, placed across the selected net with one click. The section ruler gives layer thickness, z range, gaps, conductor widths and spacings, and measures between two points, always in physical µm.
+- Layer explode (`E`), module isolation (`I`), a still-frame selection outline, saved views and shareable view links.
+- *View options*: one switch and a cost class for every optional visual feature. A feature that is off costs nothing; without a GPU a low-resource preset is chosen automatically.
 - *Metal* and *Studio* render styles (Studio is flat and bright, for presentations and light backgrounds); vias draw no outlines by default to keep dense layouts clean.
 - Pin tracing: **Physical geometry** follows touching conductors through declared via endpoints (no net names needed); **Named nets** follows hierarchy-scoped net names. Incomplete or truncated results are labelled as such.
 - Pin labels keep the original name and show layer, figure number and instance path; *Locate pin*, *Fit routes*, *Module* and *Back* are separate view actions.
 - Native Tk/OpenGL desktop client and a browser client (`public/`) that share the same colour palette; screenshots of the 3D view can be saved as PNG or copied to the clipboard (Linux: needs `wl-copy` or `xclip`).
 - Embeddable 3D preview for other Tk programs (polygons, vias and pins in; 3D with pin labels out): see [docs/EMBEDDING.md](docs/EMBEDDING.md).
-- Extension API for the browser client: other tools read the layout and layer stack, colour shapes by a value with a legend, add 3D overlays, labels, panels and buttons, and reach their own local backend through the server (`vl3d web --extension DIR`); see [docs/EXTENSION_API.md](docs/EXTENSION_API.md).
-- Built-in *EM field* overlay (browser): finds inductors and transformer windings, labels skin depth, t/δ and R_ac/R_dc per metal layer at a chosen frequency, and shows a magnetostatic estimate of the magnetic field as 3D shells, a volume or a contour slice, with the neighbouring shapes that sit in the strong-field zone; see [docs/EM_OVERLAY.md](docs/EM_OVERLAY.md).
+- Extension API for the browser client: other tools read the layout and layer stack, colour shapes by a value with a legend, add 3D overlays, labels, panels, buttons and analysis modes, and reach their own local backend through the server (`vl3d web --extension DIR`); see [docs/EXTENSION_API.md](docs/EXTENSION_API.md).
+- *Analysis ▾ → Skin depth & magnetic field* (browser): finds inductors and transformers by name, or takes the ones you select; lists skin depth, t/δ and R_ac/R_dc per metal layer at a chosen frequency; shows a magnetostatic estimate of the field around the coils as 3D shells, a volume or a contour slice; and lists the modules, devices or nets inside a |B| keep-out threshold (CSV/JSON export). Currents can come from an excitation file. See [docs/EM_OVERLAY.md](docs/EM_OVERLAY.md) and [docs/EXCITATION.md](docs/EXCITATION.md).
 - Optional OA workflow: choose an OA library and open a cell directly (needs your own Cadence environment, see below).
 
 ## Screenshots
 
 | | |
 |---|---|
+| ![Keep-out list next to the located switch cell, and a skin-depth table next to the coil cross-section](docs/screenshots/web-keepout.webp) | ![Four nets selected in four colours with removable chips, outline, pin names and minimap](docs/screenshots/web-nets.webp) |
+| **Keep-out check and skin depth**: what sits in the strong field, and δ per layer | **Several nets at once**: one colour each, legend chips, pin names, minimap |
+| ![Cut face with layer heights, conductor widths, spacings and a two-point measurement](docs/screenshots/web-section.webp) | ![Layers pulled apart, each labelled with its name and z range](docs/screenshots/web-explode.webp) |
+| **Section ruler** (`S`): thickness, gaps, widths, spacings and *Measure on the cut* | **Explode** (`E`): layers pulled apart with their z range |
+| ![View options panel with cost classes, and the Analysis menu set to Off](docs/screenshots/web-options.webp) | ![Layout turning: outlines while it moves, solids when it stops](docs/screenshots/web-orbit.webp) |
+| **View options and Analysis switcher**: everything optional can be off | **Fast motion preview**: outlines while moving, solids at rest |
 | ![Typing N_G in the find box lists pins and nets by kind](docs/screenshots/web-find.webp) | ![N_GMD found: the camera flies to the inductor leg, a light column marks the pin and the rest fades](docs/screenshots/web-pin.webp) |
 | **Find box** (`/`): pins, submodules and nets, grouped by kind | **Pin found**: camera flight, light column and ring, focus fade |
 | ![SW3 found: the switch transistor is outlined and its own pins are listed](docs/screenshots/web-module.webp) | ![Physical-geometry trace from N_GMD highlights 3623 connected shapes](docs/screenshots/web-net.webp) |
 | **Submodule found**: outline box, its own pins in the inspector | **Net / trace**: by net name, or by physical geometry from a pin |
 | ![Layer list in stack order with the Z spacing stretched](docs/screenshots/web-layers.webp) | ![One view in three looks: Studio dark, Metal, Studio light](docs/screenshots/web-styles.webp) |
 | **Layer stack**: list in process order, per-layer toggles, Z stretch | **Looks**: Studio (dark / light) and Metal |
+
+The VCO layout in these pictures is not part of the repository; its names were made generic and the layer stack is made up. The section-ruler picture uses synthetic geometry. Some pictures are cropped captures placed side by side.
 
 The native desktop client is shown in `docs/screenshots/01–06` with the bundled synthetic example.
 
@@ -55,6 +65,8 @@ git clone <this repository> layout-3d-viewer && cd layout-3d-viewer
 ```
 
 In the window click **Load example**. It opens `examples/octagon-inductor.json`, a fully synthetic octagonal inductor (regenerate it with `python3 tools/make_example_inductor.py`). Select the `UNDERPASS` module, then pin `P2`: the trace follows the M5 underpass through the V5 via array into the M6 spiral (6 shapes).
+
+For the browser client run `./bin/vl3d web --no-oa` and open the printed address. *Examples* lists the bundled layouts; with *Octagon inductor* or *Twin coils* open, choose *Analysis ▾ → Skin depth & magnetic field*.
 
 `node_modules` is not part of the repository and is not needed to run the viewer. Developers who want the browser regression tests run `npm ci` (this installs only `playwright-core` from `package-lock.json`; no browser is downloaded). Layout files can be opened with **Open file** or any `.json`, `.gds`, `.oas` path in *Load setup*. More install details are in [docs/INSTALL.md](docs/INSTALL.md), usage in [docs/USAGE.md](docs/USAGE.md).
 
@@ -95,7 +107,11 @@ npm test                                                     # unit and integrat
 - GDSII / OASIS carry no net, terminal or pin semantics; unless you supply a pin-annotation file only geometry and hierarchy are available ([docs/PIN_ANNOTATION.md](docs/PIN_ANNOTATION.md)).
 - Layout JSON must already be in micrometres ([docs/LAYOUT_JSON.md](docs/LAYOUT_JSON.md)).
 - The screenshot buttons capture the 3D scene without the pin label overlay. Clipboard copy is Linux-only and needs `wl-copy` or `xclip`; otherwise use *Save screenshot*.
-- The browser client is kept as a compatibility entry point; the native client is the primary interface.
+- The magnetic field is a magnetostatic estimate from the DC current distribution, without substrate eddy currents or proximity effect. Use an EM solver for sign-off. Passive devices are recognised by name; others must be added by hand, and without pins their ports are guessed.
+- Performance was measured with software rendering only and has not been verified on a machine with a GPU.
+- The analysis, section, find and view tools of 1.2 are in the browser client. The native client's *approximate stack* notice does not use the conductor-layer accuracy fields yet.
+- Text labels imported through the optional KLayout path have not been tested with a KLayout build that reads GDS.
+- Developed and tested on Linux; Windows and macOS are untested.
 
 ## Not included in this repository
 

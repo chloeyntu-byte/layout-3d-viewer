@@ -69,6 +69,9 @@ jobs:
       - run: python3 tests/backend/test_trace_rules.py
       - run: python3 tests/backend/test_trace_metadata.py
       - run: python3 tests/backend/test_pin_annotations.py
+      - run: python3 tests/backend/test_technology_layers.py
+      - run: python3 tests/backend/test_profile_registry.py
+      - run: python3 tests/backend/test_profile_electrical.py
       - run: python3 tools/test_pdk_compat.py
       - run: python3 tools/test_stream_import.py --preflight-only
       - name: Exercise the primary GDS/OAS parser

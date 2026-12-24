@@ -1,65 +1,66 @@
 # Changelog
 
-## 1.2.0 (unreleased)
+## 1.2.0 (2026-12-24)
+
+Mostly a browser-client release. Performance figures were measured with software rendering (no GPU) on synthetic
+layouts from `tools/make_stress_layout.py`; they have not been verified on a machine with a GPU.
 
 ### Added
-- Analysis modes for extensions: `api.modes` (one active mode, host cleanup, inspector panel and resizable dock per activation, re-activation across layout changes), an *Analysis: Off ▾* switcher and an *Excitation…* dialog in the view toolbar, `api.services`, `api.excitation` (`vl3d.excitation.v1`, `docs/EXCITATION.md`, `examples/excitation-octagon.json`, `VL3D-E2025`), lazy extensions (`activation`, `modes`, `provides` in manifests and the built-in list) and deep links (`?mode=`, prefixed mode parameters, `?em=1` alias). Example: `examples/extension-hello/lazy-mode/`.
-- Embeddable 3D preview for other Tk programs (`native/embed.py`, `docs/EMBEDDING.md`, `examples/embed_preview.py`): polygons, vias and pins in, a 3D view with pin labels out. Debounced scene updates keep the user's camera; Metal/Studio styles and Dark/Light themes; `flux_scene()` adapter for generator results.
-- `compile_scene()` compiles an in-memory layout dict without files or cache.
-- Native client: *Studio (flat, bright)* render style in the palette list, matching the browser client.
-- `embed.prepare_runtime()` / `available()`: Pythons that bundle their own libX11 (conda) are made to share the system X11/GL stack, and an unsafe mix is reported instead of crashing.
-- Browser extension API (`docs/EXTENSION_API.md`): `window.VL3D` and per-extension `api` objects with layout/stack readers, `stack.toWorld`, selection/trace/camera control, events, world-space overlay groups, shape heat maps in the existing colour pass with a legend, screen labels, colormaps, panels, toolbar buttons, selection actions, toasts, a backend proxy and namespaced storage. Built-in extensions load from `public/src/extensions/index.js`.
-- Server: `--extension DIR` (also `vl3d web --extension`, `VL3D_EXTENSIONS`, config `extensions`), `GET /api/extensions`, `GET /ext/<id>/<file>`, `ANY /api/ext/<id>/<rest>` (loopback reverse proxy with lazily started backends) and `GET /api/layouts/source`. New codes `VL3D-E2024`, `VL3D-E8010`, `VL3D-E8011`.
-- Layer profiles: optional electrical data (`conductivitySPerM`, `sheetResistanceOhmSq`, `resistancePerCutOhm`, `cutSizeUm`, top-level `dielectrics` and `substrate`), copied into layout JSON by the OA and stream importers. The fictional example profile carries example values.
-- `examples/extension-hello/`: panel, area heat map with legend, pin label and an echo backend.
-- Built-in *EM field* extension (`public/src/extensions/em-field/`, `public/src/analysis/em-core.js`, `docs/EM_OVERLAY.md`): coil recognition (device metadata or a winding heuristic, pins or path ends as ports), per-layer skin depth, t/δ and R_ac/R_dc with editable conductivity, a thin-sheet DC current solve (multigrid-preconditioned CG) with R_dc and a Neumann inductance estimate, magnetostatic Biot–Savart field volumes in a Web Worker shown as iso-shells, a depth-tested volume or a contour slice, skin-depth cross-sections, a strong-field neighbour list with heat-map highlighting, and click probes. Off by default; the on/off state is remembered per browser and `?em=1` switches it on. New synthetic example `examples/twin-coils.json` (generator `tools/make_example_twin_coils.py`): two coils for in-phase versus figure-8 drive.
-- Extension API: `pick` events carry `clientX`/`clientY`.
-- Extension API additions: `layout.instances()`, `layout.labels()`, `stack.extras()`, `stack.profileSource()` (`GET /api/profiles/source`), `{python}`/`{extensionDir}` placeholders in extension backends.
-- Physical tracing of layouts served by the local server sends only the layout key (`POST /api/traces` with `layoutKey`); the server traces its own copy of the file, so large layouts (hundreds of MB of JSON) no longer fail with "too large for browser tracing". Files opened in the browser are sent inline as before. A server file that no longer matches the displayed layout fails with `VL3D-E7003`.
-- Extension API: `hover` event on the indexed pick (throttled, only while subscribed).
-- GDSII/OASIS imports keep text labels in an optional top-level `labels` array; layer profiles accept `kind: "marker"`, a free-form per-layer `electrical` object and top-level `electricalExtras`.
 
-### Added (browser client: finding and 3D view)
-- Find box: fuzzy matching (separator-insensitive, word-boundary subsequences), `*`/`?` wildcards, `p:` `m:` `n:` `t:` `l:` `c:` kind prefixes, text labels / layers / master cells as results, totals per kind with *Show more*, match highlighting, recent finds per layout, arrow-key and hover preview in 3D (no selection change, no camera move), Ctrl+Enter / `+` to add, *Select all* matches. 100 000 entries search in a few milliseconds per keystroke (`public/src/search-index.js`).
-- Several selected nets get distinct perceptually even colours and removable legend chips.
-- Pointing: hover tooltip (layer · net · module · size), click selects the net or the unnamed shape (*Trace from shape*), double click selects the module, Alt+click walks down the shapes under the cursor, right-click / Shift+F10 menu (net, module, trace, layer solo/hide, section, copy).
-- Orientation: off-screen arrows to the selection, a top-view minimap (density, top-level modules, view footprint, selection; click/drag to move), floating module names by screen size, pin names of selected nets with leader lines, text-label flags that start a physical trace.
-- Hierarchy: hover preview, breadcrumb, *Only* / *Hide* module (`I`, Shift+`I`).
-- Section plane (`S`, `[` `]`): any angle, layer-coloured hatched cut faces, a ghost of the removed side, placement across the selected net's longest run.
-- Layer explode (`E`, *Layer gap*) with layer side labels; selection outline and halo on still frames; layered ghost fade; depth shading.
-- Saved views (camera, selection, layers, section, isolation) per layout, view links (`?viewState=`), examples menu with `GET /api/examples`, `GET /api/examples/<id>` and `?example=<id>`, keyboard help (`?`).
-- Extension API: `api.view` (find, preview, section, isolate, explode, layer solo, view state) and `selection.selectNets()`.
+Analysis (browser)
+- *Analysis: Off ▾* switcher in the view toolbar. One analysis mode is active at a time, Off is the default, and a mode that is off costs nothing.
+- *Skin depth & magnetic field* mode (`docs/EM_OVERLAY.md`): finds inductors and transformers by name (editable word list, device metadata, or *Add passive from selection*), solves the DC current distribution in the windings and shows a magnetostatic estimate of the field around the coils as 3D shells, a volume or a contour slice. Per-layer table of skin depth, t/δ and R_ac/R_dc with editable conductivity; inductance and R_dc estimates; click probes.
+- *Keep-out check*: modules, devices or nets inside a chosen |B| threshold around the coils, with search, locate and CSV/JSON export.
+- *Excitation…* dialog and `vl3d.excitation.v1` documents (`docs/EXCITATION.md`): currents, voltages and phases per pin, net or point. Optional; without one each coil gets 1 A by default.
+- Synthetic examples for all of this: `twin-coils`, `stacked-transformer`, `inductor-long-leads`, `coil-in-circuit`, `excitation-octagon`.
 
-### Added (browser client: view options)
-- *View options* panel (Appearance & visibility): every optional visual or interaction feature is a module with one switch, grouped, filterable, with a one-line description and a cost class. A feature that is off holds no listeners, DOM or GL objects and adds no per-frame work. Presets *Defaults*, *Low resource* (chosen automatically once for software rendering) and *All off*; `?viewOptions=` and `?lowResource=` URL parameters; `window.__VL3D_VIEW_OPTIONS` for automation. Existing controls keep their ids.
+Finding and pointing (browser)
+- Find box: fuzzy matching, `*`/`?` wildcards, `p:` `m:` `n:` `t:` `l:` `c:` prefixes, text labels, layers and master cells as results, totals with *Show more*, recent finds, live 3D preview with the arrow keys, Ctrl+Enter / `+` to add, *Select all*.
+- Several selected nets get distinct colours and removable legend chips.
+- Hover tooltip (layer · net · module · size); click selects the net, double click the module, Alt+click the next shape down; right-click / Shift+F10 menu.
+- Off-screen arrows, top-view minimap, floating module names, pin names of the selected nets, text-label flags that start a physical trace, breadcrumb, *Only* / *Hide* module (`I`, Shift+`I`).
 
-### Added (browser client: software rendering and section ruler)
-- *Software-rendering geometry* (`lod.screen-size`, auto without a GPU): boxes are drawn as merged spatial tiles instead of instances, with only camera-facing faces and nothing outside the view; the picture stays the same. *Simplify small vias* (`lod.via-size`, default 0 = off) also flattens vias below a pixel size. Off or on a GPU nothing changes.
-- *Section ruler*: layer thickness, z range, dielectric gaps, sheet resistance (when given), conductor widths and spacings on the cut face, and a two-click *Measure on the cut* tool; physical µm throughout. `api.view.sectionRuler()` returns the same readings.
+View tools (browser)
+- Section plane (`S`, `[` `]`) at any angle with layer-coloured cut faces, placement across the selected net, and a *Section ruler*: layer thickness, z range, dielectric gaps, sheet resistance when known, conductor widths and spacings, and a two-click *Measure on the cut*. All readings are physical µm.
+- Layer explode (`E`, *Layer gap*) with layer labels; selection outline; depth shading.
+- Saved views per layout, view links (`?viewState=`), an *Examples* menu (`?example=<id>`) and keyboard help (`?`).
+- *View options* panel: one switch, a one-line description and a cost class for every optional visual feature. A feature that is off holds no listeners, DOM or GL objects. Presets *Defaults*, *Low resource* (chosen automatically once for software rendering) and *All off*; `?viewOptions=` and `?lowResource=`.
 
-### Added (stack accuracy)
-- `technology.conductorStackAccuracy` and `approximateConductorLayers` (stream and OA imports, derived in the browser for older files): judged on the classified metal/poly/via/contact layers only. The *Approximate PDK stack* notice follows it and names the approximate layers; unmapped hidden layers no longer trigger it. `stackAccuracy` keeps its meaning.
-- Stream layer maps: `zBottomUm`/`zTopUm` given for a layer are no longer marked approximate.
+Extensions
+- Browser extension API (`docs/EXTENSION_API.md`): layout and stack readers, selection, trace and camera control, events, overlays, shape heat maps with a legend, labels, panels, analysis modes, services, excitation, storage and a proxy to the extension's own local backend. `examples/extension-hello/` shows a panel, a heat map, a lazy mode and a backend.
+- Server: `--extension DIR` (also `vl3d web --extension`, `VL3D_EXTENSIONS`, config key `extensions`), `/api/extensions`, `/ext/<id>/…`, `/api/ext/<id>/…`, `/api/layouts/source`, `/api/profiles/source`, `/api/examples`. New codes `VL3D-E2024`, `VL3D-E2025`, `VL3D-E8010`, `VL3D-E8011`.
 
-### Changed (browser client)
-- `public/src/viewer-next.js` is split into modules under `public/src/viewer/` (see `docs/ARCHITECTURE.md`); the entry file name is unchanged.
-- The *Via LOD* label reads *Exact vias (physical trace)* in the physical trace mode, where connector merging does not apply.
+Data and import
+- Layer profiles accept optional electrical data (`conductivitySPerM`, `sheetResistanceOhmSq`, `resistancePerCutOhm`, `cutSizeUm`, `dielectrics`, `substrate`, free-form `electrical` / `electricalExtras`) and `kind: "marker"`. The schema version is unchanged.
+- GDSII/OASIS imports keep text labels in an optional top-level `labels` array.
+- `technology.conductorStackAccuracy` and `approximateConductorLayers` judge the stack on the conductor layers only.
 
-### Performance (browser client)
-- Non-rectangular polygons and paths are merged into one mesh and one outline object per layer instead of one mesh, one material and one `EdgesGeometry` each (a 120 k-shape layout drops from ~2 750 to ~35 draw calls).
-- Selection, net, trace, module and master highlighting recolour only the records whose emphasis changes, found through net/shape/hierarchy indices; x-ray and focus fade repaint with typed-array fills. Colour uploads are limited to the changed span.
-- Layout files are fetched (or read when dropped), gunzipped and parsed in a module worker (`public/src/layout-worker.js`) and handed to the page in slices, so the page no longer stalls for the whole `JSON.parse`; browsers without module workers use the previous reader.
-- Loading prepares the index and all GPU batches (record slots and colour arrays included) in slices next to the current layout (the page keeps painting, Cancel still keeps the current layout) and then swaps the scene in one short step; rectangles take an allocation-free fast path and records share per-layer colours.
-- Instanced outlines read the box batch's own transform buffer (no second per-instance copy); very large box batches are split into spatial tiles so off-screen tiles are culled.
-- Static frames no longer redraw the scale bar and orientation gizmo, read layout sizes or recount records.
-- `window.__VL3D_PICK(x, y)`: grid-indexed nearest-shape picking (exact for polygons), and `window.__VL3D_PERF` (load phases, renderer counters). `tools/bench_viewer.mjs` and `tools/make_stress_layout.py` measure all of this reproducibly.
+Native client and embedding
+- Embeddable 3D preview for other Tk programs (`native/embed.py`, `docs/EMBEDDING.md`, `examples/embed_preview.py`); `compile_scene()` compiles an in-memory layout; `embed.prepare_runtime()` / `available()` handle Pythons that bundle their own libX11.
+- *Studio (flat, bright)* render style, matching the browser client.
 
-### Fixed
-- Instanced meshes' transform/colour GPU buffers are released when a layout is replaced; outline brightness follows a theme change immediately.
+Tools
+- `tools/bench_viewer.mjs` (`npm run bench:viewer`), `tools/bench_native.py` and `tools/make_stress_layout.py` for reproducible measurements.
 
 ### Changed
-- Embedded previews (and the Studio palette) repeat metal colours every six layers instead of falling back to one grey above M6; the native client's metal palettes resolve exactly as before.
-- Native GL view: shading constants are per style (uniforms); `load_layout(..., fit=False)` keeps the camera; `set_pin_scope()` shows pins independently of module selection; compact pin labels for previews.
+- **Generic layer names.** The generic fallback no longer recognises one process-flavoured abbreviation of the resistor-protection mask; the neutral name `RES_BLOCK` replaces it. A layer that used the old name is still hidden and not routed, but is reported as `unknown` instead of `auxiliary`. Declare your process's own names in your layer profile (`docs/LAYER_PROFILES.md`, *Migrating from 1.1*).
+- `public/src/viewer-next.js` is split into modules under `public/src/viewer/` (`docs/ARCHITECTURE.md`). The entry file name, URL parameters and existing control ids are unchanged.
+- The *Approximate PDK stack* notice names the approximate conductor layers and no longer reacts to unmapped hidden layers. Layers whose `zBottomUm`/`zTopUm` come from a layer map are no longer marked approximate.
+- Physical tracing of a layout served by the local server sends only its key, so large layouts no longer fail with "too large for browser tracing". A server file that no longer matches the displayed layout fails with `VL3D-E7003`. Files opened in the browser are still sent inline (64 MiB limit).
+- The *Via LOD* label reads *Exact vias (physical trace)* in the physical trace mode, where connector merging does not apply.
+- Embedded previews and the Studio palette repeat metal colours every six layers instead of falling back to grey above M6.
+- Native GL view: `load_layout(..., fit=False)` keeps the camera; `set_pin_scope()` shows pins independently of the module selection; compact pin labels for previews.
+
+### Performance (browser, software rendering)
+- Polygons and paths are merged per layer: a 123,000-shape layout goes from 2,752 to 34 draw calls. CPU time per still frame drops from 34 to 2 ms, per motion frame from 9.6 to 0.9 ms, and selecting a module from 51 to 7 ms.
+- *Software-rendering geometry* (`lod.screen-size`, automatic without a GPU) draws boxes as merged tiles with camera-facing faces only: still frames of the same layout take 59–70 % less time (for example 4.6 s to 1.9 s zoomed out). It uses more draw calls (34 to 86) and GPU buffer memory (14 to 25 MB). Edge lines can differ slightly.
+- Layout files are read, unpacked and parsed in a worker and the scene is prepared in slices, so the page keeps responding and *Cancel* keeps the current layout. The total load time is about the same as before.
+- Selection, trace and highlight changes recolour only the affected shapes; picking uses a grid index.
+
+### Fixed
+- GPU buffers of instanced shapes are released when a layout is replaced.
+- Outline brightness follows a theme change immediately.
+- Selecting a net with a very large number of shapes no longer risks a call-stack error.
 
 ## 1.1.0 (2026-11-14)
 

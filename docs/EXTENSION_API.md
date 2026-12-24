@@ -311,8 +311,7 @@ render styles work.
 
 ## Modes
 
-A *mode* is a named analysis view (skin depth & field, a results table, a heat map of your own
-data, …). At most one is active; the default after loading is **Off** and the last mode is not
+A *mode* is a named analysis view (skin depth & field, a results table, a heat map of your own data, …). At most one is active; the default after loading is **Off** and the last mode is not
 restored (software rendering is slow; switching a mode on is the user's choice or a deep link).
 
 ```js
