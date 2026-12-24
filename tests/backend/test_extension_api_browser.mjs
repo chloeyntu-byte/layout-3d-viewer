@@ -40,9 +40,11 @@ writeFileSync(join(dataDirectory, 'manifest.json'), JSON.stringify({ schemaVersi
 ] }));
 
 const child = spawn(process.execPath, [join(root, 'tools/server.mjs'), '--root', root, '--host', '127.0.0.1', '--port', '0',
-  '--data-dir', dataDirectory, '--state-dir', join(directory, 'state'), '--extension', join(root, 'examples/extension-hello')],
+  '--data-dir', dataDirectory, '--state-dir', join(directory, 'state'), '--extension', join(root, 'examples/extension-hello'),
+  '--extension', join(root, 'examples/extension-hello/lazy-mode')],
 { stdio: ['ignore', 'pipe', 'pipe'] });
 const pause = (ms) => new Promise((done) => setTimeout(done, ms));
+let evidenceModes = null;
 let output = '';
 let browser;
 child.stdout.on('data', (value) => { output += value; });
@@ -116,10 +118,98 @@ try {
   const errors = [];
   page.on('pageerror', (error) => errors.push(error.message));
   page.on('console', (message) => { if (message.type() === 'error') errors.push(message.text()); });
+  const modeModuleRequests = [];
+  page.on('request', (request) => { if (request.url().includes('/ext/hello-mode/')) modeModuleRequests.push(request.url()); });
   await page.goto(`${base}?library=SYNTHETIC_DEMO&cell=DEMO&view=layout&style=studio&theme=dark`);
   await page.waitForFunction(() => window.__VL3D_STATE?.cell === 'DEMO' && window.__VL3D_STATE.idleRender);
   await page.evaluate(() => window.VL3D.ready);
   await page.evaluate(PAGE_HELPERS);
+
+  // ---- analysis modes: lazy declaration, switcher, dock, cleanup back to Off ---------------------------
+  const cdp = await page.context().newCDPSession(page);
+  const canvasListeners = async () => {
+    const { result } = await cdp.send('Runtime.evaluate', { expression: 'document.querySelector("#scene")' });
+    const { listeners } = await cdp.send('DOMDebugger.getEventListeners', { objectId: result.objectId });
+    return listeners.map((entry) => entry.type).sort();
+  };
+  const listenersOff = await canvasListeners();
+  assert.equal(await page.evaluate(() => window.VL3D.modes.active()), null, 'Off after load');
+  assert.deepEqual(modeModuleRequests, [], 'a lazy extension is not imported before use');
+  assert.ok(!(await page.evaluate(() => window.VL3D.extensions.list().map((entry) => entry.id))).includes('hello-mode'));
+  const switcherButton = page.locator('#vl3dModeButton');
+  assert.equal((await switcherButton.textContent()).trim(), 'Analysis: Off ▾');
+  await switcherButton.focus();
+  await page.keyboard.press('Enter');
+  await page.locator('#vl3dModeMenu').waitFor({ state: 'visible' });
+  const menuItems = await page.locator('#vl3dModeMenu [role="menuitemradio"]').evaluateAll((items) => items.map((item) => [item.dataset.mode, item.getAttribute('aria-checked'), item.disabled]));
+  assert.deepEqual(menuItems.slice(0, 1), [['', 'true', false]], 'Off first and checked');
+  assert.ok(menuItems.some(([mode, , disabled]) => mode === 'hello-nets' && !disabled), JSON.stringify(menuItems));
+  const viewportBefore = await page.evaluate(() => ({ height: document.querySelector('#viewport').clientHeight, width: document.querySelector('#viewport').clientWidth }));
+  await page.locator('#vl3dModeMenu [data-mode="hello-nets"]').focus();
+  await page.keyboard.press('Enter');
+  await page.waitForFunction(() => window.VL3D.modes.active() === 'hello-nets');
+  assert.ok(modeModuleRequests.some((url) => url.endsWith('/ext/hello-mode/mode.js')), 'first activation imports the lazy module');
+  assert.match(await switcherButton.textContent(), /Net table \(example\)/);
+  const dock = page.locator('.vl3d-dock[data-mode="hello-nets"]');
+  await dock.waitFor({ state: 'visible' });
+  await page.waitForFunction((before) => document.querySelector('#viewport').clientHeight < before - 100, viewportBefore.height);
+  await page.waitForFunction(() => window.__VL3D_STATE.idleRender);
+  const docked = await page.evaluate(() => {
+    const viewport = document.querySelector('#viewport');
+    const camera = window.VL3D.camera.object();
+    return { height: viewport.clientHeight, aspect: camera.aspect, expected: viewport.clientWidth / viewport.clientHeight,
+      dockTop: document.querySelector('.vl3d-dock').getBoundingClientRect().top, viewportBottom: viewport.getBoundingClientRect().bottom,
+      rows: document.querySelectorAll('.vl3d-dock tbody tr').length };
+  });
+  assert.ok(Math.abs(docked.aspect - docked.expected) < 0.01, `renderer follows the smaller viewport (${docked.aspect} vs ${docked.expected})`);
+  assert.ok(Math.abs(docked.dockTop - docked.viewportBottom) < 2, 'dock sits under the viewport');
+  assert.ok(docked.rows > 0, 'dock table rendered');
+  const handleBox = await page.locator('.vl3d-dock-handle').boundingBox();
+  await page.mouse.move(handleBox.x + handleBox.width / 2, handleBox.y + 2);
+  await page.mouse.down();
+  await page.mouse.move(handleBox.x + handleBox.width / 2, handleBox.y - 60, { steps: 4 });
+  await page.mouse.up();
+  await page.waitForFunction((height) => document.querySelector('#viewport').clientHeight < height - 40, docked.height);
+  await page.locator('.vl3d-dock tbody tr').first().click();
+  await page.waitForFunction(() => window.VL3D.overlay.shapeLayer()?.owner === 'hello-mode');
+  assert.equal(await page.locator('.vl3d-ext-legend[data-extension="hello-mode"]').count(), 1);
+  await page.waitForFunction(() => window.__VL3D_STATE.idleRender);
+  await pause(300);
+  const modeShot = join(outputDirectory, 'mode-switcher-dock-studio-dark.png');
+  await switcherButton.click();
+  await page.locator('#vl3dModeMenu').waitFor({ state: 'visible' });
+  await page.screenshot({ path: modeShot });
+  await page.locator('#vl3dModeMenu [data-mode=""]').click();
+  await page.waitForFunction(() => window.VL3D.modes.active() === null);
+  await page.waitForFunction((before) => document.querySelector('#viewport').clientHeight === before, viewportBefore.height);
+  assert.equal(await page.locator('.vl3d-dock').count(), 0, 'dock removed with the mode');
+  assert.equal(await page.locator('details[data-mode="hello-nets"]').count(), 0, 'mode panel removed');
+  assert.equal(await page.evaluate(() => window.VL3D.overlay.shapeLayer()), null, 'mode colours removed');
+  assert.equal(await page.locator('.vl3d-ext-legend[data-extension="hello-mode"]').count(), 0, 'mode legend removed');
+  assert.deepEqual(await canvasListeners(), listenersOff, 'Off again: no canvas listener left by the mode');
+  const frameCost = await page.evaluate(() => {
+    const before = window.__VL3D_STATE.renderSerial;
+    return new Promise((done) => { window.VL3D.requestRender(); requestAnimationFrame(() => requestAnimationFrame(() => done({ rendered: window.__VL3D_STATE.renderSerial - before, renderMs: window.__VL3D_STATE.renderMs }))); });
+  });
+  // Excitation dialog: empty state, load a file, table, clear.
+  await page.locator('#vl3dExcitationButton').click();
+  const dialog = page.locator('#vl3dExcitationDialog');
+  await dialog.waitFor({ state: 'visible' });
+  assert.match(await dialog.locator('.vl3d-excitation-note').textContent(), /default/);
+  await page.locator('#vl3dExcitationFile').setInputFiles(join(root, 'examples/excitation-octagon.json'));
+  await page.waitForFunction(() => document.querySelectorAll('#vl3dExcitationDialog tr').length === 3);
+  assert.equal(await page.evaluate(() => window.VL3D.excitation.get().terminals.length), 2);
+  await page.locator('#vl3dExcitationFile').setInputFiles({ name: 'bad.json', mimeType: 'application/json', buffer: Buffer.from('{"schema":"vl3d.excitation.v1","terminals":[{"id":"A"}]}') });
+  await page.waitForFunction(() => /E2025/.test(document.querySelector('.vl3d-excitation-message').textContent));
+  assert.equal(await page.evaluate(() => window.VL3D.excitation.get().terminals.length), 2, 'a bad file keeps the previous document');
+  await dialog.locator('button', { hasText: 'Clear' }).click();
+  assert.equal(await page.evaluate(() => window.VL3D.excitation.get()), null);
+  await dialog.locator('button', { hasText: 'Close' }).click();
+  evidenceModes = { listenersOff, frameCost, viewportBefore, docked };
+  // The mode's row click flew the camera; restore the default view for the checks below.
+  await page.evaluate(() => { window.VL3D.selection.clear(); window.VL3D.camera.fit(); });
+  await page.waitForFunction(() => window.__VL3D_STATE.idleRender);
+  await pause(300);
   await page.evaluate(() => {
     window.__events = [];
     for (const type of ['selection:changed', 'pick', 'view:changed', 'layers:changed', 'camera:changed', 'layout:loaded', 'layout:cleared']) {
@@ -236,7 +326,7 @@ try {
   const pinPoint = await page.evaluate(() => window.__VL3D_PIN_SCREEN_POINTS().find((pin) => pin.terminal === 'IN'));
   const firstBox = await labelBox();
   assert.ok(Math.abs(firstBox.x + firstBox.width / 2 - pinPoint.x) < 12, `label centred over the pin (${firstBox.x + firstBox.width / 2} vs ${pinPoint.x})`);
-  assert.ok(firstBox.y + firstBox.height < pinPoint.y + 4, 'label sits above the pin');
+  assert.ok(firstBox.y + firstBox.height < pinPoint.y + 4, `label sits above the pin (${JSON.stringify(firstBox)} vs ${JSON.stringify(pinPoint)})`);
   const cameraEventsBefore = await page.evaluate(() => window.__events.filter((event) => event.type === 'camera:changed').length);
   await page.evaluate(() => window.VL3D.camera.flyTo({ bbox: { min: [0, 0], max: [12, 10] } }, { animate: false }));
   await page.waitForFunction(() => window.__VL3D_STATE.idleRender);
@@ -310,6 +400,15 @@ try {
   await page.screenshot({ path: metalLight });
   evidence.screenshots.push(metalLight);
 
+  // Deep link: ?mode= with a prefixed parameter activates the lazy mode after the layout loads.
+  {
+    const deep = await browser.newPage({ viewport: { width: 1280, height: 820 } });
+    await deep.goto(`${base}?library=SYNTHETIC_DEMO&cell=DEMO&view=layout&mode=hello-nets&hello-nets.sort=area`);
+    await deep.waitForFunction(() => window.VL3D?.modes?.active() === 'hello-nets', undefined, { timeout: 60000 });
+    await deep.locator('.vl3d-dock[data-mode="hello-nets"]').waitFor({ state: 'visible' });
+    await deep.close();
+  }
+
   // 100 000-shape timing on a fresh page with the synthetic grid.
   await page.goto(`${base}?library=STRESS&cell=GRID&view=layout&style=studio`);
   await page.waitForFunction(() => window.__VL3D_STATE?.cell === 'GRID' && window.__VL3D_STATE.idleRender, undefined, { timeout: 180000 });
@@ -342,7 +441,8 @@ try {
   await page.screenshot({ path: stressShot });
   evidence.screenshots.push(stressShot);
   assert.deepEqual(errors.filter((text) => !/GPU stall|GL Driver/.test(text)), [], 'no page errors');
-  console.log(JSON.stringify({ ok: true, ...evidence }, null, 2));
+  evidence.screenshots.push(join(outputDirectory, 'mode-switcher-dock-studio-dark.png'));
+  console.log(JSON.stringify({ ok: true, ...evidence, modes: evidenceModes }, null, 2));
 } finally {
   await browser?.close();
   child.kill('SIGTERM');

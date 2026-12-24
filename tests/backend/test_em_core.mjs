@@ -7,6 +7,9 @@ import { dirname, join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import * as em from '../../public/src/analysis/em-core.js';
 import { extractIsosurface } from '../../public/src/analysis/isosurface.js';
+import { keepOutCheck, keepOutCsv, keepOutJson, resolveThresholdT, shapeSamplePoints } from '../../public/src/analysis/keepout.js';
+import { createPassivesService, passiveRecord } from '../../public/src/analysis/passives.js';
+import * as pn from '../../public/src/analysis/passive-names.js';
 
 const root = resolve(dirname(fileURLToPath(import.meta.url)), '../..');
 const results = [];
@@ -245,6 +248,198 @@ function loadExample(name) {
   for (let v = 0; v < p.length; v += 3) worst = Math.max(worst, Math.abs(Math.hypot(p[v] - 12, p[v + 1] - 12, p[v + 2] - 12) - 9));
   assert.ok(worst < 0.1, `iso vertices off the sphere by ${worst}`);
   record('iso-surface sphere area (cells^2)', area, 4 * Math.PI * 81, 0.05);
+}
+
+// ---- generality: names never matter ---------------------------------------------------------------
+{
+  assert.equal(em.coilKindOf('xfmr'), 'transformer');
+  assert.equal(em.coilKindOf('IND_SYM'), 'inductor');
+  assert.equal(em.coilKindOf('mos'), null);
+  assert.equal(em.coilKindOf('indexer'), null);
+  assert.equal(em.coilKindOf('loop', { inductor: ['loop'] }), 'inductor');
+  assert.equal(em.layerConductivity({ name: 'X1', electrical: { material: 'Al' } }).source, 'material');
+  assert.equal(em.layerConductivity({ name: 'X1', electrical: { material: 'Al' } }).material, 'aluminium');
+  assert.equal(em.layerConductivity({ name: 'AP' }).source, 'name', 'name guess is the last resort and flagged');
+  assert.equal(em.layerConductivity({ name: 'AP', electrical: { material: 'copper' } }).material, 'copper');
+  // The octagon example with every layer renamed recognises the same coil.
+  const example = loadExample('octagon-inductor.json');
+  const rename = new Map(example.layers.map((layer, i) => [layer.name, `Q${7 - i}X`]));
+  const layers = example.layers.map((layer) => ({ ...layer, name: rename.get(layer.name),
+    lowerLayer: layer.lowerLayer && rename.get(layer.lowerLayer), upperLayer: layer.upperLayer && rename.get(layer.upperLayer) }));
+  const shapes = example.shapes.map((shape) => ({ ...shape, layer: rename.get(shape.layer) }));
+  const pins = example.pins.map((pin) => ({ ...pin, layer: rename.get(pin.layer) }));
+  const renamed = em.recognizeCoils({ shapes, layers, pins });
+  const original = em.recognizeCoils({ shapes: example.shapes, layers: example.layers, pins: example.pins });
+  assert.deepEqual(renamed.map((c) => c.shapeIndices.slice().sort()), original.map((c) => c.shapeIndices.slice().sort()));
+  // Stacked transformer on an unusual stack: same windings from the heuristic and from the 'xfmr' device kind.
+  const xf = loadExample('stacked-transformer.json');
+  xf.layers.forEach((layer, i) => { layer.electrical = xf.data.layers[i].electrical || {}; });
+  const devices = Object.entries(xf.data.deviceScopes).map(([hierPath, scope]) => ({ hierPath, kind: scope.kind }));
+  const heuristic = em.recognizeCoils({ shapes: xf.shapes, layers: xf.layers, pins: xf.pins });
+  const declared = em.recognizeCoils({ shapes: xf.shapes, layers: xf.layers, pins: xf.pins, devices });
+  assert.equal(heuristic.length, 2);
+  assert.deepEqual(declared.map((c) => [c.source, c.kind]), [['device', 'transformer'], ['device', 'transformer']]);
+  assert.deepEqual(declared.map((c) => c.ports.map((p) => p.name).sort().join()).sort(), ['P1,P2', 'S1,S2']);
+  assert.deepEqual(heuristic.map((c) => c.shapeIndices.slice().sort()).sort(), declared.map((c) => c.shapeIndices.slice().sort()).sort());
+  assert.equal(em.skinTable(xf.layers, 5e9)[0].sigmaSource, 'material');
+
+  // ---- field regions: isolated coils get their own block, coupled ones merge -----------------------
+  const coil = (x, size = 100) => ({ bbox: { min: [x, 0], max: [x + size, size] }, outerUm: size });
+  assert.equal(em.fieldRegions([coil(0), coil(150)]).length, 1, 'neighbours whose expanded boxes meet merge');
+  assert.equal(em.fieldRegions([coil(0), coil(1000)]).length, 2, 'distant coils stay separate');
+  assert.equal(em.fieldRegions([coil(0), coil(1000)], { k: 10 })[0].factor, 2, 'k is capped');
+  const region = em.fieldRegions([coil(0)], { k: 0.5 })[0];
+  assert.deepEqual(region.bbox, { min: [-50, -50], max: [150, 150] });
+
+  // ---- passives service -------------------------------------------------------------------------
+  const record = passiveRecord({ ...declared[0], key: 'k1' }, xf.layers);
+  assert.equal(record.kind, 'transformer');
+  assert.equal(record.source, 'device');
+  assert.deepEqual(record.zUm, [2.0, 9.2]);
+  assert.ok(record.ports.every((port) => port.at && Number.isFinite(port.at.x)));
+  assert.ok(record.ports.some((port) => port.pin?.name === 'P1'));
+  const service = createPassivesService(async () => declared, () => xf.layers);
+  assert.equal((await service.list()).length, 2);
+  assert.equal((await service.containing(declared[1].shapeIndices[0])).ports.map((p) => p.name).sort().join(), 'S1,S2');
+  assert.equal(await service.containing(-5), null);
+}
+
+// ---- keep-out check (octagon: guard ring and lead flags; twin coils: neighbours) -------------------------
+{
+  for (const name of ['octagon-inductor.json', 'twin-coils.json']) {
+    const example = loadExample(name);
+    const coils = em.recognizeCoils({ shapes: example.shapes, layers: example.layers, pins: example.pins });
+    const regions = em.fieldRegions(coils).map((block) => {
+      const members = block.members.map((i) => coils[i]);
+      const spec = em.volumeSpec(block.bbox, { nx: 24, ny: 24, nz: 12, zCenterUm: 5.6, zHalfUm: 60, expand: 0 });
+      const fields = members.map((member) => {
+        const own = example.shapes.filter((shape) => member.shapeIndices.includes(shape.index));
+        const result = em.analyzeCoil(own, example.layers, member.ports, { targetUnknowns: 6000, computeInductance: false });
+        return em.fieldVolume(em.volumeElements(result.cells, spec), spec);
+      });
+      return { spec, magnitude: em.combineMagnitude(fields, members.map(() => 1), members.map(() => 0)) };
+    });
+    const peak = Math.max(...regions.map((r) => em.percentile(r.magnitude, 0.995)));
+    const coilShapes = example.shapes.filter((shape) => coils.some((c) => c.shapeIndices.includes(shape.index)));
+    const thresholdT = resolveThresholdT({ kind: 'dB', value: 40 }, peak);
+    assert.ok(Math.abs(thresholdT / peak - 0.01) < 1e-9);
+    assert.ok(Math.abs(resolveThresholdT({ kind: 'A/m', value: 1000 }, peak) - 1000 * em.MU0) < 1e-15);
+    const base = { regions, shapes: example.shapes, layers: example.layers, coilShapes, coils, thresholdT };
+    const result = keepOutCheck(base);
+    assert.ok(result.entries.length >= 1 && result.checked >= result.entries.length);
+    assert.ok(result.entries.every((e) => e.maxB >= thresholdT && e.indices.every((i) => !coilShapes.some((c) => c.index === i))));
+    assert.ok(result.entries.every((e, i, all) => i === 0 || all[i - 1].maxB >= e.maxB), 'sorted by |B|');
+    if (name === 'octagon-inductor.json') {
+      const guard = result.entries.find((e) => e.scope === 'OCT_IND/GUARD');
+      assert.ok(guard && guard.flags.includes('guard-ring'), JSON.stringify(result.entries.map((e) => [e.scope, e.flags])));
+      assert.equal(keepOutCheck({ ...base, filters: { ignoreGuardRings: true } }).entries.length, result.entries.length - 1);
+    } else {
+      const byNet = keepOutCheck({ ...base, groupBy: 'net' });
+      assert.ok(byNet.entries.some((e) => e.kind === 'net' && e.scope === 'VBIAS'), JSON.stringify(byNet.entries.map((e) => e.scope)));
+      const csv = keepOutCsv(byNet, { unit: 'uT', context: { layout: 'twin' } });
+      assert.ok(csv.startsWith('# layout: twin\n# threshold_uT:') && csv.split('\n').length >= byNet.entries.length + 3);
+      assert.equal(JSON.parse(keepOutJson(byNet)).entries.length, byNet.entries.length);
+      assert.equal(keepOutCheck({ ...base, filters: { search: 'zzz' } }).entries.length, 0);
+    }
+  }
+  // Active-device filter on the stacked transformer: the 'mos' block counts, the bias line does not.
+  {
+    const xf = loadExample('stacked-transformer.json');
+    const devices = Object.entries(xf.data.deviceScopes).map(([hierPath, scope]) => ({ hierPath, kind: scope.kind }));
+    const coils = em.recognizeCoils({ shapes: xf.shapes, layers: xf.layers, pins: xf.pins, devices });
+    const block = em.fieldRegions(coils)[0];
+    const spec = em.volumeSpec(block.bbox, { nx: 24, ny: 24, nz: 12, zCenterUm: 7, zHalfUm: 60, expand: 0 });
+    const fields = coils.map((coil) => {
+      const own = xf.shapes.filter((shape) => coil.shapeIndices.includes(shape.index));
+      const result = em.analyzeCoil(own, xf.layers, coil.ports, { targetUnknowns: 6000, computeInductance: false });
+      return em.fieldVolume(em.volumeElements(result.cells, spec), spec);
+    });
+    const magnitude = em.combineMagnitude(fields, [1, 1], [0, 0]);
+    const coilShapes = xf.shapes.filter((shape) => coils.some((c) => c.shapeIndices.includes(shape.index)));
+    const base = { regions: [{ spec, magnitude }], shapes: xf.shapes, layers: xf.layers, coilShapes, coils, devices, thresholdT: 0 };
+    const all = keepOutCheck(base).entries;
+    const active = keepOutCheck({ ...base, filters: { activeOnly: true } }).entries;
+    assert.ok(all.some((e) => e.scope === 'RF_DEMO/BIAS') && all.some((e) => e.scope === 'RF_DEMO/AMP'), JSON.stringify(all.map((e) => e.scope)));
+    assert.deepEqual(active.map((e) => e.scope), ['RF_DEMO/AMP']);
+    assert.equal(keepOutCheck({ ...base, groupBy: 'device' }).entries.find((e) => e.kind === 'device')?.deviceKind, 'mos');
+    assert.ok(keepOutCheck({ ...base, filters: { layers: ['GP'] } }).entries.every((e) => e.layers.join() === 'GP'));
+  }
+  const points = shapeSamplePoints({ bbox: { min: [0, 0], max: [10, 2] }, footprints: [[[0, 0], [10, 0], [10, 2], [0, 2]]] });
+  assert.ok(points.length >= 9 && points.some(([x, y]) => x === 10 && y === 2), 'corners are sampled');
+}
+
+// ---- passives by name ---------------------------------------------------------------------------------------
+{
+  assert.deepEqual(pn.nameTokens('IND_TANK2'), ['ind', 'tank', '2']);
+  assert.deepEqual(pn.nameTokens('XFMRCore'), ['xfmr', 'core']);
+  assert.deepEqual(pn.nameTokens('octagonalInductor'), ['octagonal', 'inductor']);
+  for (const name of ['inductor', 'IND_TANK', 'ind_tail3', 'SpiralInd', 'COIL_A', 'Stacked_Transformer', 'xfmer', 'BALUN2', 'Passive_TOP', 'L_TANK', 'octagonalInductor', 'differential_inductor', 'coplanar_transformer']) {
+    assert.ok(pn.passiveNameMatch(name, pn.DEFAULT_PASSIVE_PATTERNS), `${name} should match`);
+  }
+  for (const name of ['index_reg', 'BIND_CELL', 'windmill', 'window', 'kind', 'Indicator', 'COILS', 'seal_ring', 'mos']) {
+    assert.equal(pn.passiveNameMatch(name, pn.DEFAULT_PASSIVE_PATTERNS), null, `${name} must not match`);
+  }
+  assert.equal(pn.passiveKind(['RF_XFMR_1'], pn.DEFAULT_PASSIVE_PATTERNS), 'transformer');
+  assert.equal(pn.passiveKind(['L_TANK'], pn.DEFAULT_PASSIVE_PATTERNS), 'inductor');
+  const table = pn.parsePassivePatterns('coil LX_* !COIL_TEST*\ntransformer: trafo');
+  assert.deepEqual(table, { include: ['coil', 'LX_*'], exclude: ['COIL_TEST*'], transformer: ['trafo'] });
+  assert.ok(pn.passiveNameMatch('lx_main', table) && !pn.passiveNameMatch('COIL_TEST2', table) && pn.passiveNameMatch('my_coil', table));
+  assert.deepEqual(pn.parsePassivePatterns(pn.formatPassivePatterns(table)), table);
+
+  const run = (name, mutate = (d) => d, manual = []) => {
+    const example = loadExample(name);
+    mutate(example);
+    example.layers.forEach((layer, i) => { layer.electrical = example.data.layers[i]?.electrical || {}; });
+    const modules = pn.passiveModules({ instances: example.data.instances, deviceScopes: example.data.deviceScopes, topCell: example.data.cell, manual });
+    const inside = (path, m) => m.hierPath === '' || path === m.hierPath || String(path || '').startsWith(`${m.hierPath}/`);
+    const result = pn.passiveCoils(modules, (m) => example.shapes.filter((s) => inside(s.hierPath, m)), (m) => example.pins.filter((p) => inside(p.hierPath, m)), example.layers);
+    return { modules, ...result };
+  };
+  const ports = (coil) => coil.ports.map((p) => p.name).sort().join();
+  // Whole layout = one passive (top cell name); the guard ring is a shield.
+  let r = run('octagon-inductor.json');
+  assert.deepEqual(r.modules.map((m) => [m.hierPath, m.source]), [['', 'name']]);
+  assert.deepEqual(r.coils.map(ports), ['P1,P2']);
+  assert.equal(r.coils[0].shapeIndices.length, 6);
+  assert.ok(r.others.length >= 1 && r.others.every((o) => o.role !== undefined));
+  // Two modules by instance names; the look-alike NEIGHBOURS module is not one.
+  r = run('twin-coils.json');
+  assert.deepEqual(r.modules.map((m) => m.hierPath).sort(), ['TWIN_COILS/COIL_A', 'TWIN_COILS/COIL_B']);
+  assert.deepEqual(r.coils.map(ports).sort(), ['A1,A2', 'B1,B2']);
+  // Device kind 'xfmr': two windings of one transformer.
+  r = run('stacked-transformer.json');
+  assert.deepEqual(r.modules.map((m) => [m.hierPath, m.kind, m.source]), [['RF_DEMO/XF', 'transformer', 'device']]);
+  assert.deepEqual(r.coils.map((c) => [c.kind, ports(c)]).sort(), [['transformer', 'P1,P2'], ['transformer', 'S1,S2']]);
+  // Long leads: the leads belong to the winding, the tap pins at their ends are the ports.
+  r = run('inductor-long-leads.json');
+  assert.deepEqual(r.coils.map(ports), ['P1,P2']);
+  assert.equal(r.coils[0].shapeIndices.length, 8);
+  // Coil in a circuit: P/N are the ports (VDD is a tap), the guard ring has one pin, the shield fingers none;
+  // the amplifier, the seal ring and the look-alike names are not passives.
+  r = run('coil-in-circuit.json');
+  assert.deepEqual(r.modules.map((m) => m.hierPath), ['RX_DEMO/TANK0']);
+  assert.deepEqual(r.coils.map(ports), ['N,P']);
+  assert.ok(r.coils[0].extraPins.some((p) => p.name === 'VDD'), 'the centre tap is listed as an extra pin');
+  assert.equal(r.others.filter((o) => o.role === 'single-pin').length, 1);
+  assert.equal(r.others.filter((o) => o.role === 'shield').length, 16);
+  // No pins at all: the conductor on the module's thickest metal is the winding, its ports guessed.
+  r = run('coil-in-circuit.json', (e) => { e.pins = []; });
+  assert.equal(r.coils.length, 1);
+  assert.ok(r.coils[0].portsGuessed && r.coils[0].ports.every((p) => p.source === 'auto'));
+  assert.ok(r.coils[0].layers.includes('M6') && r.others.every((o) => o.role === 'shield'));
+  // Nothing named like a passive: no module at all.
+  r = run('hierarchy-demo.json');
+  assert.equal(r.modules.length, 0);
+  // Manual list: excluding a matched module, adding one, a user module inside a matched one replaces it.
+  r = run('twin-coils.json', undefined, [{ type: 'exclude', hierPath: 'TWIN_COILS/COIL_B' }, { type: 'module', hierPath: 'TWIN_COILS/NEIGHBOURS', kind: 'inductor' }]);
+  assert.deepEqual(r.modules.map((m) => [m.hierPath, m.source]).sort(), [['TWIN_COILS/COIL_A', 'name'], ['TWIN_COILS/NEIGHBOURS', 'user']]);
+  r = run('octagon-inductor.json', undefined, [{ type: 'module', hierPath: 'OCT_IND/SPIRAL', kind: 'transformer' }]);
+  assert.deepEqual(r.modules.map((m) => [m.hierPath, m.kind, m.source]), [['OCT_IND/SPIRAL', 'transformer', 'user']]);
+  // Patterns from a profile-style table.
+  const custom = pn.passiveModules({ instances: [{ hierPath: 'T/LX_MAIN', master: { cell: 'BLOCK7' } }, { hierPath: 'T/COIL_TEST1', master: { cell: 'X' } }], topCell: 'T', patterns: table });
+  assert.deepEqual(custom.map((m) => m.hierPath), ['T/LX_MAIN']);
+  // Passives record carries the 'name' source.
+  assert.equal(passiveRecord({ ...run('twin-coils.json').coils[0], key: 'k' }, loadExample('twin-coils.json').layers).source, 'name');
 }
 
 // ---- the extension modules load without a DOM ---------------------------------------------

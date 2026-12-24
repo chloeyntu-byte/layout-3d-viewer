@@ -1010,6 +1010,14 @@ class GdstkImporter(object):
             return mapped.strip(), True
         if isinstance(mapped, dict) and str(mapped.get("name") or "").strip():
             return str(mapped["name"]).strip(), True
+        # Optional profile hint: text/pin-purpose layers that name nets of a drawn layer
+        # (electricalExtras.textLayers = {"250/0": "M6"}). Only labels are affected.
+        extras = (self.technology or {}).get("electricalExtras")
+        text_layers = extras.get("textLayers") if isinstance(extras, dict) else None
+        if isinstance(text_layers, dict):
+            target = text_layers.get("%d/%d" % (layer_number, datatype))
+            if isinstance(target, str) and target.strip():
+                return target.strip(), True
         return "%d/%d" % (layer_number, datatype), False
 
     def emit_labels(self, cell, path, transform):

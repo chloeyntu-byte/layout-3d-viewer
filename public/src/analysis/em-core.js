@@ -17,7 +17,38 @@
 
 export const MU0 = 4e-7 * Math.PI;
 // Generic textbook bulk values, not process data.
-export const TEXTBOOK_CONDUCTIVITY = Object.freeze({ copper: 5.8e7, aluminium: 3.5e7 });
+export const TEXTBOOK_CONDUCTIVITY = Object.freeze({
+  copper: 5.8e7, aluminium: 3.5e7, tungsten: 1.8e7, gold: 4.1e7, silver: 6.3e7, cobalt: 1.6e7, ruthenium: 1.4e7,
+});
+const MATERIAL_ALIASES = Object.freeze({ cu: 'copper', al: 'aluminium', aluminum: 'aluminium', w: 'tungsten', au: 'gold', ag: 'silver', co: 'cobalt', ru: 'ruthenium' });
+
+// Material name from a layer's free-form `electrical.material` (null when unknown).
+export function layerMaterial(layer) {
+  const raw = String(layer?.electrical?.material || '').trim().toLowerCase();
+  if (!raw) return null;
+  const name = MATERIAL_ALIASES[raw] || raw;
+  return TEXTBOOK_CONDUCTIVITY[name] ? name : null;
+}
+
+// Device kinds (from deviceScopes or user patterns) that mean a coil. Configurable.
+export const DEFAULT_DEVICE_SYNONYMS = Object.freeze({
+  inductor: ['inductor', 'ind', 'spiral', 'coil', 'symind'],
+  transformer: ['transformer', 'xfmr', 'trafo', 'balun'],
+});
+
+// 'inductor' | 'transformer' | null for a device kind string (case-insensitive,
+// exact synonym or synonym followed by digits/underscore, e.g. 'ind_sym', 'xfmr2').
+export function coilKindOf(kind, synonyms = DEFAULT_DEVICE_SYNONYMS) {
+  const value = String(kind || '').trim().toLowerCase();
+  if (!value) return null;
+  for (const [target, words] of Object.entries(synonyms || {})) {
+    for (const word of words || []) {
+      const w = String(word).toLowerCase();
+      if (value === w || new RegExp(`^${w.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}[0-9_-]`).test(value)) return target;
+    }
+  }
+  return null;
+}
 // Mean of 1/r over two points drawn uniformly from a unit square.
 const SQUARE_MEAN_INVERSE_DISTANCE = 2.9732;
 // Biot-Savart prefactor with lengths in um, current moments in A*um -> tesla.
@@ -66,7 +97,9 @@ export function layerThicknessUm(layer) {
 }
 
 // Conductivity of one stack layer: user override > profile conductivity >
-// derived from sheet resistance > textbook value chosen from the layer name.
+// derived from sheet resistance > textbook value of `electrical.material` >
+// textbook value guessed from the layer name (last resort, flagged 'name') >
+// copper. Only the first three are process data; the rest are 'assumed'.
 export function layerConductivity(layer, overrides = {}) {
   const name = String(layer?.name || '');
   const override = Number(overrides?.[name]);
@@ -79,11 +112,10 @@ export function layerConductivity(layer, overrides = {}) {
   if (sheet > 0 && thickness > 0) {
     return { sigma: 1 / (sheet * thickness * 1e-6), source: 'sheet', assumed: false, material: 'profile' };
   }
-  const aluminium = looksLikeAluminium(name);
-  return {
-    sigma: aluminium ? TEXTBOOK_CONDUCTIVITY.aluminium : TEXTBOOK_CONDUCTIVITY.copper,
-    source: 'assumed', assumed: true, material: aluminium ? 'aluminium' : 'copper',
-  };
+  const material = layerMaterial(layer);
+  if (material) return { sigma: TEXTBOOK_CONDUCTIVITY[material], source: 'material', assumed: true, material };
+  if (looksLikeAluminium(name)) return { sigma: TEXTBOOK_CONDUCTIVITY.aluminium, source: 'name', assumed: true, material: 'aluminium' };
+  return { sigma: TEXTBOOK_CONDUCTIVITY.copper, source: 'assumed', assumed: true, material: 'copper' };
 }
 
 function layerSemantic(layer) {
@@ -1347,7 +1379,7 @@ function scoreCoil(stats, thicknessRatio = 1) {
   return { confidence: Math.max(0, Math.min(1, score)), reasons };
 }
 
-function pinsForShapes(shapes, pins) {
+export function pinsForShapes(shapes, pins) {
   const result = [];
   for (const pin of pins || []) {
     const box = pinBox(pin);
@@ -1358,7 +1390,7 @@ function pinsForShapes(shapes, pins) {
     const hit = shapes.some((shape) => (!layer || upperName(shape.layer) === layer)
       && bboxOverlap(shapeBBox(shape), box) && (pointInRings(shapeRings(shape), cx, cy)
         || shapesTouch(shape, { footprints: [[[box.min[0], box.min[1]], [box.max[0], box.min[1]], [box.max[0], box.max[1]], [box.min[0], box.max[1]]]] })));
-    if (hit) result.push({ name: pin.name || pin.terminal || 'pin', layer: pin.layer, bbox: box, netKey: pin.netKey, source: 'pin' });
+    if (hit) result.push({ name: pin.name || pin.terminal || 'pin', layer: pin.layer, bbox: box, netKey: pin.netKey, hierPath: pin.hierPath || '', source: 'pin' });
   }
   return result;
 }
@@ -1416,7 +1448,7 @@ export function describeCoil(shapes, layers, pins, { source = 'heuristic', label
 // `onProgress(done, total)` is called while the heuristic groups are scored.
 // Groups are screened on a coarse raster first; only those that could still
 // reach `minConfidence` get the full analysis.
-export function recognizeCoils({ shapes, layers, devices = [], pins = [], topMetals = 3, minSizeUm = 15, minConfidence = 0.5, onProgress = null } = {}) {
+export function recognizeCoils({ shapes, layers, devices = [], pins = [], topMetals = 3, minSizeUm = 15, minConfidence = 0.5, onProgress = null, synonyms = DEFAULT_DEVICE_SYNONYMS } = {}) {
   const byName = layerMap(layers);
   const conductor = (shape) => {
     const layer = byName.get(upperName(shape.layer));
@@ -1424,7 +1456,7 @@ export function recognizeCoils({ shapes, layers, devices = [], pins = [], topMet
   };
   const coils = [];
   const claimed = new Set();
-  const inductive = (devices || []).filter((d) => /inductor|transformer|balun|coil/i.test(String(d.kind || '')));
+  const inductive = (devices || []).filter((d) => coilKindOf(d.kind, synonyms));
   for (const device of inductive) {
     const path = String(device.hierPath || '');
     const own = shapes.filter((s) => conductor(s) && (s.hierPath === path || String(s.hierPath || '').startsWith(`${path}/`)));
@@ -1435,7 +1467,7 @@ export function recognizeCoils({ shapes, layers, devices = [], pins = [], topMet
     components.filter((group) => size(group) >= 0.3 * largest).forEach((group, k) => {
       const coil = describeCoil(group, layers, pins, { source: 'device', label: `${path}${components.length > 1 ? ` #${k + 1}` : ''}` });
       if (!coil) return;
-      coil.kind = String(device.kind);
+      coil.kind = coilKindOf(device.kind, synonyms) || 'coil';
       coils.push(coil);
       group.forEach((s) => claimed.add(s.index));
     });
@@ -1591,4 +1623,41 @@ export function unpackShapes({ meta, coords, layers, groups }) {
     shapes.push({ index, layer, hierPath: group, bbox, footprints, ...(holes.length ? { holes } : {}) });
   }
   return shapes;
+}
+
+// ---------------------------------------------------------------------------
+// Field regions: one block per isolated coil, coupled coils merged
+// ---------------------------------------------------------------------------
+
+export function expandedBox(bbox, padUm) {
+  return { min: [bbox.min[0] - padUm, bbox.min[1] - padUm], max: [bbox.max[0] + padUm, bbox.max[1] + padUm] };
+}
+
+// coils: [{ bbox, outerUm }] -> [{ members: [indices], bbox (expanded union), padUm }].
+// Each coil's region is its bbox grown by k x its outer size (k clamped to
+// 0.5..2); regions that intersect are merged (transitively) and get one volume.
+export function fieldRegions(coils, { k = 1 } = {}) {
+  const factor = Math.min(2, Math.max(0.5, Number(k) || 1));
+  const boxes = coils.map((coil) => {
+    const size = Math.max(coil.outerUm || 0, coil.bbox.max[0] - coil.bbox.min[0], coil.bbox.max[1] - coil.bbox.min[1]);
+    return { pad: factor * size, box: expandedBox(coil.bbox, factor * size) };
+  });
+  const parent = coils.map((_, i) => i);
+  const find = (i) => { while (parent[i] !== i) { parent[i] = parent[parent[i]]; i = parent[i]; } return i; };
+  for (let i = 0; i < coils.length; i += 1) for (let j = i + 1; j < coils.length; j += 1) {
+    if (bboxOverlap(boxes[i].box, boxes[j].box)) parent[find(i)] = find(j);
+  }
+  const groups = new Map();
+  coils.forEach((_, i) => { const r = find(i); if (!groups.has(r)) groups.set(r, []); groups.get(r).push(i); });
+  return [...groups.values()].map((members) => {
+    const bbox = { min: [Infinity, Infinity], max: [-Infinity, -Infinity] };
+    let padUm = 0;
+    for (const i of members) {
+      const b = boxes[i].box;
+      bbox.min[0] = Math.min(bbox.min[0], b.min[0]); bbox.min[1] = Math.min(bbox.min[1], b.min[1]);
+      bbox.max[0] = Math.max(bbox.max[0], b.max[0]); bbox.max[1] = Math.max(bbox.max[1], b.max[1]);
+      padUm = Math.max(padUm, boxes[i].pad);
+    }
+    return { members, bbox, padUm, factor };
+  });
 }

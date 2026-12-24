@@ -238,6 +238,12 @@ Configuration priority is: command line -> `VL3D_*` environment -> user XDG conf
 - **Cause:** A mounted extension directory is missing, has no valid vl3d-extension.json, escapes its directory, declares an unsupported apiVersion, or repeats an id that is already mounted.
 - **Recommended action:** Fix the reported manifest field or path, then restart `vl3d web --extension DIR`; other extensions and the viewer keep working.
 
+### VL3D-E2025 (E2025) - Excitation document is invalid
+
+- **Severity:** error
+- **Cause:** An excitation document (vl3d.excitation.v1) has a missing, mistyped or out-of-range field; the error names the field path.
+- **Recommended action:** Correct the named field (see docs/EXCITATION.md) and load the document again; the previous excitation stays in effect.
+
 ## VL3D-E3xxx - OpenAccess
 
 ### VL3D-E3001 (E3001) - OA loading is disabled

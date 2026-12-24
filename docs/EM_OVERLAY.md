@@ -20,17 +20,25 @@ Tests: `tests/backend/test_em_core.mjs`.
 
 ## Using it
 
-Open the **EM field · skin depth** panel (or press the **EM** toolbar button).
+Choose **Analysis ▾ → Skin depth & magnetic field** in the view toolbar (or
+open the viewer with `?mode=em-field`; `?em=1` is an alias). It is one of the
+analysis modes: at most one is active, **Off** returns to the plain view. Its
+panel appears in the inspector while the mode is on.
 
 * **Frequency** — number + unit, a log slider (1 MHz–200 GHz) and presets.
   Changing it updates the skin-depth table, labels and cross-sections at once;
   the field shape does not depend on frequency (magnetostatic) unless *Edge
   crowding* is on.
-* **Passive devices** — detected coils with their source (`device`,
-  `heuristic`, `selection`) and confidence (hover for the reasons). Each coil
-  has two ports (pins on the coil, or the two ends of its longest conductor
-  path), a current and a phase. **Use selection** turns the selected module,
-  net or physical-trace result into a coil.
+* **Passive devices** — the passive modules found by name (see *Recognition*)
+  and those added by hand, each with its source (`name`, `device`, `user`),
+  kind (inductor/transformer, editable) and **Remove**; under each module its
+  windings with two ports, a current and a phase, and its conductors without
+  pins (shields, guard rings; **Treat as coil** promotes one). **Add passive
+  from selection** adds the selected modules (or the selected net / trace
+  result as a coil conductor). **Export list** / **Import list** save and load
+  the manual list; **Guess from geometry (experimental)** lists winding-like
+  conductors to confirm. The line above the list shows where the drive comes
+  from (see *Excitation* below).
 * **Display** — *Shells* (default: three translucent iso-surfaces spread over
   the display range below the peak), *Volume* (a 3-D texture drawn as a stack
   of depth-tested slices, colour and opacity by log |B|) or *Slice* (a
@@ -42,35 +50,150 @@ Open the **EM field · skin depth** panel (or press the **EM** toolbar button).
 * **Skin depth by layer** — t, σ (editable; `*` marks textbook values), δ,
   t/δ and R_ac/R_dc for every metal layer, plus true-aspect cross-sections of
   the coil's traces with the skin layer shaded.
-* **In the strong-field zone** — shapes that are not part of the coils and see
-  more than the chosen level (dB below the peak), grouped by module/net.
-  **Highlight all** colours them by |B| (dimming the rest), **Show** does that
-  for one group and selects its module.
+* **Keep-out check** — modules, devices or nets inside the field regions above a
+  |B| threshold (see below), with locate and export.
+* **Region** — how far around each coil the field is computed and shown.
 * Clicking geometry (or the slice plane in *Slice* mode) places a probe label
   with |B| at that point (computed exactly from the current elements).
 
-The overlay starts switched off. The on/off state is remembered per browser
-(`api.storage`); add `em=1` to the viewer URL to switch it on for that page
-(`em=0` to keep it off). While it is off the extension does no work that
-grows with the layout: no coil recognition on load, no pick or per-frame
-listeners, nothing drawn.
+The mode is Off after every load (the last mode is not restored). The
+extension is declared *lazy* in `public/src/extensions/index.js`: its module
+is not even imported until the mode is switched on or another extension asks
+for the `passives` service. While the mode is off it has no listeners, no
+objects and does no work that grows with the layout; switching it off
+removes everything it created.
 
-Coil recognition runs the first time the overlay is switched on for a layout
-(button, checkbox, `em=1` or the remembered state) and is cached per layout
-key (**Re-detect** repeats it). The page collects candidate shapes from
-`layout.viewData()` in slices of at most ~20 ms (top three metal layers and
-the vias between them, plus every conductor under a device declared as an
-inductor/transformer), packs them into typed arrays and recognises them in a
-Web Worker; the panel shows progress, and switching the overlay off or
-loading another layout cancels it. Groups are screened on a coarse raster and
-only promising ones get the full analysis and port search. On the synthetic
-one-million-shape stress layout recognition takes well under a second and no
-main-thread slice exceeds the budget.
+### Excitation
 
-To try it, open `examples/octagon-inductor.json` (an inductor with a guard
-ring) or `examples/twin-coils.json` (two coils; set one phase to 180° to see a
-figure-8 cancel its far field) with **Load → Layout file · browser JSON**, or
-`Local file path` on the machine that runs VL3D.
+The coil currents come from the shared excitation document
+(`api.excitation`, schema `vl3d.excitation.v1`, see
+[EXCITATION.md](EXCITATION.md)): terminals that sit on a coil's conductors
+(found with `excitation.forNet(coil shapes)`) and are located by `pin`, `at` or
+`shapeIndex` are mapped to the nearest coil port; the terminal with positive
+current is the input, its |current| and phase drive the coil. A terminal known
+only by its net, or one with a voltage but no current, is listed as a note and
+the coil keeps its ports. Without a document each coil gets the default: 1 A
+in at one port and out at the other, phase 0 (in phase for the windings of a
+transformer; change the phase in the panel). The panel shows the source
+(*default*, *file*, *simulation* or *user*); currents, phases and ports
+changed in the panel are written back to the document with source *user*
+(terminals of other conductors are kept), and every `excitation:changed`
+recomputes. A `frequencyHz` in the document sets the skin-depth frequency.
+
+### Recognition
+
+Passives are found **by name**, not by guessing from geometry:
+
+1. **Which modules.** A module is a passive when its `deviceScopes` kind, its
+   instance name or its master cell name matches the name table; the top cell
+   name counts too (a layout that *is* one inductor). Names are split into
+   word tokens at underscores, digits and camelCase boundaries and compared
+   case-insensitively, so `IND_TANK2`, `SpiralInd`, `octagonalInductor` and
+   `Stacked_Transformer` match while `index_reg`, `BIND_CELL`, `windmill` or
+   `Indicator` do not. The outermost matching module is used (a matched module
+   covers its sub-modules).
+2. **The name table** — built-in generic words `inductor ind spiral coil xfmr
+   xfmer transformer balun passive tank`; a match is a *transformer* when a
+   name contains `xfmr`, `xfmer`, `transformer` or `balun`, otherwise an
+   *inductor* (editable per module). The table can be replaced: in the panel
+   (*Name patterns and layers*, remembered in this browser) or in the layer
+   profile as `electricalExtras.passivePatterns` (a string in the panel's
+   syntax or `{ include, exclude, transformer }`); the panel wins over the
+   profile, the profile over the built-in words. Syntax: plain words match
+   whole tokens; patterns with `*`, `?` or other punctuation are globs over
+   the whole name (`L_TANK*`); `!pattern` excludes; a line
+   `transformer: …` lists the transformer words.
+3. **Windings.** Inside a matched module, its shapes on metal and via layers
+   (all of them by default; untick layers in the panel) are split into
+   connected conductor groups. A group touching two or more of the module's
+   pins is a winding; its ports are the two pins farthest apart along the
+   conductor, the others are taps (pick other ports in the panel). Groups
+   without pins are treated as shields or guard rings (not driven, left out of
+   the keep-out list by default), groups with one pin are listed but not
+   driven. Two or more windings make the module a transformer. When no group
+   carries two pins (typically a stream import without pins), each group of
+   at least 30 % of the largest size that uses the module's thickest metal is
+   a winding with its ports *guessed* at the two ends of its longest
+   conductor path (marked "ports guessed").
+4. **Manual list** (per layout key, in this browser): modules added with **Add
+   passive from selection** (they replace any name match around them), removed
+   matches, kind changes, nets / trace results / promoted groups used as coil
+   conductors. Manual entries win over the name rules for the same module.
+   **Export list** writes `vl3d.em-passives.v1` JSON (`items`, plus the edited
+   name table when there is one); **Import list** loads it back.
+5. **Geometry guess (experimental)** runs the old winding-shape heuristic over
+   the top three metals only when asked, and lists candidates that are not
+   already passives; **Add** puts one on the manual list.
+
+Name matching takes milliseconds; the conductor grouping runs only inside the
+matched modules, in a Web Worker, after their shapes are collected from
+`layout.viewData()` in slices of at most ~20 ms. Nothing is scanned when no
+module matches, and nothing runs at all until the mode is switched on (or the
+`passives` service is asked). Results are cached per layout key; **Re-detect**
+repeats them.
+
+When the layer stack has no classified metal layers (a raw import without a
+layer profile) the panel says so and asks for a profile.
+
+To try it, open with **Load → Layout file · browser JSON** (or `Local file
+path` on the machine that runs VL3D): `examples/octagon-inductor.json` (the
+top cell is the inductor; its guard ring is a shield), `examples/twin-coils.json`
+(two coil modules; set one phase to 180° to see a figure-8 cancel its far
+field), `examples/stacked-transformer.json` (device kind `xfmr`, two windings),
+`examples/inductor-long-leads.json` (long leads to tap pins) or
+`examples/coil-in-circuit.json` (a coil with a centre tap on a supply line, a
+patterned shield and a guard ring in one module, next to circuitry and
+look-alike names); the last two are generated by
+`tools/make_example_coil_fixtures.py`.
+
+### Only around the coils
+
+The field is computed, drawn, probed and checked only inside the *field
+regions*: each recognised (or selected) coil's bounding box grown by k times
+its size (k = 1 by default, 0.5–2 with the **Region** slider). Coils whose
+regions overlap (neighbours, stacked transformer windings) share one region
+and their fields are added as phasors; distant coils get separate blocks, so
+the layout between them is never covered. Outside every region the probe
+shows nothing and the keep-out check does not look. A layout without coils
+shows only the skin-depth table and a note; no 3D field object is created.
+
+### Keep-out check
+
+Set a |B| threshold (dB below the peak, µT or A/m at the current drive). Every
+shape inside the field regions that is not part of a coil is sampled at its
+corners, edge midpoints and outline vertices on the bottom, middle and top of
+its layer; shapes whose maximum reaches the threshold are grouped by module
+(instance path), device (`deviceScopes`) or net. Each entry lists the maximum
+|B|, the shape count, the shortest distance to a coil conductor, layers, nets
+and flags (`active` for transistor-like devices or poly/active layers,
+`coil-lead` for conductors touching a coil, `guard-ring` for groups that
+surround a coil centre without covering it). Filters: active devices only,
+ignore coil leads (default), ignore guard rings, only some layers, and a text
+search. **Locate** colours the entry's shapes by |B|, flies to them and labels
+the worst point; **CSV**/**JSON** download the list (schema
+`vl3d.em-keepout.v1`), **Copy** puts the CSV on the clipboard. The threshold is
+drawn in 3D as a red boundary shell and named in the colour-bar title.
+
+### Stack data
+
+Layers are used by role, never by name: metals and vias from the profile's
+classification, heights and thicknesses from the resolved stack.
+Conductivity comes from the profile (`conductivitySPerM`, or
+`sheetResistanceOhmSq`) or, when absent, from the textbook value of
+`electrical.material` (copper, aluminium, tungsten, gold, silver, cobalt,
+ruthenium); only then is aluminium guessed from a layer name token
+(`AL…`/`AP…`/`…RDL…`, shown with †), otherwise copper (shown with *).
+
+### `passives` service
+
+The extension provides the recognised coils to other extensions as
+`passives.list({ signal })` and `passives.containing(shapeIndex)` (records with
+`id, kind, confidence, source, module, portsGuessed, bbox, zUm, shapeIndices,
+ports[{ name, layer, at, bbox, pin }], layers, turns, outerUm, innerUm`).
+`source` is `name` (matched by the name table), `device` (a `deviceScopes`
+kind matched it), `user` (manual list) or `heuristic` (an accepted geometry
+guess is stored as `user`). Recognition runs on the first call if it has not
+run yet.
 
 ## Model
 
@@ -92,25 +215,15 @@ Conductivity per layer, in order of precedence: a value typed in the panel;
 5.8e7 S/m, or aluminium 3.5e7 S/m when a name token starts with `AL`/`AP` or
 contains `RDL` — shown as *assumed*.
 
-### Coil recognition
+### Geometry guess (experimental)
 
-1. Devices whose kind is inductor/transformer/balun/coil come first; each
-   connected conductor group inside the device that is at least 30 % of its
-   size is one winding (confidence ≥ 0.95).
-2. Otherwise connected components are built from the top three metal layers
-   and the vias joining them (same-layer overlap and via–metal overlap, exact
-   polygon tests). Each component is scored on a raster of its dominant layer:
-   conductor around an open centre in ≥ 75 % of 72 directions (+0.3), open
-   centre with din/dout ≥ 0.1 (+0.2), fill 3–60 % (+0.2), size ≥ 20 µm
-   (+0.15), ≥ 0.9 turns (+0.15); a loop that is closed on one layer (guard
-   ring, shield: −0.6), aspect ratio above 3 (−0.3), metal thinner than 40 %
-   of the thickest (−0.3). Components scoring ≥ 0.5 are listed.
-3. Turns = mean number of metal runs along the rays; din/dout = twice the
-   median first/last hit radius.
-4. Ports: pins that touch the coil's conductors. With more than two, the pair
-   farthest apart along the conductor wins (a centre tap lies in the middle of
-   the path). With none, the two ends of the longest conductor path (double
-   breadth-first sweep) become ports.
+The optional **Guess from geometry** scores connected components of the top
+three metals and their vias on a raster of the dominant layer: conductor
+around an open centre in ≥ 75 % of 72 directions (+0.3), open centre with
+din/dout ≥ 0.1 (+0.2), fill 3–60 % (+0.2), size ≥ 20 µm (+0.15), ≥ 0.9 turns
+(+0.15); a loop closed on one layer (−0.6), aspect ratio above 3 (−0.3), metal
+thinner than 40 % of the thickest (−0.3). Components scoring ≥ 0.5 are offered
+as candidates; nothing is added without confirmation.
 
 ### Current distribution
 
@@ -205,23 +318,29 @@ leads or underpasses and is typically quoted at ±10–20 %.
   high frequency current crowds towards inner edges of spiral turns.
 * Port injection is distributed over the port cells; external leads are not
   part of the model.
-* Recognition is heuristic when the layout has no device metadata; use
-  **Use selection** when it misses or merges something.
+* Recognition relies on names: a passive drawn in a module whose names carry
+  none of the table's words is not found until it is added with **Add passive
+  from selection** or the table is edited. Without pins the ports are guessed.
 
 ## Host API used
 
-`api.THREE`, `api.on` (`layout:loaded`, `layout:cleared`, `selection:changed`,
-`view:changed`; `pick` and `camera:motion` only while the field is shown),
-`api.layout.info/shapes/pins/devices`, `api.stack.layers/toWorld/zRange`,
-`api.selection.get/selectInstance`, `api.camera.ray`,
-`api.overlay.group/remove/shapeScalars/clearShapes/label/legend`,
-`api.requestRender`, `api.ui.panel/toolbarButton/toast/theme`,
-`api.storage.get/set`. Skin labels use multi-line text.
+`api.modes.register` (mode `em-field`, `ctx.panel`, `ctx.signal`),
+`api.services.provide('passives')`, `api.excitation.get/set/forNet` and
+`excitation:changed`, `api.THREE`, `api.on` (`view:changed`,
+`selection:changed`, `pick`, `camera:motion`, all only while the mode is on),
+`api.layout.info/viewData/shapes/pins/devices`, `api.stack.layers/toWorld/zRange`,
+`api.selection.get/selectInstance`, `api.camera.ray/flyTo`,
+`api.overlay.group/remove/shapeScalars/clearShapes/shapeLayer/label/legend`,
+`api.requestRender`, `api.ui.toast/theme`, `api.storage.get/set`. On a host
+without `api.modes` the extension falls back to a toolbar button and its own
+panel.
 
 Inside the metal stack the field volume uses `stack.toWorld`; above and below
 it the volume continues at one world unit per micrometre (true proportions)
 rather than the host's extrapolation of the exaggerated stack scale.
 
-For scripts and tests, `window.VL3D.extensions.get('em-field')` returns
-`{ session, setShowField(on), setSetting(name, value), state(), idle() }`;
-`idle()` resolves with `state()` after the current computation.
+For scripts and tests, once the extension is loaded,
+`window.VL3D.extensions.get('em-field')` returns `{ session, setShowField(on)
+(switches the mode), setSetting(name, value), setKeepOut(patch), keepOut(),
+exportKeepOut('csv'|'json'), passives, state(), idle() }`; `idle()` resolves
+with `state()` after the current computation.

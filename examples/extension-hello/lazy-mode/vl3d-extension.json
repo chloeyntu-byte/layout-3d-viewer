@@ -1,0 +1,18 @@
+{
+  "id": "hello-mode",
+  "name": "Hello analysis mode",
+  "version": "1.0.0",
+  "apiVersion": 1,
+  "entry": "mode.js",
+  "activation": "lazy",
+  "modes": [
+    {
+      "id": "hello-nets",
+      "title": "Net table (example)",
+      "description": "Nets with shape count and area in a dock; click a row to colour and fly to it",
+      "order": 90,
+      "requires": { "layout": true }
+    }
+  ],
+  "provides": ["hello.netTable"]
+}

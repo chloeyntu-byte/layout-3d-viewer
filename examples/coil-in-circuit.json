@@ -1,0 +1,2178 @@
+{
+ "schemaVersion": 2,
+ "sourceSchemaVersion": 2,
+ "units": "um",
+ "dbuPerMicron": 1000,
+ "library": "EXAMPLE_LIB",
+ "cell": "RX_DEMO",
+ "view": "layout",
+ "generatedAt": "2026-01-01T00:00:00Z",
+ "bbox": {
+  "min": [
+   -240,
+   -260
+  ],
+  "max": [
+   240,
+   160
+  ]
+ },
+ "layers": [
+  {
+   "index": 0,
+   "name": "M1",
+   "kind": "metal",
+   "semantic": "metal",
+   "routing": true,
+   "defaultVisible": true,
+   "color": "#cc9b66",
+   "z": 0.4,
+   "height": 0.3,
+   "zBottomUm": 0.4,
+   "zTopUm": 0.7,
+   "thickness": 0.3,
+   "approximate": true,
+   "shapeCount": 28
+  },
+  {
+   "index": 1,
+   "name": "M5",
+   "kind": "metal",
+   "semantic": "metal",
+   "routing": true,
+   "defaultVisible": true,
+   "color": "#c2c46b",
+   "z": 4.0,
+   "height": 0.6,
+   "zBottomUm": 4.0,
+   "zTopUm": 4.6,
+   "thickness": 0.6,
+   "approximate": true,
+   "shapeCount": 8
+  },
+  {
+   "index": 2,
+   "name": "V5",
+   "kind": "via",
+   "semantic": "via",
+   "routing": true,
+   "defaultVisible": true,
+   "color": "#8ea5c8",
+   "z": 4.6,
+   "height": 0.4,
+   "zBottomUm": 4.6,
+   "zTopUm": 5.0,
+   "thickness": 0.4,
+   "approximate": true,
+   "shapeCount": 0,
+   "lowerLayer": "M5",
+   "upperLayer": "M6",
+   "connectivitySource": "explicit"
+  },
+  {
+   "index": 3,
+   "name": "M6",
+   "kind": "metal",
+   "semantic": "metal",
+   "routing": true,
+   "defaultVisible": true,
+   "color": "#ec5aa5",
+   "z": 5.0,
+   "height": 1.2,
+   "zBottomUm": 5.0,
+   "zTopUm": 6.2,
+   "thickness": 1.2,
+   "approximate": true,
+   "shapeCount": 9
+  }
+ ],
+ "shapes": [
+  {
+   "id": 100,
+   "layer": "M6",
+   "purpose": "drawing",
+   "type": "polygon",
+   "ownerCell": "TANK0",
+   "hierPath": "RX_DEMO/TANK0",
+   "net": "TANK",
+   "bbox": {
+    "min": [
+     -60.4328,
+     -58.9683
+    ],
+    "max": [
+     60.4328,
+     60.4328
+    ]
+   },
+   "points": [
+    [
+     19.4255,
+     -51.8972
+    ],
+    [
+     50.4328,
+     -20.8899
+    ],
+    [
+     50.4328,
+     20.8899
+    ],
+    [
+     20.8899,
+     50.4328
+    ],
+    [
+     -20.8899,
+     50.4328
+    ],
+    [
+     -50.4328,
+     20.8899
+    ],
+    [
+     -50.4328,
+     -20.8899
+    ],
+    [
+     -19.4255,
+     -51.8972
+    ],
+    [
+     -26.4965,
+     -58.9683
+    ],
+    [
+     -60.4328,
+     -25.0321
+    ],
+    [
+     -60.4328,
+     25.0321
+    ],
+    [
+     -25.0321,
+     60.4328
+    ],
+    [
+     25.0321,
+     60.4328
+    ],
+    [
+     60.4328,
+     25.0321
+    ],
+    [
+     60.4328,
+     -25.0321
+    ],
+    [
+     26.4965,
+     -58.9683
+    ]
+   ]
+  },
+  {
+   "id": 101,
+   "layer": "M6",
+   "purpose": "drawing",
+   "type": "polygon",
+   "ownerCell": "TANK0",
+   "hierPath": "RX_DEMO/TANK0",
+   "net": "N",
+   "bbox": {
+    "min": [
+     -27.961,
+     -205.4328
+    ],
+    "max": [
+     -17.961,
+     -53.4328
+    ]
+   },
+   "points": [
+    [
+     -27.961,
+     -205.4328
+    ],
+    [
+     -17.961,
+     -205.4328
+    ],
+    [
+     -17.961,
+     -53.4328
+    ],
+    [
+     -27.961,
+     -53.4328
+    ]
+   ]
+  },
+  {
+   "id": 102,
+   "layer": "M6",
+   "purpose": "drawing",
+   "type": "polygon",
+   "ownerCell": "TANK0",
+   "hierPath": "RX_DEMO/TANK0",
+   "net": "P",
+   "bbox": {
+    "min": [
+     17.961,
+     -205.4328
+    ],
+    "max": [
+     27.961,
+     -53.4328
+    ]
+   },
+   "points": [
+    [
+     17.961,
+     -205.4328
+    ],
+    [
+     27.961,
+     -205.4328
+    ],
+    [
+     27.961,
+     -53.4328
+    ],
+    [
+     17.961,
+     -53.4328
+    ]
+   ]
+  },
+  {
+   "id": 103,
+   "layer": "M6",
+   "purpose": "drawing",
+   "type": "polygon",
+   "ownerCell": "TANK0",
+   "hierPath": "RX_DEMO/TANK0",
+   "net": "VDD",
+   "bbox": {
+    "min": [
+     -4,
+     58.4328
+    ],
+    "max": [
+     4,
+     105
+    ]
+   },
+   "points": [
+    [
+     -4,
+     58.4328
+    ],
+    [
+     4,
+     58.4328
+    ],
+    [
+     4,
+     105
+    ],
+    [
+     -4,
+     105
+    ]
+   ]
+  },
+  {
+   "id": 104,
+   "layer": "M6",
+   "purpose": "drawing",
+   "type": "polygon",
+   "ownerCell": "TANK0",
+   "hierPath": "RX_DEMO/TANK0",
+   "net": "VDD",
+   "bbox": {
+    "min": [
+     -180,
+     105
+    ],
+    "max": [
+     180,
+     125
+    ]
+   },
+   "points": [
+    [
+     -180,
+     105
+    ],
+    [
+     180,
+     105
+    ],
+    [
+     180,
+     125
+    ],
+    [
+     -180,
+     125
+    ]
+   ]
+  },
+  {
+   "id": 105,
+   "layer": "M1",
+   "purpose": "drawing",
+   "type": "polygon",
+   "ownerCell": "TANK0",
+   "hierPath": "RX_DEMO/TANK0",
+   "net": "",
+   "bbox": {
+    "min": [
+     11.5743,
+     1.3603
+    ],
+    "max": [
+     61.0038,
+     13.0764
+    ]
+   },
+   "points": [
+    [
+     11.5743,
+     3.3219
+    ],
+    [
+     60.6136,
+     13.0764
+    ],
+    [
+     61.0038,
+     11.1148
+    ],
+    [
+     11.9645,
+     1.3603
+    ]
+   ]
+  },
+  {
+   "id": 106,
+   "layer": "M1",
+   "purpose": "drawing",
+   "type": "polygon",
+   "ownerCell": "TANK0",
+   "hierPath": "RX_DEMO/TANK0",
+   "net": "",
+   "bbox": {
+    "min": [
+     9.4221,
+     5.8354
+    ],
+    "max": [
+     52.1067,
+     35.2768
+    ]
+   },
+   "points": [
+    [
+     9.4221,
+     7.4983
+    ],
+    [
+     50.9955,
+     35.2768
+    ],
+    [
+     52.1067,
+     33.6139
+    ],
+    [
+     10.5332,
+     5.8354
+    ]
+   ]
+  },
+  {
+   "id": 107,
+   "layer": "M1",
+   "purpose": "drawing",
+   "type": "polygon",
+   "ownerCell": "TANK0",
+   "hierPath": "RX_DEMO/TANK0",
+   "net": "",
+   "bbox": {
+    "min": [
+     5.8354,
+     9.4221
+    ],
+    "max": [
+     35.2768,
+     52.1067
+    ]
+   },
+   "points": [
+    [
+     5.8354,
+     10.5332
+    ],
+    [
+     33.6139,
+     52.1067
+    ],
+    [
+     35.2768,
+     50.9955
+    ],
+    [
+     7.4983,
+     9.4221
+    ]
+   ]
+  },
+  {
+   "id": 108,
+   "layer": "M1",
+   "purpose": "drawing",
+   "type": "polygon",
+   "ownerCell": "TANK0",
+   "hierPath": "RX_DEMO/TANK0",
+   "net": "",
+   "bbox": {
+    "min": [
+     1.3603,
+     11.5743
+    ],
+    "max": [
+     13.0764,
+     61.0038
+    ]
+   },
+   "points": [
+    [
+     1.3603,
+     11.9645
+    ],
+    [
+     11.1148,
+     61.0038
+    ],
+    [
+     13.0764,
+     60.6136
+    ],
+    [
+     3.3219,
+     11.5743
+    ]
+   ]
+  },
+  {
+   "id": 109,
+   "layer": "M1",
+   "purpose": "drawing",
+   "type": "polygon",
+   "ownerCell": "TANK0",
+   "hierPath": "RX_DEMO/TANK0",
+   "net": "",
+   "bbox": {
+    "min": [
+     -13.0764,
+     11.5743
+    ],
+    "max": [
+     -1.3603,
+     61.0038
+    ]
+   },
+   "points": [
+    [
+     -3.3219,
+     11.5743
+    ],
+    [
+     -13.0764,
+     60.6136
+    ],
+    [
+     -11.1148,
+     61.0038
+    ],
+    [
+     -1.3603,
+     11.9645
+    ]
+   ]
+  },
+  {
+   "id": 110,
+   "layer": "M1",
+   "purpose": "drawing",
+   "type": "polygon",
+   "ownerCell": "TANK0",
+   "hierPath": "RX_DEMO/TANK0",
+   "net": "",
+   "bbox": {
+    "min": [
+     -35.2768,
+     9.4221
+    ],
+    "max": [
+     -5.8354,
+     52.1067
+    ]
+   },
+   "points": [
+    [
+     -7.4983,
+     9.4221
+    ],
+    [
+     -35.2768,
+     50.9955
+    ],
+    [
+     -33.6139,
+     52.1067
+    ],
+    [
+     -5.8354,
+     10.5332
+    ]
+   ]
+  },
+  {
+   "id": 111,
+   "layer": "M1",
+   "purpose": "drawing",
+   "type": "polygon",
+   "ownerCell": "TANK0",
+   "hierPath": "RX_DEMO/TANK0",
+   "net": "",
+   "bbox": {
+    "min": [
+     -52.1067,
+     5.8354
+    ],
+    "max": [
+     -9.4221,
+     35.2768
+    ]
+   },
+   "points": [
+    [
+     -10.5332,
+     5.8354
+    ],
+    [
+     -52.1067,
+     33.6139
+    ],
+    [
+     -50.9955,
+     35.2768
+    ],
+    [
+     -9.4221,
+     7.4983
+    ]
+   ]
+  },
+  {
+   "id": 112,
+   "layer": "M1",
+   "purpose": "drawing",
+   "type": "polygon",
+   "ownerCell": "TANK0",
+   "hierPath": "RX_DEMO/TANK0",
+   "net": "",
+   "bbox": {
+    "min": [
+     -61.0038,
+     1.3603
+    ],
+    "max": [
+     -11.5743,
+     13.0764
+    ]
+   },
+   "points": [
+    [
+     -11.9645,
+     1.3603
+    ],
+    [
+     -61.0038,
+     11.1148
+    ],
+    [
+     -60.6136,
+     13.0764
+    ],
+    [
+     -11.5743,
+     3.3219
+    ]
+   ]
+  },
+  {
+   "id": 113,
+   "layer": "M1",
+   "purpose": "drawing",
+   "type": "polygon",
+   "ownerCell": "TANK0",
+   "hierPath": "RX_DEMO/TANK0",
+   "net": "",
+   "bbox": {
+    "min": [
+     -61.0038,
+     -13.0764
+    ],
+    "max": [
+     -11.5743,
+     -1.3603
+    ]
+   },
+   "points": [
+    [
+     -11.5743,
+     -3.3219
+    ],
+    [
+     -60.6136,
+     -13.0764
+    ],
+    [
+     -61.0038,
+     -11.1148
+    ],
+    [
+     -11.9645,
+     -1.3603
+    ]
+   ]
+  },
+  {
+   "id": 114,
+   "layer": "M1",
+   "purpose": "drawing",
+   "type": "polygon",
+   "ownerCell": "TANK0",
+   "hierPath": "RX_DEMO/TANK0",
+   "net": "",
+   "bbox": {
+    "min": [
+     -52.1067,
+     -35.2768
+    ],
+    "max": [
+     -9.4221,
+     -5.8354
+    ]
+   },
+   "points": [
+    [
+     -9.4221,
+     -7.4983
+    ],
+    [
+     -50.9955,
+     -35.2768
+    ],
+    [
+     -52.1067,
+     -33.6139
+    ],
+    [
+     -10.5332,
+     -5.8354
+    ]
+   ]
+  },
+  {
+   "id": 115,
+   "layer": "M1",
+   "purpose": "drawing",
+   "type": "polygon",
+   "ownerCell": "TANK0",
+   "hierPath": "RX_DEMO/TANK0",
+   "net": "",
+   "bbox": {
+    "min": [
+     -35.2768,
+     -52.1067
+    ],
+    "max": [
+     -5.8354,
+     -9.4221
+    ]
+   },
+   "points": [
+    [
+     -5.8354,
+     -10.5332
+    ],
+    [
+     -33.6139,
+     -52.1067
+    ],
+    [
+     -35.2768,
+     -50.9955
+    ],
+    [
+     -7.4983,
+     -9.4221
+    ]
+   ]
+  },
+  {
+   "id": 116,
+   "layer": "M1",
+   "purpose": "drawing",
+   "type": "polygon",
+   "ownerCell": "TANK0",
+   "hierPath": "RX_DEMO/TANK0",
+   "net": "",
+   "bbox": {
+    "min": [
+     -13.0764,
+     -61.0038
+    ],
+    "max": [
+     -1.3603,
+     -11.5743
+    ]
+   },
+   "points": [
+    [
+     -1.3603,
+     -11.9645
+    ],
+    [
+     -11.1148,
+     -61.0038
+    ],
+    [
+     -13.0764,
+     -60.6136
+    ],
+    [
+     -3.3219,
+     -11.5743
+    ]
+   ]
+  },
+  {
+   "id": 117,
+   "layer": "M1",
+   "purpose": "drawing",
+   "type": "polygon",
+   "ownerCell": "TANK0",
+   "hierPath": "RX_DEMO/TANK0",
+   "net": "",
+   "bbox": {
+    "min": [
+     1.3603,
+     -61.0038
+    ],
+    "max": [
+     13.0764,
+     -11.5743
+    ]
+   },
+   "points": [
+    [
+     3.3219,
+     -11.5743
+    ],
+    [
+     13.0764,
+     -60.6136
+    ],
+    [
+     11.1148,
+     -61.0038
+    ],
+    [
+     1.3603,
+     -11.9645
+    ]
+   ]
+  },
+  {
+   "id": 118,
+   "layer": "M1",
+   "purpose": "drawing",
+   "type": "polygon",
+   "ownerCell": "TANK0",
+   "hierPath": "RX_DEMO/TANK0",
+   "net": "",
+   "bbox": {
+    "min": [
+     5.8354,
+     -52.1067
+    ],
+    "max": [
+     35.2768,
+     -9.4221
+    ]
+   },
+   "points": [
+    [
+     7.4983,
+     -9.4221
+    ],
+    [
+     35.2768,
+     -50.9955
+    ],
+    [
+     33.6139,
+     -52.1067
+    ],
+    [
+     5.8354,
+     -10.5332
+    ]
+   ]
+  },
+  {
+   "id": 119,
+   "layer": "M1",
+   "purpose": "drawing",
+   "type": "polygon",
+   "ownerCell": "TANK0",
+   "hierPath": "RX_DEMO/TANK0",
+   "net": "",
+   "bbox": {
+    "min": [
+     9.4221,
+     -35.2768
+    ],
+    "max": [
+     52.1067,
+     -5.8354
+    ]
+   },
+   "points": [
+    [
+     10.5332,
+     -5.8354
+    ],
+    [
+     52.1067,
+     -33.6139
+    ],
+    [
+     50.9955,
+     -35.2768
+    ],
+    [
+     9.4221,
+     -7.4983
+    ]
+   ]
+  },
+  {
+   "id": 120,
+   "layer": "M1",
+   "purpose": "drawing",
+   "type": "polygon",
+   "ownerCell": "TANK0",
+   "hierPath": "RX_DEMO/TANK0",
+   "net": "",
+   "bbox": {
+    "min": [
+     11.5743,
+     -13.0764
+    ],
+    "max": [
+     61.0038,
+     -1.3603
+    ]
+   },
+   "points": [
+    [
+     11.9645,
+     -1.3603
+    ],
+    [
+     61.0038,
+     -11.1148
+    ],
+    [
+     60.6136,
+     -13.0764
+    ],
+    [
+     11.5743,
+     -3.3219
+    ]
+   ]
+  },
+  {
+   "id": 121,
+   "layer": "M1",
+   "purpose": "drawing",
+   "type": "polygon",
+   "ownerCell": "TANK0",
+   "hierPath": "RX_DEMO/TANK0",
+   "net": "GND",
+   "bbox": {
+    "min": [
+     29.8493,
+     29.8493
+    ],
+    "max": [
+     77.6059,
+     77.6059
+    ]
+   },
+   "points": [
+    [
+     77.6059,
+     32.1454
+    ],
+    [
+     32.1454,
+     77.6059
+    ],
+    [
+     29.8493,
+     72.0626
+    ],
+    [
+     72.0626,
+     29.8493
+    ]
+   ]
+  },
+  {
+   "id": 122,
+   "layer": "M1",
+   "purpose": "drawing",
+   "type": "polygon",
+   "ownerCell": "TANK0",
+   "hierPath": "RX_DEMO/TANK0",
+   "net": "GND",
+   "bbox": {
+    "min": [
+     -32.1454,
+     72.0626
+    ],
+    "max": [
+     32.1454,
+     77.6059
+    ]
+   },
+   "points": [
+    [
+     32.1454,
+     77.6059
+    ],
+    [
+     -32.1454,
+     77.6059
+    ],
+    [
+     -29.8493,
+     72.0626
+    ],
+    [
+     29.8493,
+     72.0626
+    ]
+   ]
+  },
+  {
+   "id": 123,
+   "layer": "M1",
+   "purpose": "drawing",
+   "type": "polygon",
+   "ownerCell": "TANK0",
+   "hierPath": "RX_DEMO/TANK0",
+   "net": "GND",
+   "bbox": {
+    "min": [
+     -77.6059,
+     29.8493
+    ],
+    "max": [
+     -29.8493,
+     77.6059
+    ]
+   },
+   "points": [
+    [
+     -32.1454,
+     77.6059
+    ],
+    [
+     -77.6059,
+     32.1454
+    ],
+    [
+     -72.0626,
+     29.8493
+    ],
+    [
+     -29.8493,
+     72.0626
+    ]
+   ]
+  },
+  {
+   "id": 124,
+   "layer": "M1",
+   "purpose": "drawing",
+   "type": "polygon",
+   "ownerCell": "TANK0",
+   "hierPath": "RX_DEMO/TANK0",
+   "net": "GND",
+   "bbox": {
+    "min": [
+     -77.6059,
+     -32.1454
+    ],
+    "max": [
+     -72.0626,
+     32.1454
+    ]
+   },
+   "points": [
+    [
+     -77.6059,
+     32.1454
+    ],
+    [
+     -77.6059,
+     -32.1454
+    ],
+    [
+     -72.0626,
+     -29.8493
+    ],
+    [
+     -72.0626,
+     29.8493
+    ]
+   ]
+  },
+  {
+   "id": 125,
+   "layer": "M1",
+   "purpose": "drawing",
+   "type": "polygon",
+   "ownerCell": "TANK0",
+   "hierPath": "RX_DEMO/TANK0",
+   "net": "GND",
+   "bbox": {
+    "min": [
+     -77.6059,
+     -77.6059
+    ],
+    "max": [
+     -29.8493,
+     -29.8493
+    ]
+   },
+   "points": [
+    [
+     -77.6059,
+     -32.1454
+    ],
+    [
+     -32.1454,
+     -77.6059
+    ],
+    [
+     -29.8493,
+     -72.0626
+    ],
+    [
+     -72.0626,
+     -29.8493
+    ]
+   ]
+  },
+  {
+   "id": 126,
+   "layer": "M1",
+   "purpose": "drawing",
+   "type": "polygon",
+   "ownerCell": "TANK0",
+   "hierPath": "RX_DEMO/TANK0",
+   "net": "GND",
+   "bbox": {
+    "min": [
+     -32.1454,
+     -77.6059
+    ],
+    "max": [
+     32.1454,
+     -72.0626
+    ]
+   },
+   "points": [
+    [
+     -32.1454,
+     -77.6059
+    ],
+    [
+     32.1454,
+     -77.6059
+    ],
+    [
+     29.8493,
+     -72.0626
+    ],
+    [
+     -29.8493,
+     -72.0626
+    ]
+   ]
+  },
+  {
+   "id": 127,
+   "layer": "M1",
+   "purpose": "drawing",
+   "type": "polygon",
+   "ownerCell": "TANK0",
+   "hierPath": "RX_DEMO/TANK0",
+   "net": "GND",
+   "bbox": {
+    "min": [
+     29.8493,
+     -77.6059
+    ],
+    "max": [
+     77.6059,
+     -29.8493
+    ]
+   },
+   "points": [
+    [
+     32.1454,
+     -77.6059
+    ],
+    [
+     77.6059,
+     -32.1454
+    ],
+    [
+     72.0626,
+     -29.8493
+    ],
+    [
+     29.8493,
+     -72.0626
+    ]
+   ]
+  },
+  {
+   "id": 128,
+   "layer": "M1",
+   "purpose": "drawing",
+   "type": "polygon",
+   "ownerCell": "TANK0",
+   "hierPath": "RX_DEMO/TANK0",
+   "net": "GND",
+   "bbox": {
+    "min": [
+     72.0626,
+     -32.1454
+    ],
+    "max": [
+     77.6059,
+     32.1454
+    ]
+   },
+   "points": [
+    [
+     77.6059,
+     -32.1454
+    ],
+    [
+     77.6059,
+     32.1454
+    ],
+    [
+     72.0626,
+     29.8493
+    ],
+    [
+     72.0626,
+     -29.8493
+    ]
+   ]
+  },
+  {
+   "id": 129,
+   "layer": "M1",
+   "purpose": "drawing",
+   "type": "polygon",
+   "ownerCell": "AMP",
+   "hierPath": "RX_DEMO/AMP",
+   "net": "S",
+   "bbox": {
+    "min": [
+     -20,
+     -230
+    ],
+    "max": [
+     -14,
+     -200
+    ]
+   },
+   "points": [
+    [
+     -20,
+     -230
+    ],
+    [
+     -14,
+     -230
+    ],
+    [
+     -14,
+     -200
+    ],
+    [
+     -20,
+     -200
+    ]
+   ]
+  },
+  {
+   "id": 130,
+   "layer": "M1",
+   "purpose": "drawing",
+   "type": "polygon",
+   "ownerCell": "AMP",
+   "hierPath": "RX_DEMO/AMP",
+   "net": "D",
+   "bbox": {
+    "min": [
+     -8,
+     -230
+    ],
+    "max": [
+     -2,
+     -200
+    ]
+   },
+   "points": [
+    [
+     -8,
+     -230
+    ],
+    [
+     -2,
+     -230
+    ],
+    [
+     -2,
+     -200
+    ],
+    [
+     -8,
+     -200
+    ]
+   ]
+  },
+  {
+   "id": 131,
+   "layer": "M1",
+   "purpose": "drawing",
+   "type": "polygon",
+   "ownerCell": "AMP",
+   "hierPath": "RX_DEMO/AMP",
+   "net": "S",
+   "bbox": {
+    "min": [
+     4,
+     -230
+    ],
+    "max": [
+     10,
+     -200
+    ]
+   },
+   "points": [
+    [
+     4,
+     -230
+    ],
+    [
+     10,
+     -230
+    ],
+    [
+     10,
+     -200
+    ],
+    [
+     4,
+     -200
+    ]
+   ]
+  },
+  {
+   "id": 132,
+   "layer": "M1",
+   "purpose": "drawing",
+   "type": "polygon",
+   "ownerCell": "AMP",
+   "hierPath": "RX_DEMO/AMP",
+   "net": "D",
+   "bbox": {
+    "min": [
+     16,
+     -230
+    ],
+    "max": [
+     22,
+     -200
+    ]
+   },
+   "points": [
+    [
+     16,
+     -230
+    ],
+    [
+     22,
+     -230
+    ],
+    [
+     22,
+     -200
+    ],
+    [
+     16,
+     -200
+    ]
+   ]
+  },
+  {
+   "id": 133,
+   "layer": "M5",
+   "purpose": "drawing",
+   "type": "polygon",
+   "ownerCell": "AMP",
+   "hierPath": "RX_DEMO/AMP",
+   "net": "OUT",
+   "bbox": {
+    "min": [
+     -30,
+     -195
+    ],
+    "max": [
+     30,
+     -190
+    ]
+   },
+   "points": [
+    [
+     -30,
+     -195
+    ],
+    [
+     30,
+     -195
+    ],
+    [
+     30,
+     -190
+    ],
+    [
+     -30,
+     -190
+    ]
+   ]
+  },
+  {
+   "id": 134,
+   "layer": "M5",
+   "purpose": "drawing",
+   "type": "polygon",
+   "ownerCell": "index_reg",
+   "hierPath": "RX_DEMO/index_reg",
+   "net": "INDEX_REG",
+   "bbox": {
+    "min": [
+     -170.0,
+     -120.0
+    ],
+    "max": [
+     -130.0,
+     -100.0
+    ]
+   },
+   "points": [
+    [
+     -170.0,
+     -120.0
+    ],
+    [
+     -130.0,
+     -120.0
+    ],
+    [
+     -130.0,
+     -100.0
+    ],
+    [
+     -170.0,
+     -100.0
+    ]
+   ]
+  },
+  {
+   "id": 135,
+   "layer": "M5",
+   "purpose": "drawing",
+   "type": "polygon",
+   "ownerCell": "BIND_CELL",
+   "hierPath": "RX_DEMO/BIND_CELL",
+   "net": "BIND_CELL",
+   "bbox": {
+    "min": [
+     120.0,
+     -120.0
+    ],
+    "max": [
+     160.0,
+     -100.0
+    ]
+   },
+   "points": [
+    [
+     120.0,
+     -120.0
+    ],
+    [
+     160.0,
+     -120.0
+    ],
+    [
+     160.0,
+     -100.0
+    ],
+    [
+     120.0,
+     -100.0
+    ]
+   ]
+  },
+  {
+   "id": 136,
+   "layer": "M5",
+   "purpose": "drawing",
+   "type": "polygon",
+   "ownerCell": "windmill",
+   "hierPath": "RX_DEMO/windmill",
+   "net": "WINDMILL",
+   "bbox": {
+    "min": [
+     -170.0,
+     40.0
+    ],
+    "max": [
+     -130.0,
+     60.0
+    ]
+   },
+   "points": [
+    [
+     -170.0,
+     40.0
+    ],
+    [
+     -130.0,
+     40.0
+    ],
+    [
+     -130.0,
+     60.0
+    ],
+    [
+     -170.0,
+     60.0
+    ]
+   ]
+  },
+  {
+   "id": 137,
+   "layer": "M6",
+   "purpose": "drawing",
+   "type": "polygon",
+   "ownerCell": "SEAL",
+   "hierPath": "RX_DEMO/SEAL",
+   "net": "",
+   "bbox": {
+    "min": [
+     -240,
+     -260
+    ],
+    "max": [
+     240,
+     -250
+    ]
+   },
+   "points": [
+    [
+     -240,
+     -260
+    ],
+    [
+     240,
+     -260
+    ],
+    [
+     240,
+     -250
+    ],
+    [
+     -240,
+     -250
+    ]
+   ]
+  },
+  {
+   "id": 138,
+   "layer": "M6",
+   "purpose": "drawing",
+   "type": "polygon",
+   "ownerCell": "SEAL",
+   "hierPath": "RX_DEMO/SEAL",
+   "net": "",
+   "bbox": {
+    "min": [
+     -240,
+     150
+    ],
+    "max": [
+     240,
+     160
+    ]
+   },
+   "points": [
+    [
+     -240,
+     150
+    ],
+    [
+     240,
+     150
+    ],
+    [
+     240,
+     160
+    ],
+    [
+     -240,
+     160
+    ]
+   ]
+  },
+  {
+   "id": 139,
+   "layer": "M6",
+   "purpose": "drawing",
+   "type": "polygon",
+   "ownerCell": "SEAL",
+   "hierPath": "RX_DEMO/SEAL",
+   "net": "",
+   "bbox": {
+    "min": [
+     -240,
+     -250
+    ],
+    "max": [
+     -230,
+     150
+    ]
+   },
+   "points": [
+    [
+     -240,
+     -250
+    ],
+    [
+     -230,
+     -250
+    ],
+    [
+     -230,
+     150
+    ],
+    [
+     -240,
+     150
+    ]
+   ]
+  },
+  {
+   "id": 140,
+   "layer": "M6",
+   "purpose": "drawing",
+   "type": "polygon",
+   "ownerCell": "SEAL",
+   "hierPath": "RX_DEMO/SEAL",
+   "net": "",
+   "bbox": {
+    "min": [
+     230,
+     -250
+    ],
+    "max": [
+     240,
+     150
+    ]
+   },
+   "points": [
+    [
+     230,
+     -250
+    ],
+    [
+     240,
+     -250
+    ],
+    [
+     240,
+     150
+    ],
+    [
+     230,
+     150
+    ]
+   ]
+  },
+  {
+   "id": 141,
+   "layer": "M5",
+   "purpose": "drawing",
+   "type": "polygon",
+   "ownerCell": "SEAL",
+   "hierPath": "RX_DEMO/SEAL",
+   "net": "",
+   "bbox": {
+    "min": [
+     -240,
+     -260
+    ],
+    "max": [
+     240,
+     -250
+    ]
+   },
+   "points": [
+    [
+     -240,
+     -260
+    ],
+    [
+     240,
+     -260
+    ],
+    [
+     240,
+     -250
+    ],
+    [
+     -240,
+     -250
+    ]
+   ]
+  },
+  {
+   "id": 142,
+   "layer": "M5",
+   "purpose": "drawing",
+   "type": "polygon",
+   "ownerCell": "SEAL",
+   "hierPath": "RX_DEMO/SEAL",
+   "net": "",
+   "bbox": {
+    "min": [
+     -240,
+     150
+    ],
+    "max": [
+     240,
+     160
+    ]
+   },
+   "points": [
+    [
+     -240,
+     150
+    ],
+    [
+     240,
+     150
+    ],
+    [
+     240,
+     160
+    ],
+    [
+     -240,
+     160
+    ]
+   ]
+  },
+  {
+   "id": 143,
+   "layer": "M5",
+   "purpose": "drawing",
+   "type": "polygon",
+   "ownerCell": "SEAL",
+   "hierPath": "RX_DEMO/SEAL",
+   "net": "",
+   "bbox": {
+    "min": [
+     -240,
+     -250
+    ],
+    "max": [
+     -230,
+     150
+    ]
+   },
+   "points": [
+    [
+     -240,
+     -250
+    ],
+    [
+     -230,
+     -250
+    ],
+    [
+     -230,
+     150
+    ],
+    [
+     -240,
+     150
+    ]
+   ]
+  },
+  {
+   "id": 144,
+   "layer": "M5",
+   "purpose": "drawing",
+   "type": "polygon",
+   "ownerCell": "SEAL",
+   "hierPath": "RX_DEMO/SEAL",
+   "net": "",
+   "bbox": {
+    "min": [
+     230,
+     -250
+    ],
+    "max": [
+     240,
+     150
+    ]
+   },
+   "points": [
+    [
+     230,
+     -250
+    ],
+    [
+     240,
+     -250
+    ],
+    [
+     240,
+     150
+    ],
+    [
+     230,
+     150
+    ]
+   ]
+  }
+ ],
+ "instances": [
+  {
+   "id": 0,
+   "hierPath": "RX_DEMO/AMP",
+   "parentPath": "RX_DEMO",
+   "name": "AMP",
+   "master": {
+    "library": "EXAMPLE_LIB",
+    "cell": "AMP",
+    "view": "layout"
+   },
+   "worldBBox": {
+    "min": [
+     -30,
+     -230
+    ],
+    "max": [
+     30,
+     -190
+    ]
+   },
+   "bbox": {
+    "min": [
+     -30,
+     -230
+    ],
+    "max": [
+     30,
+     -190
+    ]
+   },
+   "depth": 1
+  },
+  {
+   "id": 1,
+   "hierPath": "RX_DEMO/BIND_CELL",
+   "parentPath": "RX_DEMO",
+   "name": "BIND_CELL",
+   "master": {
+    "library": "EXAMPLE_LIB",
+    "cell": "BIND_CELL",
+    "view": "layout"
+   },
+   "worldBBox": {
+    "min": [
+     120.0,
+     -120.0
+    ],
+    "max": [
+     160.0,
+     -100.0
+    ]
+   },
+   "bbox": {
+    "min": [
+     120.0,
+     -120.0
+    ],
+    "max": [
+     160.0,
+     -100.0
+    ]
+   },
+   "depth": 1
+  },
+  {
+   "id": 2,
+   "hierPath": "RX_DEMO/SEAL",
+   "parentPath": "RX_DEMO",
+   "name": "SEAL",
+   "master": {
+    "library": "EXAMPLE_LIB",
+    "cell": "SEAL_RING",
+    "view": "layout"
+   },
+   "worldBBox": {
+    "min": [
+     -240,
+     -260
+    ],
+    "max": [
+     240,
+     160
+    ]
+   },
+   "bbox": {
+    "min": [
+     -240,
+     -260
+    ],
+    "max": [
+     240,
+     160
+    ]
+   },
+   "depth": 1
+  },
+  {
+   "id": 3,
+   "hierPath": "RX_DEMO/TANK0",
+   "parentPath": "RX_DEMO",
+   "name": "TANK0",
+   "master": {
+    "library": "EXAMPLE_LIB",
+    "cell": "TankCoil",
+    "view": "layout"
+   },
+   "worldBBox": {
+    "min": [
+     -180,
+     -205.4328
+    ],
+    "max": [
+     180,
+     125
+    ]
+   },
+   "bbox": {
+    "min": [
+     -180,
+     -205.4328
+    ],
+    "max": [
+     180,
+     125
+    ]
+   },
+   "depth": 1
+  },
+  {
+   "id": 4,
+   "hierPath": "RX_DEMO/index_reg",
+   "parentPath": "RX_DEMO",
+   "name": "index_reg",
+   "master": {
+    "library": "EXAMPLE_LIB",
+    "cell": "index_reg",
+    "view": "layout"
+   },
+   "worldBBox": {
+    "min": [
+     -170.0,
+     -120.0
+    ],
+    "max": [
+     -130.0,
+     -100.0
+    ]
+   },
+   "bbox": {
+    "min": [
+     -170.0,
+     -120.0
+    ],
+    "max": [
+     -130.0,
+     -100.0
+    ]
+   },
+   "depth": 1
+  },
+  {
+   "id": 5,
+   "hierPath": "RX_DEMO/windmill",
+   "parentPath": "RX_DEMO",
+   "name": "windmill",
+   "master": {
+    "library": "EXAMPLE_LIB",
+    "cell": "windmill",
+    "view": "layout"
+   },
+   "worldBBox": {
+    "min": [
+     -170.0,
+     40.0
+    ],
+    "max": [
+     -130.0,
+     60.0
+    ]
+   },
+   "bbox": {
+    "min": [
+     -170.0,
+     40.0
+    ],
+    "max": [
+     -130.0,
+     60.0
+    ]
+   },
+   "depth": 1
+  }
+ ],
+ "pins": [
+  {
+   "id": 0,
+   "terminal": "P",
+   "name": "P",
+   "net": "P",
+   "layer": "M6",
+   "purpose": "pin",
+   "ownerCell": "TANK0",
+   "hierPath": "RX_DEMO/TANK0",
+   "worldBBox": {
+    "min": [
+     19.961,
+     -204.4328
+    ],
+    "max": [
+     25.961,
+     -198.4328
+    ]
+   },
+   "points": [
+    [
+     19.961,
+     -204.4328
+    ],
+    [
+     25.961,
+     -204.4328
+    ],
+    [
+     25.961,
+     -198.4328
+    ],
+    [
+     19.961,
+     -198.4328
+    ]
+   ],
+   "source": "synthetic"
+  },
+  {
+   "id": 1,
+   "terminal": "N",
+   "name": "N",
+   "net": "N",
+   "layer": "M6",
+   "purpose": "pin",
+   "ownerCell": "TANK0",
+   "hierPath": "RX_DEMO/TANK0",
+   "worldBBox": {
+    "min": [
+     -25.961,
+     -204.4328
+    ],
+    "max": [
+     -19.961,
+     -198.4328
+    ]
+   },
+   "points": [
+    [
+     -25.961,
+     -204.4328
+    ],
+    [
+     -19.961,
+     -204.4328
+    ],
+    [
+     -19.961,
+     -198.4328
+    ],
+    [
+     -25.961,
+     -198.4328
+    ]
+   ],
+   "source": "synthetic"
+  },
+  {
+   "id": 2,
+   "terminal": "VDD",
+   "name": "VDD",
+   "net": "VDD",
+   "layer": "M6",
+   "purpose": "pin",
+   "ownerCell": "TANK0",
+   "hierPath": "RX_DEMO/TANK0",
+   "worldBBox": {
+    "min": [
+     147.0,
+     112.0
+    ],
+    "max": [
+     153.0,
+     118.0
+    ]
+   },
+   "points": [
+    [
+     147.0,
+     112.0
+    ],
+    [
+     153.0,
+     112.0
+    ],
+    [
+     153.0,
+     118.0
+    ],
+    [
+     147.0,
+     118.0
+    ]
+   ],
+   "source": "synthetic"
+  },
+  {
+   "id": 3,
+   "terminal": "GND",
+   "name": "GND",
+   "net": "GND",
+   "layer": "M1",
+   "purpose": "pin",
+   "ownerCell": "TANK0",
+   "hierPath": "RX_DEMO/TANK0",
+   "worldBBox": {
+    "min": [
+     72.8342,
+     28.9974
+    ],
+    "max": [
+     76.8342,
+     32.9974
+    ]
+   },
+   "points": [
+    [
+     72.8342,
+     28.9974
+    ],
+    [
+     76.8342,
+     28.9974
+    ],
+    [
+     76.8342,
+     32.9974
+    ],
+    [
+     72.8342,
+     32.9974
+    ]
+   ],
+   "source": "synthetic"
+  }
+ ],
+ "connections": [],
+ "shapeCount": 45,
+ "instanceCount": 6,
+ "pinCount": 4,
+ "connectionCount": 0,
+ "technology": {
+  "profile": "example-process",
+  "source": "synthetic",
+  "approximate": true,
+  "geometryApproximate": true
+ },
+ "deviceScopes": {
+  "RX_DEMO/AMP": {
+   "kind": "mos"
+  }
+ },
+ "deviceMetadataComplete": true,
+ "exportStatus": {
+  "complete": true,
+  "truncated": false
+ },
+ "description": "Entirely synthetic one-turn coil with long legs (P, N), a centre tap tied to a supply line (VDD), a patterned M1 shield and a guard ring (GND) in module TANK0 (cell TankCoil); an amplifier, a seal-ring frame and look-alike module names around it."
+}

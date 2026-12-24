@@ -75,6 +75,24 @@ const requests = extensionMountRequests({
 assert.deepEqual(requests.map((entry) => [entry.path, entry.source]), [
   [good, 'command-line'], [dead, 'environment:VL3D_EXTENSIONS'], [viaEnvironment, 'config'], ['', 'config'],
 ], 'command line first, duplicates dropped, invalid config entries reported');
+// Analysis-mode declarations (lazy extensions).
+const lazyA = extension('lazy-a', { id: 'lazy-a', activation: 'lazy', modes: [{ id: 'mode-a', title: 'Mode A', requires: { layout: true, extra: 1 }, unknownField: 1 }], provides: ['svc.a'], futureField: true });
+const lazyClash = extension('lazy-clash', { id: 'lazy-clash', activation: 'lazy', modes: [{ id: 'mode-a', title: 'Again' }] });
+assert.deepEqual(loadExtensionManifest(lazyA).modes, [{ id: 'mode-a', title: 'Mode A', requires: { backend: false, layout: true } }]);
+assert.equal(loadExtensionManifest(lazyA).activation, 'lazy');
+assert.equal(loadExtensionManifest(good).activation, 'startup', 'old manifests default to startup');
+assert.deepEqual(loadExtensionManifest(good).modes, []);
+for (const [name, manifest, pattern] of [
+  ['bad-activation', { id: 'bad-activation', activation: 'eager' }, /activation/],
+  ['bad-mode-id', { id: 'bad-mode-id', modes: [{ id: 'Bad Mode' }] }, /modes\[0\]\.id/],
+  ['dup-mode', { id: 'dup-mode', modes: [{ id: 'x' }, { id: 'x' }] }, /declared twice/],
+  ['lazy-empty', { id: 'lazy-empty', activation: 'lazy' }, /never load/],
+  ['bad-service', { id: 'bad-service', provides: ['no spaces'] }, /service name/],
+]) assert.throws(() => loadExtensionManifest(extension(name, manifest)), pattern, name);
+const modeRegistry = new ExtensionRegistry([{ path: lazyA, source: 'command-line' }, { path: lazyClash, source: 'command-line' }], { log: () => {} });
+assert.deepEqual(modeRegistry.publicList().extensions.map((entry) => [entry.id, entry.activation, entry.modes.map((mode) => mode.id), entry.provides]),
+  [['lazy-a', 'lazy', ['mode-a'], ['svc.a']]]);
+assert.match(modeRegistry.publicList().rejected[0].message, /Mode id mode-a is already declared/);
 const registry = new ExtensionRegistry(requests, { log: () => {} });
 assert.deepEqual([...registry.extensions.keys()], ['good-ext', 'dead-ext', 'env-ext']);
 assert.equal(registry.rejected.length, 1);

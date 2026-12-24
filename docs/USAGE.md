@@ -146,23 +146,32 @@ profile 或 stream layer map。未知数字层保留数据并提示映射，默�
 
 ## 电感的趋肤深度与磁场（浏览器）
 
-浏览器界面内置 **EM field · skin depth** 面板（侧栏）和工具栏 **EM** 按钮。
-用 **Load → Layout file · browser JSON** 打开 `examples/octagon-inductor.json`
-或 `examples/twin-coils.json`，点 **EM**：
+浏览器工具栏的 **Analysis ▾** 菜单里选 **Skin depth & magnetic field**，进入趋肤深度与磁场模式
+（与其他分析模式互斥，选 **Off** 退出；面板出现在检查器里）。
+用 **Load → Layout file · browser JSON** 打开 `examples/octagon-inductor.json`、
+`examples/twin-coils.json`、`examples/stacked-transformer.json`、`examples/inductor-long-leads.json`
+或 `examples/coil-in-circuit.json` 试用：
 
-- 面板自动列出识别到的线圈（器件元数据优先，否则按顶层厚金属上的绕线形状判断），
-  端口取线圈上的 pin；也可以选中模块、net 或追踪结果后点 **Use selection**。
+- 无源器件**按名字识别**：器件 kind、实例名、母版 cell 名或顶层 cell 名里含有词表中的词
+  （默认 inductor ind spiral coil xfmr xfmer transformer balun passive tank，按词元匹配，
+  可在面板或 layer profile 的 `electricalExtras.passivePatterns` 中修改）的模块即为无源器件；
+  模块里带两个及以上 pin 的导体组是绕组（端口取沿导体最远的两个 pin），没有 pin 的组视为屏蔽或保护环。
+  识别不到时，在层级树中选中模块后点 **Add passive from selection** 手动添加（按版图记住，可导出、导入）；
+  **Guess from geometry (experimental)** 按需给出几何候选。
+- 激励默认为每个线圈 1 A，从一端进、另一端出；**Excitation…** 载入
+  `vl3d.excitation.v1` 文件（例如 `examples/excitation-octagon.json`）或由仿真导出后，
+  按文件中的电流与相位计算。面板里改的电流/相位会写回为 user 来源。
 - 输入频率后，**Skin depth by layer** 表给出各金属层的 δ、t/δ 和 R_ac/R_dc，
-  线圈旁的标签和截面图同步更新；σ 可在表中改写（`*` 表示教科书默认值）。
-- **Display** 切换等值壳（默认）、体渲染和切面；切面模式下点击平面读出该点 |B|，
-  点击金属读出金属处的 |B|。
-- **In the strong-field zone** 列出落在强场区（相对峰值的 dB 阈值）内的其他图形，
-  **Highlight all** 按 |B| 给它们着色。
+  线圈旁的标签和截面图同步更新；σ 可在表中改写（`*` 表示教科书默认值，`†` 表示按层名猜的材料）。
+- 磁场只在线圈周围（包围盒外扩 Region 倍尺寸）计算与显示；**Display** 切换等值壳（默认）、
+  体渲染和切面；切面模式下点击平面读出该点 |B|，点击金属读出金属处的 |B|。
+- **Keep-out check** 给定 |B| 阈值（dB、µT 或 A/m），按模块、器件或 net 列出落在阈值内的
+  非线圈图形，可搜索、定位，并导出 CSV/JSON；3D 中用红色边界壳标出禁区。
 - twin-coils 示例把第二个线圈的相位设为 180°，即成 8 字形，远场明显抵消。
 
 这是静磁近似（直流电流分布 + Biot–Savart），不含衬底涡流和邻近效应，
-用于看量级和形状，不能代替电磁仿真。EM 默认关闭，开关状态按浏览器记住；
-URL 加 `em=1` 直接打开。模型、公式和校验见 [EM_OVERLAY.md](EM_OVERLAY.md)。
+用于看量级和形状，不能代替电磁仿真。加载后默认 Off；
+URL 加 `mode=em-field`（或 `em=1`）直接打开。模型、公式和校验见 [EM_OVERLAY.md](EM_OVERLAY.md)。
 
 ## 看到“不完整”后如何处理
 

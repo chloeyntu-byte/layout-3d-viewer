@@ -1775,3 +1775,40 @@ body[data-vl3d-style="studio"] .vl3d-ext-label { box-shadow: none; }
 .selection-actions button[aria-pressed="true"] { border-color: var(--accent-2); color: var(--accent-2); }
 .section-handle { position: absolute; left: -15px; top: -15px; z-index: 5; width: 30px; height: 30px; padding: 0; border: 2px solid var(--accent-2); border-radius: 50%; background: var(--panel); color: var(--accent-2); font-size: 15px; font-weight: 700; line-height: 1; cursor: ew-resize; box-shadow: var(--shadow); touch-action: none; }
 .section-handle:focus-visible { outline: 2px solid var(--focus); outline-offset: 2px; }
+
+/* ---- analysis modes (public/src/extension-modes-ui.js): switcher, docks, excitation dialog ---- */
+.vl3d-modes { position: relative; gap: 4px; }
+.vl3d-modes-button.is-active { color: var(--accent-2); border-color: color-mix(in srgb, var(--accent-2) 54%, transparent); background: var(--accent-2-soft); }
+.vl3d-modes-menu { position: absolute; top: calc(100% + 6px); left: 0; z-index: 45; display: grid; gap: 2px; min-width: 260px; max-width: min(380px, 92vw); padding: 4px; border: 1px solid var(--line); border-radius: 8px; background: var(--surface); box-shadow: var(--shadow); }
+.vl3d-modes-item { display: grid; gap: 1px; width: 100%; min-height: 0; padding: 6px 8px 6px 26px; position: relative; border: 0; border-radius: 6px; background: transparent; color: var(--text); text-align: left; white-space: normal; }
+.vl3d-modes-item::before { content: ""; position: absolute; left: 9px; top: 11px; width: 8px; height: 8px; border-radius: 50%; border: 1.5px solid var(--muted); }
+.vl3d-modes-item[aria-checked="true"]::before { background: var(--accent-2); border-color: var(--accent-2); }
+.vl3d-modes-item:hover:not(:disabled), .vl3d-modes-item:focus-visible { background: var(--accent-2-soft); outline: none; }
+.vl3d-modes-item:disabled { cursor: not-allowed; opacity: 0.62; }
+.vl3d-modes-title { font-size: 12px; font-weight: 700; }
+.vl3d-modes-detail { font-size: 10.5px; color: var(--muted); line-height: 1.35; }
+.vl3d-dock { position: fixed; z-index: 30; display: grid; grid-template-rows: auto auto minmax(0, 1fr); border: 1px solid var(--line); border-radius: var(--radius); background: var(--panel); color: var(--text); box-shadow: var(--shadow); overflow: hidden; }
+.vl3d-dock-right { grid-template-columns: auto minmax(0, 1fr); grid-template-rows: auto minmax(0, 1fr); }
+.vl3d-dock-right .vl3d-dock-handle { grid-row: 1 / span 2; width: 6px; height: auto; cursor: ew-resize; }
+.vl3d-dock-handle { height: 6px; cursor: ns-resize; background: color-mix(in srgb, var(--line-strong) 60%, transparent); }
+.vl3d-dock-handle:hover, .vl3d-dock-handle:focus-visible { background: var(--accent-2); outline: none; }
+.vl3d-dock-header { display: flex; align-items: center; gap: 8px; padding: 4px 8px; border-bottom: 1px solid var(--line); font-size: 12px; }
+.vl3d-dock-title { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.vl3d-dock-close { min-width: 26px; min-height: 24px; padding: 0 6px; }
+.vl3d-dock-body { min-height: 0; overflow: auto; padding: 4px 8px 8px; font-size: 12px; }
+.vl3d-table { width: 100%; border-collapse: collapse; font-variant-numeric: tabular-nums; }
+.vl3d-table th, .vl3d-table td { padding: 3px 8px; border-bottom: 1px solid var(--line); text-align: left; white-space: nowrap; }
+.vl3d-table th { position: sticky; top: 0; background: var(--panel); color: var(--muted); font-size: 11px; font-weight: 700; }
+.vl3d-table tbody tr { cursor: pointer; }
+.vl3d-table tbody tr:hover, .vl3d-table tbody tr:focus-visible { background: var(--accent-2-soft); outline: none; }
+.vl3d-excitation-dialog { width: min(640px, calc(100vw - 32px)); max-height: min(80vh, 640px); padding: 14px 16px; border: 1px solid var(--line); border-radius: var(--radius); color: var(--text); background: var(--surface); box-shadow: var(--shadow); }
+.vl3d-excitation-dialog::backdrop { background: rgba(0, 0, 0, 0.45); }
+.vl3d-excitation-dialog h2 { margin: 0 0 6px; font-size: 16px; }
+.vl3d-excitation-note, .vl3d-excitation-message { margin: 4px 0 8px; color: var(--muted); font-size: 12px; line-height: 1.5; }
+.vl3d-excitation-table { width: 100%; border-collapse: collapse; font-size: 12px; font-variant-numeric: tabular-nums; }
+.vl3d-excitation-table th, .vl3d-excitation-table td { padding: 3px 6px; border-bottom: 1px solid var(--line); text-align: left; }
+.vl3d-excitation-table th { color: var(--muted); }
+.vl3d-excitation-actions { display: flex; justify-content: flex-end; gap: 6px; margin-top: 10px; }
+body[data-vl3d-style="studio"] .vl3d-dock, body[data-vl3d-style="studio"] .vl3d-modes-menu { box-shadow: none; }
+.vl3d-modes .vl3d-modes-item { height: auto; min-height: 0; padding: 6px 8px 6px 26px; font-size: 12px; }
+.vl3d-modes .vl3d-modes-item.vl3d-modes-item { border-color: transparent; }

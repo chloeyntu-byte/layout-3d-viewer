@@ -3,6 +3,7 @@
 ## 1.2.0 (unreleased)
 
 ### Added
+- Analysis modes for extensions: `api.modes` (one active mode, host cleanup, inspector panel and resizable dock per activation, re-activation across layout changes), an *Analysis: Off ▾* switcher and an *Excitation…* dialog in the view toolbar, `api.services`, `api.excitation` (`vl3d.excitation.v1`, `docs/EXCITATION.md`, `examples/excitation-octagon.json`, `VL3D-E2025`), lazy extensions (`activation`, `modes`, `provides` in manifests and the built-in list) and deep links (`?mode=`, prefixed mode parameters, `?em=1` alias). Example: `examples/extension-hello/lazy-mode/`.
 - Embeddable 3D preview for other Tk programs (`native/embed.py`, `docs/EMBEDDING.md`, `examples/embed_preview.py`): polygons, vias and pins in, a 3D view with pin labels out. Debounced scene updates keep the user's camera; Metal/Studio styles and Dark/Light themes; `flux_scene()` adapter for generator results.
 - `compile_scene()` compiles an in-memory layout dict without files or cache.
 - Native client: *Studio (flat, bright)* render style in the palette list, matching the browser client.

@@ -94,7 +94,14 @@
     "public/src/analysis/*.js",
     "public/src/extensions/em-field/*.js",
     "docs/EM_OVERLAY.md",
-    "tools/make_example_twin_coils.py"
+    "tools/make_example_twin_coils.py",
+    "public/src/extension-excitation.js",
+    "public/src/extension-modes-ui.js",
+    "examples/extension-hello/lazy-mode/vl3d-extension.json",
+    "examples/extension-hello/lazy-mode/*.js",
+    "docs/EXCITATION.md",
+    "tools/make_example_stacked_transformer.py",
+    "tools/make_example_coil_fixtures.py"
   ],
   "scripts": {
     "doctor": "node tools/vl3d.mjs doctor",

@@ -108,7 +108,10 @@ Top level:
 ```
 
 A free-form top-level `electricalExtras` object (JSON, at most 64 KiB) is copied to
-`layout.technology.electricalExtras` and returned by `api.stack.extras()`. A local backend that
+`layout.technology.electricalExtras` and returned by `api.stack.extras()`. One key in it is also read by
+the stream importer: `textLayers` (`{"250/0": "M6"}`) names the drawn layer whose nets the text
+labels on an otherwise unmapped text/pin layer belong to, so those labels are imported as mapped
+(the layer's own shapes stay unmapped and hidden). A local backend that
 needs the complete profile can ask the server for the file in use with
 `api.stack.profileSource()` (`GET /api/profiles/source?id=<profile id>`).
 

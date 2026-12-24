@@ -15,6 +15,10 @@ API version: **1** (`api.version`). Additions keep the version; a breaking chang
 - [Extension module and manifest](#extension-module-and-manifest)
 - [Mounting and server routes](#mounting-and-server-routes)
 - [API reference](#api-reference)
+- [Modes](#modes)
+- [Services](#services)
+- [Excitation](#excitation)
+- [Deep links](#deep-links)
 - [Coordinates](#coordinates)
 - [Performance notes](#performance-notes)
 - [Electrical technology data](#electrical-technology-data)
@@ -122,6 +126,19 @@ Placeholders in `command`, `env` values and `cwd`:
 * Commands come only from manifests the user mounted explicitly; nothing is discovered or run
   implicitly.
 
+Analysis-mode fields (optional; unknown fields are ignored):
+
+| Field | Meaning |
+|---|---|
+| `activation` | `"startup"` (default): import the entry at boot and call `activate(api)`. `"lazy"`: import it only on the first activation of one of its `modes` or the first `api.services.get()` of something it `provides`; until then none of its code runs |
+| `modes` | `[{ id, title, description?, order?, requires?: { layout?, backend? } }]`, listed in the *Analysis* switcher without loading the extension. `id` is `[a-z0-9-]`, unique across all extensions (a duplicate is rejected with `VL3D-E2024`). The module registers the implementation with `api.modes.register({ id, activate, deactivate })` when it is loaded |
+| `provides` | service names (`[A-Za-z0-9._-]`) the extension provides with `api.services.provide()` |
+
+A lazy manifest must declare at least one mode or service. Built-in entries in
+`public/src/extensions/index.js` take the same fields (`{ id, url, activation, modes, provides }`).
+[`examples/extension-hello/lazy-mode/`](../examples/extension-hello/lazy-mode) is a complete lazy
+extension: one mode with a dock table, one service.
+
 ## Mounting and server routes
 
 Mount with any of (in this priority order; duplicates are dropped, the first id wins):
@@ -177,6 +194,8 @@ is loaded. API objects are frozen; event handlers run inside `try/catch`.
 | `view:changed` | `{ zScale, style, theme }` | Z scale (also during slider preview), render style or theme changed; re-place your 3D objects. `zScale` is world units per µm (the `×` value shown next to the slider) |
 | `camera:changed` | `{}` | camera moved; at most every 100 ms plus a trailing call |
 | `camera:motion` | `{ moving }` | the fast motion preview (orbit, pan, zoom, flight, Z-scale drag, auto-rotate) started (`true`) or ended (`false`); once per transition |
+| `mode:changed` | `{ id, previous }` | the active analysis mode changed (`id: null` = Off) |
+| `excitation:changed` | `{ source }` | the excitation document was set (`source` of the document) or cleared (`null`) |
 
 ### `api.layout`
 
@@ -284,9 +303,85 @@ render styles work.
 
 ### Not in v1
 
-* `deactivate()` calls, animated `camera.set`.
+* `deactivate()` calls for whole extensions (modes do get `deactivate`), animated `camera.set`.
 * Per-shape opacity for `shapeColors` / `shapeScalars` (colours only).
 * A scene depth texture or render-pass hook for extensions (use depth-tested overlay materials).
+
+## Modes
+
+A *mode* is a named analysis view (skin depth & field, a results table, a heat map of your own
+data, …). At most one is active; the default after loading is **Off** and the last mode is not
+restored (software rendering is slow; switching a mode on is the user's choice or a deep link).
+
+```js
+const handle = api.modes.register({
+  id: 'my-mode', title: 'My analysis', description: 'one line for the menu', order: 50,
+  requires: { layout: true, backend: false },
+  async activate(ctx) {
+    ctx.panel.textContent = '…';                                      // inspector section made for this activation
+    const body = ctx.dock({ title: 'Results', position: 'bottom', size: 260 });   // resizable dock, on demand
+    const rows = await fetchRows({ signal: ctx.signal });            // aborted on deactivate / layout change
+    api.overlay.shapeScalars('mine', …);                             // removed by the host when the mode ends
+  },
+  deactivate() { /* stop own timers or workers; the host removes the rest */ },
+});
+api.modes.list()        // [{ id, title, description, available, reason?, active, extension }]
+api.modes.active()      // id or null
+await api.modes.activate('my-mode', { net: 'OUTP' })   // deactivates the previous mode; loads a lazy extension
+await api.modes.deactivate()
+handle.remove()
+```
+
+* **Switcher.** When any mode is registered or declared, the view toolbar shows *Analysis: Off ▾*
+  (`#vl3dModeButton`, a menu of radio items with availability and the reason when unavailable, Off first,
+  arrow keys / Enter / Escape) and *Excitation…* (`#vl3dExcitationButton`). Without modes neither
+  control exists.
+* **`ctx`.** `panel` is an inspector section (`data-mode="<id>"`); `dock()` creates a dock under or right
+  of the 3D view (`.vl3d-dock`, `data-mode`), resizable with the mouse or the arrow keys on its edge; the 3D
+  viewport shrinks by the dock size, so the renderer resizes, and returns to full size when the dock
+  closes. The dock's × closes only the dock. `params` come from `activate(id, params)` or the URL;
+  `signal` aborts on deactivation and on a layout change.
+* **Host cleanup.** Everything the mode's extension creates while the mode is active is tracked and removed
+  when it ends: event listeners, `overlay.group`s (also `persist` ones), labels, legends, the shape colour
+  layer, panels, toolbar buttons, selection actions and docks. Things the extension created before the
+  activation (for example at startup) are left alone.
+* **Requirements.** `requires.layout`: unavailable until a layout is open. `requires.backend`: needs the
+  local server and a `backend` in the extension's manifest. Unavailable entries are disabled in the menu
+  with the reason; `activate()` rejects.
+* **Layout change.** The active mode is deactivated (signal aborted, everything removed, `mode:changed`
+  with `id: null`) and, when the new layout is loaded and the requirements are still met, activated again
+  with the same params.
+* **Cost when Off.** No mode, no mode listener, timer, DOM or GL object. The host adds no canvas
+  listener for modes; the per-frame hooks are unchanged.
+
+## Services
+
+```js
+api.services.provide('passives', impl)   // → { remove() }
+await api.services.get('passives')       // impl, or null (unknown, failed to load, timed out after 20 s)
+api.services.has('passives')             // provided now, or declared by a lazy extension
+```
+
+`get()` of a name declared in a lazy extension's `provides` imports and activates that extension first.
+Failures return `null` and log a console warning; nothing throws. Service contracts are documented by
+their providers (for example `passives` in [EM_OVERLAY.md](EM_OVERLAY.md)).
+
+## Excitation
+
+One shared description of terminal currents and voltages for all modes, schema `vl3d.excitation.v1`,
+documented in [EXCITATION.md](EXCITATION.md): `api.excitation.get() / set(doc, { source }) / clear() /
+forNet(netKeyOrShapeIndices)` and the `excitation:changed` event. Nothing may block on it: without a
+document every mode uses its own default. The *Excitation…* dialog loads a JSON file, shows the terminal
+table and clears it.
+
+## Deep links
+
+* `?mode=<id>` activates that mode once the layout from the URL has loaded and the extensions have
+  booted.
+* Mode parameters use the mode id as prefix: `?mode=net-report&net-report.net=OUTP` gives
+  `ctx.params = { net: 'OUTP' }` (values are strings).
+* `?em=1` is an alias of `?mode=em-field` (`?em=0` does nothing). An unknown `?mode=` shows a warning
+  toast; the alias stays silent when no `em-field` mode exists.
 
 ## Coordinates
 
@@ -366,6 +461,11 @@ Details worth knowing when you write an extension:
     `stack.layers()[].electrical`.
 20. Added in 1.2.0 with the find and view tools: `selection.selectNets()` and the `view`
     namespace. The viewer's hover tooltip and the `hover` event share one pick per pointer position.
+21. Modes, services, excitation and deep links: `api.services.has()` is also
+    true for names a lazy extension declares; `excitation.forNet()` results carry `locatedBy`; the
+    excitation error code is `VL3D-E2025` with `error.field`; mode panels live in the inspector; the
+    reference lazy example is `examples/extension-hello/lazy-mode/` (a separate mount, so the startup
+    example keeps working unchanged).
 
 ## Viewer integration
 

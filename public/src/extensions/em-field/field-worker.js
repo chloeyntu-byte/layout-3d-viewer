@@ -2,6 +2,8 @@
 // Stateless: every request carries its inputs, so the client can terminate a
 // stale job and start a fresh worker at any time.
 import { analyzeCoil, fieldVolume, volumeElements, recognizeCoils, unpackShapes } from '../../analysis/em-core.js';
+import { modulesFromPacked } from './compute.js';
+import { passiveModules } from '../../analysis/passive-names.js';
 
 self.onmessage = (event) => {
   const message = event.data || {};
@@ -11,11 +13,16 @@ self.onmessage = (event) => {
       const result = analyzeCoil(message.shapes, message.layers, message.ports, message.options || {});
       const { elements, cells } = result;
       self.postMessage({ type: 'analysis', job, key, elements, cells, summary: summarize(result) }, [elements.buffer, cells.buffer]);
+    } else if (message.type === 'match') {
+      self.postMessage({ type: 'match', job, key, modules: passiveModules(message.input) });
+    } else if (message.type === 'modules') {
+      const result = modulesFromPacked(message, (fraction) => self.postMessage({ type: 'progress', job, key, fraction }));
+      self.postMessage({ type: 'modules', job, key, ...result });
     } else if (message.type === 'recognize') {
       const shapes = unpackShapes(message.packed);
       let last = -1;
       const coils = recognizeCoils({
-        shapes, layers: message.layers, devices: message.devices, pins: message.pins,
+        shapes, layers: message.layers, devices: message.devices, pins: message.pins, synonyms: message.synonyms || undefined,
         onProgress: (done, total) => {
           const fraction = total ? done / total : 1;
           if (fraction - last < 0.05 && fraction < 1) return;

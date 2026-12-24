@@ -22,10 +22,33 @@ writeFileSync(join(dataDirectory, 'twin.json'), readFileSync(join(root, 'example
 // The same inductor with device metadata: the spiral instance is declared an inductor.
 const declared = { ...octagon, cell: 'OCT_DEV', deviceScopes: { 'OCT_IND/SPIRAL': { kind: 'inductor', master: { library: 'EXAMPLE_LIB', cell: 'SPIRAL', view: 'layout' } } } };
 writeFileSync(join(dataDirectory, 'declared.json'), JSON.stringify(declared));
+// Twin coils pulled 2 mm apart: two independent field blocks, nothing in between.
+const twin = JSON.parse(readFileSync(join(root, 'examples/twin-coils.json'), 'utf8'));
+const shift = (points) => points.map(([x, y]) => [x + 2000, y]);
+const apart = { ...twin, cell: 'TWIN_APART',
+  shapes: twin.shapes.map((shape) => (shape.hierPath.endsWith('/COIL_B') ? { ...shape, points: shift(shape.points), bbox: { min: [shape.bbox.min[0] + 2000, shape.bbox.min[1]], max: [shape.bbox.max[0] + 2000, shape.bbox.max[1]] } } : shape)),
+  pins: twin.pins.map((pin) => (pin.hierPath.endsWith('/COIL_B') ? { ...pin, points: shift(pin.points), worldBBox: { min: [pin.worldBBox.min[0] + 2000, pin.worldBBox.min[1]], max: [pin.worldBBox.max[0] + 2000, pin.worldBBox.max[1]] } } : pin)),
+  bbox: { min: twin.bbox.min, max: [twin.bbox.max[0] + 2000, twin.bbox.max[1]] } };
+writeFileSync(join(dataDirectory, 'apart.json'), JSON.stringify(apart));
+writeFileSync(join(dataDirectory, 'xfmr.json'), readFileSync(join(root, 'examples/stacked-transformer.json')));
+writeFileSync(join(dataDirectory, 'nocoil.json'), readFileSync(join(root, 'examples/hierarchy-demo.json')));
+writeFileSync(join(dataDirectory, 'circuit.json'), readFileSync(join(root, 'examples/coil-in-circuit.json')));
+// The octagon with no classified layers (a raw import without a profile).
+const rawName = (name) => `L${octagon.layers.findIndex((l) => l.name === name) + 30}_D0`;
+writeFileSync(join(dataDirectory, 'raw.json'), JSON.stringify({ ...octagon, cell: 'RAW_IND',
+  layers: octagon.layers.map(({ lowerLayer, upperLayer, connectivitySource, ...l }) => ({ ...l, name: rawName(l.name), kind: 'unknown', semantic: 'unknown' })),
+  shapes: octagon.shapes.map((shape) => ({ ...shape, layer: rawName(shape.layer) })),
+  pins: octagon.pins.map((pin) => ({ ...pin, layer: rawName(pin.layer) })) }));
+const nocoilCell = JSON.parse(readFileSync(join(root, 'examples/hierarchy-demo.json'), 'utf8'));
 writeFileSync(join(dataDirectory, 'manifest.json'), JSON.stringify({ schemaVersion: 2, cells: [
   { library: 'EXAMPLE_LIB', cell: 'OCT_IND', view: 'layout', path: 'data/octagon.json' },
   { library: 'EXAMPLE_LIB', cell: 'TWIN_COILS', view: 'layout', path: 'data/twin.json' },
   { library: 'EXAMPLE_LIB', cell: 'OCT_DEV', view: 'layout', path: 'data/declared.json' },
+  { library: 'EXAMPLE_LIB', cell: 'TWIN_APART', view: 'layout', path: 'data/apart.json' },
+  { library: 'EXAMPLE_LIB', cell: 'RF_DEMO', view: 'layout', path: 'data/xfmr.json' },
+  { library: 'EXAMPLE_LIB', cell: 'RX_DEMO', view: 'layout', path: 'data/circuit.json' },
+  { library: 'EXAMPLE_LIB', cell: 'RAW_IND', view: 'layout', path: 'data/raw.json' },
+  { library: nocoilCell.library, cell: nocoilCell.cell, view: nocoilCell.view || 'layout', path: 'data/nocoil.json' },
 ] }));
 
 const child = spawn(process.execPath, [join(root, 'tools/server.mjs'), '--root', root, '--host', '127.0.0.1', '--port', '0',
@@ -46,12 +69,33 @@ const SCREEN = `window.__emTest = {
   },
 };`;
 
-async function openLayout(page, cell, extra = '') {
-  await page.goto(`${base}?library=EXAMPLE_LIB&cell=${cell}&view=layout&style=studio&theme=dark${extra}`);
+async function openLayout(page, cell, extra = '', library = 'EXAMPLE_LIB') {
+  await page.goto(`${base}?library=${library}&cell=${cell}&view=layout&style=studio&theme=dark${extra}`);
   await page.waitForFunction((name) => window.__VL3D_STATE?.cell === name && window.__VL3D_STATE.idleRender, cell, { timeout: 120000 });
   await page.evaluate(() => window.VL3D.ready);
   await page.evaluate(SCREEN);
-  await page.waitForFunction(() => window.VL3D.extensions.get('em-field')?.state().coils.length >= 0);
+}
+
+// The EM extension is lazy: wait until its mode is active and the first computation is done.
+async function emIdle(page) {
+  await page.waitForFunction(() => window.VL3D.modes.active() === 'em-field' && window.VL3D.extensions.get('em-field')?.session.activation, null, { timeout: 120000 });
+  return page.evaluate(() => window.VL3D.extensions.get('em-field').idle());
+}
+
+// Everything the mode created, found by walking the scene and the DOM (test-only inspection).
+async function emLeftovers(page) {
+  return page.evaluate(() => {
+    let scene = window.VL3D.camera.object();
+    while (scene.parent) scene = scene.parent;
+    let objects = 0;
+    scene.traverse((node) => { if (/^em-/.test(node.name || '')) objects += 1; });
+    const em = window.VL3D.extensions.get('em-field');
+    return {
+      objects, panels: document.querySelectorAll('details[data-mode="em-field"], .vl3d-dock[data-mode="em-field"]').length, labels: document.querySelectorAll('.vl3d-ext-label').length,
+      legends: document.querySelectorAll('.vl3d-ext-legend').length, shapeLayer: window.VL3D.overlay.shapeLayer(),
+      live: em ? em.session.live : null, modeListeners: em ? em.session.modeListeners.length : 0, renderers: em ? em.session.renderers.length : 0,
+    };
+  });
 }
 
 async function frame(page) {
@@ -84,22 +128,30 @@ try {
   page.on('pageerror', (error) => errors.push(error.message));
   page.on('console', (message) => { if (message.type() === 'error') errors.push(message.text()); });
 
-  // ---- octagon inductor: off by default, recognition, solve ---------------------------------------
+  // ---- octagon inductor: lazy mode, Off by default, switched on from the Analysis menu ----------------------
   await openLayout(page, 'OCT_IND');
-  assert.deepEqual(await page.evaluate(() => window.VL3D.extensions.list().map((entry) => entry.id)).then((ids) => ids.includes('em-field')), true);
-  let state = await page.evaluate(() => window.VL3D.extensions.get('em-field').state());
-  assert.equal(state.showField, false, 'EM starts switched off');
-  assert.equal(state.recognition, null, 'no recognition while EM is off');
-  assert.equal(await page.evaluate(() => window.VL3D.extensions.get('em-field').session.recognitionMs), undefined);
-  assert.equal(state.coils.length, 0, 'coils are looked for only when EM is switched on');
-  assert.equal(await page.locator('#vl3d-ext-em-field-panel').count(), 1, 'panel present');
+  const modes = await page.evaluate(() => window.VL3D.modes.list());
+  const entry = modes.find((mode) => mode.id === 'em-field');
+  assert.ok(entry && entry.available && !entry.active, JSON.stringify(modes));
+  assert.equal(await page.evaluate(() => window.VL3D.modes.active()), null, 'Off after loading');
+  assert.equal(await page.evaluate(() => window.VL3D.extensions.get('em-field')), undefined, 'the lazy extension is not even imported');
+  assert.deepEqual(await emLeftovers(page), { objects: 0, panels: 0, labels: 0, legends: 0, shapeLayer: null, live: null, modeListeners: 0, renderers: 0 });
   const started = Date.now();
-  state = await page.evaluate(async () => { const em = window.VL3D.extensions.get('em-field'); em.setShowField(true); return em.idle(); });
+  await page.locator('#vl3dModeButton').click();
+  await page.locator('.vl3d-modes-item[data-mode="em-field"]').click();
+  let state = await emIdle(page);
   evidence.octagonComputeMs = Date.now() - started;
+  assert.equal(await page.locator('details[data-mode="em-field"]').count(), 1, 'mode panel present');
+  assert.ok((await page.locator('#vl3dModeButton').textContent()).includes('Skin depth'));
   assert.equal(state.recognized, true);
   assert.equal(state.coils.length, 1, 'one coil (the M1 guard ring is not one)');
   assert.deepEqual(state.coils[0].ports.sort(), ['P1', 'P2']);
+  assert.equal(await page.locator('#emfExcitation [data-source]').getAttribute('data-source'), 'default');
   evidence.octagonRecognition = state.recognition;
+  const passives = await page.evaluate(async () => (await window.VL3D.services.get('passives')).list());
+  assert.equal(passives.length, 1);
+  assert.deepEqual(passives[0].ports.map((p) => p.name).sort(), ['P1', 'P2']);
+  assert.equal(await page.evaluate(async (i) => (await (await window.VL3D.services.get('passives')).containing(i))?.id, passives[0].shapeIndices[0]), passives[0].id);
   const summary = state.coils[0].summary;
   assert.ok(summary.inductanceH > 0.40e-9 && summary.inductanceH < 0.52e-9, `L ${summary.inductanceH}`);
   assert.ok(summary.resistanceOhm > 1.4 && summary.resistanceOhm < 1.65, `R_dc ${summary.resistanceOhm}`);
@@ -140,7 +192,7 @@ try {
   });
   await frame(page);
   const sliceTarget = await page.evaluate(() => {
-    const v = window.VL3D.extensions.get('em-field').session.volume.geometry;
+    const v = window.VL3D.extensions.get('em-field').session.volume.blocks[0].geometry;
     const y = v.origin[1] + 0.75 * v.span[1];
     const p = new window.VL3D.THREE.Vector3(v.origin[0] + 0.5 * v.span[0], y, v.origin[2] + 0.5 * v.span[2]).project(window.VL3D.camera.object());
     const rect = document.querySelector('#scene').getBoundingClientRect();
@@ -153,27 +205,87 @@ try {
   assert.ok(state.probe.at.zUm > m6.zTopUm && Number.isFinite(state.probe.valueT) && state.probe.valueT > 0, `slice probe above the stack: ${JSON.stringify(state.probe)}`);
   evidence.sliceProbe = state.probe;
 
-  // ---- "Use selection": the spiral module alone becomes the coil -------------------------------------------
+  // ---- excitation: a file document, then a simulation-style document with 2 A ---------------------------------------
+  {
+    await page.locator('#vl3dExcitationButton').click();
+    await page.locator('#vl3dExcitationFile').setInputFiles(join(root, 'examples/excitation-octagon.json'));
+    await page.waitForFunction(() => document.querySelector('#emfExcitation [data-source]')?.getAttribute('data-source') === 'file', null, { timeout: 60000 });
+    await page.evaluate(() => document.querySelector('#vl3dExcitationDialog')?.close());
+    state = await emIdle(page);
+    const before = state.volume.peakT;
+    assert.equal(state.coils[0].currentA, 1);
+    await page.evaluate(() => window.VL3D.excitation.set({ schema: 'vl3d.excitation.v1', source: 'simulation', label: 'tb · tt',
+      terminals: [{ id: 'IN', pin: { name: 'P2' }, currentA: 2, phaseDeg: 0 }, { id: 'OUT', pin: { name: 'P1' }, currentA: -2 }] }, { source: 'simulation' }));
+    await page.waitForFunction(() => document.querySelector('#emfExcitation [data-source]')?.getAttribute('data-source') === 'simulation');
+    state = await emIdle(page);
+    assert.equal(state.coils[0].currentA, 2);
+    assert.ok(Math.abs(state.volume.peakT / before - 2) < 0.02, `peak ${state.volume.peakT} vs ${before}`);
+    const drive = await page.evaluate(() => { const s = window.VL3D.extensions.get('em-field').session; const d = s.drive.get(s.coils[0].key); return [d.portA.name, d.portB.name]; });
+    assert.deepEqual(drive, ['P2', 'P1'], 'the terminal with positive current is the input port');
+    // A change in the panel goes back to the shared document as source "user".
+    await page.evaluate(() => { const s = window.VL3D.extensions.get('em-field').session; s.setDrive(s.coils[0], { currentA: 0.5 }); });
+    const doc = await page.evaluate(() => window.VL3D.excitation.get());
+    assert.equal(doc.source, 'user');
+    assert.deepEqual(doc.terminals.map((t) => t.currentA).sort(), [-0.5, 0.5]);
+    evidence.excitation = { fileDefaultPeakT: before, simulationPeakT: state.volume.peakT, written: doc.terminals };
+    await page.evaluate(() => window.VL3D.excitation.clear());
+    await page.waitForFunction(() => document.querySelector('#emfExcitation [data-source]')?.getAttribute('data-source') === 'default');
+  }
+
+  // ---- recognised by name: the top cell "OCT_IND" (word "ind") ----------------------------------------------
+  assert.deepEqual(state.modules.map((m) => [m.hierPath, m.source, m.matched]), [['', 'name', 'ind']]);
+  assert.equal(passives[0].source, 'name');
+
+  // ---- "Add passive from selection": the spiral module replaces the name match, persists, exports ---------
   await page.evaluate(() => window.VL3D.selection.selectInstance('OCT_IND/SPIRAL'));
-  await page.evaluate(() => { const details = document.querySelector('#vl3d-ext-em-field-panel'); if (details) details.open = true; });
+  await page.evaluate(() => { const details = document.querySelector('details[data-mode="em-field"]'); if (details) details.open = true; });
   await page.locator('#emfUseSelection').scrollIntoViewIfNeeded();
   await page.locator('#emfUseSelection').click();
-  state = await page.evaluate(async () => window.VL3D.extensions.get('em-field').idle());
-  assert.equal(state.coils[0].source, 'selection');
-  assert.ok(state.coils[0].enabled && !state.coils.slice(1).some((entry) => entry.enabled), 'only the selection is driven');
+  await page.waitForFunction(() => window.VL3D.extensions.get('em-field').state().modules.some((m) => m.source === 'user'));
+  state = await emIdle(page);
+  assert.deepEqual(state.modules.map((m) => [m.hierPath, m.source]), [['OCT_IND/SPIRAL', 'user']]);
+  assert.equal(state.coils[0].source, 'user');
+  assert.ok(state.coils[0].portsGuessed, 'one pin on the module: ports guessed');
   assert.ok(state.coils[0].summary?.resistanceOhm > 0, 'selection coil solved');
   evidence.selection = { ports: state.coils[0].ports, R_ohm: state.coils[0].summary.resistanceOhm };
+  const exported = JSON.parse(await page.evaluate(() => window.VL3D.extensions.get('em-field').session.exportManual()));
+  assert.equal(exported.schema, 'vl3d.em-passives.v1');
+  assert.deepEqual(exported.items, [{ type: 'module', hierPath: 'OCT_IND/SPIRAL', kind: 'inductor' }]);
+  const downloadList = page.waitForEvent('download');
+  await page.locator('#emfExportList').click();
+  assert.equal((await downloadList).suggestedFilename(), 'em-passives.json');
+  // Reopening the same layout restores the manual list.
+  await openLayout(page, 'OCT_IND', '&mode=em-field');
+  state = await emIdle(page);
+  assert.deepEqual(state.modules.map((m) => [m.hierPath, m.source]), [['OCT_IND/SPIRAL', 'user']], 'manual list kept per layout');
+  // Removing it brings the name match back; importing the exported list restores it.
+  await page.evaluate(() => { const s = window.VL3D.extensions.get('em-field').session; s.removePassive(s.coils[0]); });
+  await page.waitForFunction(() => window.VL3D.extensions.get('em-field').state().modules[0]?.source === 'name');
+  state = await emIdle(page);
+  assert.deepEqual(state.modules.map((m) => [m.hierPath, m.source]), [['', 'name']]);
+  await page.evaluate((text) => window.VL3D.extensions.get('em-field').session.importManual(text), JSON.stringify(exported));
+  await page.waitForFunction(() => window.VL3D.extensions.get('em-field').state().modules[0]?.source === 'user');
+  await page.evaluate(() => { const s = window.VL3D.extensions.get('em-field').session; s.saveManual([]); });
+  await page.waitForFunction(() => window.VL3D.extensions.get('em-field').state().modules[0]?.source === 'name');
+  state = await emIdle(page);
 
-  // ---- device metadata wins over the heuristic -----------------------------------------------------------------
-  await openLayout(page, 'OCT_DEV');
-  state = await page.evaluate(() => window.VL3D.extensions.get('em-field').idle());
-  assert.equal(state.showField, true, 'the on/off state is remembered in this browser');
+  // ---- Off again: nothing of the mode is left ------------------------------------------------------------------------
+  await page.locator('#vl3dModeButton').click();
+  await page.locator('.vl3d-modes-item[data-mode=""]').click();
+  await page.waitForFunction(() => window.VL3D.modes.active() === null);
+  await frame(page);
+  assert.deepEqual(await emLeftovers(page), { objects: 0, panels: 0, labels: 0, legends: 0, shapeLayer: null, live: null, modeListeners: 0, renderers: 0 });
+
+  // ---- deep link ?mode=em-field; device metadata wins over the heuristic -----------------------------------------------
+  await openLayout(page, 'OCT_DEV', '&mode=em-field');
+  state = await emIdle(page);
+  assert.equal(state.showField, true, 'deep link activates the mode');
   assert.equal(state.coils[0].source, 'device');
   assert.ok(state.coils[0].label.startsWith('OCT_IND/SPIRAL'));
 
   // ---- twin coils: in-phase versus anti-phase far field ------------------------------------------------------------
-  await openLayout(page, 'TWIN_COILS', '&em=1');
-  state = await page.evaluate(() => window.VL3D.extensions.get('em-field').idle());
+  await openLayout(page, 'TWIN_COILS', '&em=1');   // alias of ?mode=em-field
+  state = await emIdle(page);
   assert.equal(state.coils.length, 2);
   const farField = async (phase) => page.evaluate(async (value) => {
     const em = window.VL3D.extensions.get('em-field');
@@ -182,28 +294,126 @@ try {
     coils.forEach((entry) => { session.drive.get(entry.key).enabled = true; });
     session.setDrive(coils[1], { phaseDeg: value });
     await em.idle();
-    // Far field: exact |B| on a 400 um sphere around the pair (about 3x the coil spacing).
+    // Far field (physics check, outside the displayed region on purpose): exact |B| from the
+    // solved current elements on a 400 um sphere around the pair. The display probe returns
+    // nothing there, which is asserted too.
+    const core = await import(new URL('src/analysis/em-core.js', location.href.split('?')[0]).href);
+    const block = session.volume.blocks[0];
     const cx = (coils[0].center[0] + coils[1].center[0]) / 2;
     const cy = (coils[0].center[1] + coils[1].center[1]) / 2;
+    const outside = session.fieldAtPoint(cx, cy + 400, 5.6);
     let sum = 0;
     for (let i = 0; i < 12; i += 1) for (let j = 1; j < 6; j += 1) {
       const theta = (Math.PI * j) / 6; const phi = (2 * Math.PI * i) / 12;
-      sum += session.fieldAtPoint(cx + 400 * Math.sin(theta) * Math.cos(phi), cy + 400 * Math.sin(theta) * Math.sin(phi), 5.6 + 400 * Math.cos(theta));
+      const p = [cx + 400 * Math.sin(theta) * Math.cos(phi), cy + 400 * Math.sin(theta) * Math.sin(phi), 5.6 + 400 * Math.cos(theta)];
+      const re = [0, 0, 0]; const im = [0, 0, 0];
+      block.coils.forEach((coil, k) => {
+        const d = session.drive.get(coil.key);
+        const b = core.fieldAt(block.analyses[k].elements, ...p);
+        const ph = (d.phaseDeg * Math.PI) / 180;
+        for (let c = 0; c < 3; c += 1) { re[c] += d.currentA * Math.cos(ph) * b[c]; im[c] += d.currentA * Math.sin(ph) * b[c]; }
+      });
+      sum += Math.hypot(...re, ...im);
     }
-    return { sum, affected: em.state().affected };
+    return { sum, outside, affected: em.state().affected };
   }, phase);
   const inPhase = await farField(0);
   const antiPhase = await farField(180);
   evidence.twin = { ratio: antiPhase.sum / inPhase.sum, inPhaseAffected: inPhase.affected, antiPhaseAffected: antiPhase.affected };
   assert.ok(antiPhase.sum < 0.5 * inPhase.sum, `far field anti/in ${antiPhase.sum / inPhase.sum}`);
+  assert.equal(inPhase.outside, null, 'the probe shows nothing outside the coil region');
+
+  // ---- keep-out check on the twin coils: list, locate, export ---------------------------------------------------------
+  {
+    const ko = await page.evaluate(async () => {
+      const em = window.VL3D.extensions.get('em-field');
+      em.setKeepOut({ kind: 'dB', value: 30, groupBy: 'module', ignoreCoilLeads: true });
+      const result = em.keepOut();
+      return { entries: result.entries.map((e) => ({ scope: e.scope, maxB: e.maxB, n: e.shapeCount, d: e.minDistanceUm, flags: e.flags })), thresholdT: result.thresholdT, csv: em.exportKeepOut('csv'), json: JSON.parse(em.exportKeepOut('json')) };
+    });
+    assert.ok(ko.entries.length >= 1 && ko.entries.every((e) => e.maxB >= ko.thresholdT), JSON.stringify(ko));
+    assert.ok(ko.entries.some((e) => e.scope === 'TWIN_COILS/NEIGHBOURS'));
+    assert.ok(ko.csv.includes('scope,kind,deviceKind,maxB_uT') && ko.json.schema === 'vl3d.em-keepout.v1');
+    await page.evaluate(() => { const d = document.querySelector('details[data-mode="em-field"]'); if (d) d.open = true; });
+    const rows = page.locator('#emfKeepOutList .emf-item');
+    assert.equal(await rows.count(), ko.entries.length);
+    await rows.first().locator('button').scrollIntoViewIfNeeded();
+    await rows.first().locator('button').click();
+    await page.waitForFunction(() => window.VL3D.overlay.shapeLayer()?.owner === 'em-field');
+    assert.ok(await page.locator('.vl3d-ext-label').filter({ hasText: 'from the coil' }).count() === 1, 'locate label');
+    const downloadPromise = page.waitForEvent('download');
+    await page.locator('#emfKeepOutCsv').click();
+    const download = await downloadPromise;
+    assert.equal(download.suggestedFilename(), 'em-keepout.csv');
+    evidence.keepOut = { entries: ko.entries, thresholdT: ko.thresholdT };
+    await frame(page);
+    await shot(page, 'test-twin-keepout');
+  }
+
+  // ---- distant coils: two field blocks, nothing drawn or probed in between ----------------------------------------------
+  await openLayout(page, 'TWIN_APART', '&mode=em-field');
+  state = await emIdle(page);
+  assert.equal(state.coils.length, 2);
+  assert.equal(state.volume.blocks.length, 2, 'isolated coils get separate field blocks');
+  const between = await page.evaluate(() => {
+    const em = window.VL3D.extensions.get('em-field');
+    const blocks = em.state().volume.blocks;
+    const gapX = (blocks[0].bbox.max[0] + blocks[1].bbox.min[0]) / 2;
+    return { gapX, inGap: blocks.some((b) => b.bbox.min[0] <= gapX && gapX <= b.bbox.max[0]), value: em.session.fieldAtPoint(gapX, 0, 5.6) };
+  });
+  assert.equal(between.inGap, false);
+  assert.equal(between.value, null, 'no field value outside the coil regions');
+  evidence.apart = state.volume.blocks;
+
+  // ---- unusual stack names + stacked transformer declared as 'xfmr' --------------------------------------------------------
+  await openLayout(page, 'RF_DEMO', '&mode=em-field');
+  state = await emIdle(page);
+  assert.deepEqual(state.coils.map((c) => [c.source, c.ports.sort().join()]).sort(), [['device', 'P1,P2'], ['device', 'S1,S2']]);
+  assert.equal(state.volume.blocks.length, 1, 'stacked windings share one block');
+  const skin = await page.evaluate(() => window.VL3D.extensions.get('em-field').session.skinRows().map((r) => [r.name, r.sigmaSource]));
+  assert.deepEqual(skin[0], ['TM2', 'material']);
+  evidence.xfmr = { coils: state.coils.map((c) => ({ label: c.label, L: c.summary?.inductanceH, R: c.summary?.resistanceOhm })), skin };
+  await frame(page);
+  await shot(page, 'test-stacked-transformer');
+
+  // ---- a layout without coils: skin table only, no field objects ---------------------------------------------------------
+  await openLayout(page, nocoilCell.cell, '&mode=em-field', nocoilCell.library);
+  state = await emIdle(page);
+  assert.equal(state.recognized, true);
+  assert.equal(state.coils.length, 0);
+  assert.equal(state.volume, null);
+  assert.equal(await page.evaluate(() => window.VL3D.extensions.get('em-field').session.renderers.length), 0, 'no 3D field objects');
+  assert.equal(await page.locator('.vl3d-ext-legend').count(), 0);
+  assert.ok((await page.locator('#emfNoPassive').textContent()).includes('No passive device found by name'));
+
+  // ---- a coil inside a circuit: windings from pins, shields and look-alike names left out; geometry guess on demand --
+  await openLayout(page, 'RX_DEMO', '&mode=em-field');
+  state = await emIdle(page);
+  assert.deepEqual(state.modules.map((m) => [m.hierPath, m.matched]), [['RX_DEMO/TANK0', 'tank']]);
+  assert.deepEqual(state.coils.map((c) => c.ports.sort().join()), ['N,P']);
+  assert.equal(state.others.filter((o) => o.role === 'shield').length, 16);
+  assert.ok(state.volume && state.volume.blocks.length === 1);
+  const ko = await page.evaluate(() => window.VL3D.extensions.get('em-field').keepOut().entries.map((e) => [e.scope, e.flags]));
+  assert.ok(!ko.some(([scope]) => scope === 'RX_DEMO/TANK0'), `module shields are left out of the keep-out list: ${JSON.stringify(ko)}`);
+  await page.evaluate(() => { const d = document.querySelector('details[data-mode="em-field"]'); if (d) d.open = true; });
+  await page.locator('#emfGuess').scrollIntoViewIfNeeded();
+  await page.locator('#emfGuess').click();
+  await page.waitForFunction(() => window.VL3D.extensions.get('em-field').state().guesses !== null, null, { timeout: 60000 });
+  evidence.circuit = { coils: state.coils.length, shields: state.others.length, keepOut: ko, guesses: await page.evaluate(() => window.VL3D.extensions.get('em-field').state().guesses) };
+  await frame(page);
+  await shot(page, 'test-coil-in-circuit');
+
+  // ---- no classified metal layers: a clear hint instead of an empty panel ----------------------------------------------
+  await openLayout(page, 'RAW_IND', '&mode=em-field');
+  state = await emIdle(page);
+  assert.equal(state.coils.length, 0);
+  assert.ok((await page.locator('#emfNoMetal').textContent()).includes('No classified metal layers'));
 
   // ---- switched off: no overlay left ---------------------------------------------------------------------------------
   await page.evaluate(() => window.VL3D.extensions.get('em-field').setShowField(false));
+  await page.waitForFunction(() => window.VL3D.modes.active() === null);
   await frame(page);
-  state = await page.evaluate(() => window.VL3D.extensions.get('em-field').state());
-  assert.equal(state.showField, false);
-  assert.equal(await page.evaluate(() => window.VL3D.extensions.get('em-field').session.live), null, 'no pick/motion listeners while off');
-  assert.equal(await page.locator('.vl3d-ext-legend').count(), 0);
+  assert.deepEqual(await emLeftovers(page), { objects: 0, panels: 0, labels: 0, legends: 0, shapeLayer: null, live: null, modeListeners: 0, renderers: 0 });
 
   assert.deepEqual(errors, [], 'no console errors');
   console.log(JSON.stringify({ ok: true, ...evidence }, null, 1));

@@ -143,6 +143,40 @@ function normalizeBackend(backend, directory) {
   return { kind: 'command', command: [...backend.command], cwd: realCwd, env, healthPath };
 }
 
+const MODE_ID_PATTERN = /^[a-z0-9][a-z0-9-]{0,63}$/;
+const SERVICE_PATTERN = /^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$/;
+
+// Optional analysis-mode declaration (docs/EXTENSION_API.md, "Lazy extensions"). Unknown fields are ignored.
+function normalizeModesDeclaration(manifest, id) {
+  const activation = manifest.activation == null ? 'startup' : String(manifest.activation);
+  if (!['startup', 'lazy'].includes(activation)) throw new ExtensionError(400, 'E2024', `Extension ${id}: activation must be "startup" or "lazy"`);
+  if (manifest.modes != null && !Array.isArray(manifest.modes)) throw new ExtensionError(400, 'E2024', `Extension ${id}: modes must be an array`);
+  const seen = new Set();
+  const modes = (manifest.modes || []).slice(0, 32).map((mode, index) => {
+    if (!mode || typeof mode !== 'object' || Array.isArray(mode)) throw new ExtensionError(400, 'E2024', `Extension ${id}: modes[${index}] must be an object`);
+    const modeId = String(mode.id ?? '');
+    if (!MODE_ID_PATTERN.test(modeId)) throw new ExtensionError(400, 'E2024', `Extension ${id}: modes[${index}].id must be 1-64 characters [a-z0-9-]`);
+    if (seen.has(modeId)) throw new ExtensionError(400, 'E2024', `Extension ${id}: mode id ${modeId} is declared twice`);
+    seen.add(modeId);
+    const requires = mode.requires && typeof mode.requires === 'object' ? mode.requires : {};
+    return {
+      id: modeId,
+      title: String(mode.title || modeId).slice(0, 120),
+      ...(mode.description ? { description: String(mode.description).slice(0, 300) } : {}),
+      ...(Number.isFinite(Number(mode.order)) ? { order: Number(mode.order) } : {}),
+      requires: { backend: requires.backend === true, layout: requires.layout === true },
+    };
+  });
+  if (manifest.provides != null && !Array.isArray(manifest.provides)) throw new ExtensionError(400, 'E2024', `Extension ${id}: provides must be an array of service names`);
+  const provides = [...new Set((manifest.provides || []).map(String))];
+  const badService = provides.find((name) => !SERVICE_PATTERN.test(name));
+  if (badService) throw new ExtensionError(400, 'E2024', `Extension ${id}: service name "${badService}" must be [A-Za-z0-9._-]`);
+  if (activation === 'lazy' && !modes.length && !provides.length) {
+    throw new ExtensionError(400, 'E2024', `Extension ${id}: a lazy extension must declare modes or provides, or it would never load`);
+  }
+  return { activation, modes, provides };
+}
+
 export function loadExtensionManifest(path) {
   let directory;
   try { directory = realpathSync(path); } catch { throw new ExtensionError(400, 'E2024', `Extension directory does not exist: ${path}`); }
@@ -175,6 +209,7 @@ export function loadExtensionManifest(path) {
     entry,
     directory,
     backend: normalizeBackend(manifest.backend, directory),
+    ...normalizeModesDeclaration(manifest, id),
   };
 }
 
@@ -233,6 +268,8 @@ export class ExtensionRegistry {
       if (request.error) { this.reject(request, new ExtensionError(400, 'E2024', request.error)); continue; }
       try {
         const extension = loadExtensionManifest(request.path);
+        const clash = extension.modes.find((mode) => [...this.extensions.values()].some((other) => other.modes.some((entry) => entry.id === mode.id)));
+        if (clash) throw new ExtensionError(409, 'E2024', `Mode id ${clash.id} is already declared by another mounted extension`);
         if (this.extensions.has(extension.id)) {
           throw new ExtensionError(409, 'E2024', `Extension id ${extension.id} is already mounted from ${this.extensions.get(extension.id).directory}`);
         }
@@ -261,6 +298,9 @@ export class ExtensionRegistry {
         apiVersion: extension.apiVersion,
         entry: `/ext/${encodeURIComponent(extension.id)}/${extension.entry.split('/').map(encodeURIComponent).join('/')}`,
         hasBackend: Boolean(extension.backend),
+        activation: extension.activation,
+        modes: extension.modes,
+        provides: extension.provides,
       })),
       rejected: this.rejected.map(({ code, message, source }) => ({ code, message, source })),
     };

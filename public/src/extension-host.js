@@ -13,11 +13,14 @@ import {
 import {
   buildZMap, electricalProperties, normalizedDielectrics, normalizedSubstrate, yToZ, zToY,
 } from './extension-stack.js';
+import { terminalsForConductor, validateExcitation } from './extension-excitation.js';
+import { createDock, createModeSwitcher, openExcitationDialog } from './extension-modes-ui.js';
 
 export const EXTENSION_API_VERSION = 1;
 const EVENT_TYPES = new Set([
   'layout:loaded', 'layout:cleared', 'selection:changed', 'pick', 'hover',
   'layers:changed', 'view:changed', 'camera:changed', 'camera:motion',
+  'mode:changed', 'excitation:changed',
 ]);
 // Overlays draw after the layout (three.js sorts by the nearest Group's renderOrder first), so
 // transparent extension materials with depthTest:true / depthWrite:false are occluded by metal.
@@ -569,6 +572,7 @@ function overlayGroup(owner, name, options = {}) {
   group.renderOrder = OVERLAY_RENDER_ORDER; // nested groups reset the group order; keep it above the layout
   overlayRoot.add(group);
   overlayGroups.set(key, { owner, name: String(name), group, persist: options.persist === true });
+  trackForMode(owner, 'groups', key);
   return group;
 }
 
@@ -800,6 +804,7 @@ function setLabel(owner, name, options = {}) {
   apply({ kind: options.kind || 'info', anchor: options.anchor || 'top', text: options.text ?? '', offsetPx: options.offsetPx ?? [0, 0] });
   labelLayer.append(element);
   labels.set(key, label);
+  trackForMode(owner, 'labels', key);
   return Object.freeze({
     update(patch) { if (labels.get(key) === label) apply(patch || {}); },
     remove() { if (labels.get(key) === label) { removeLabel(key); requestRender(); } },
@@ -909,6 +914,7 @@ function setLegend(owner, name, spec) {
   }
   if (!existing) legendLayer.append(element);
   legends.set(key, { owner, name: String(name), element, spec: { ...spec } });
+  trackForMode(owner, 'legends', String(name));
 }
 
 // ---- UI ----------------------------------------------------------------------------------------------
@@ -960,6 +966,7 @@ function createPanel(owner, options = {}) {
   const anchor = location === 'inspector' ? container.querySelector(':scope > .secondary-inspector:not(.vl3d-ext-panel)') : null;
   insertOrdered(container, details, order, anchor);
   panels.set(elementId, { owner, details, body });
+  trackForMode(owner, 'panels', elementId);
   return body;
 }
 
@@ -1001,6 +1008,7 @@ function toolbarButton(owner, options = {}) {
   });
   cluster.append(button);
   toolbarButtons.set(elementId, { owner, button });
+  trackForMode(owner, 'toolbar', elementId);
   return Object.freeze({
     setActive(value) { active = Boolean(value); if (options.toggle) button.setAttribute('aria-pressed', String(active)); },
     setDisabled(value) { button.disabled = Boolean(value); },
@@ -1014,6 +1022,7 @@ function toolbarButton(owner, options = {}) {
 
 function registerSelectionAction(owner, options = {}) {
   if (!options.id || typeof options.run !== 'function') throw codedError('E9003', 'ui.selectionAction needs an id and run()');
+  trackForMode(owner, 'actions', scopedKey(owner, options.id));
   selectionActions.set(scopedKey(owner, options.id), {
     owner, id: String(options.id), label: options.label || String(options.id), title: options.title || '',
     when: typeof options.when === 'function' ? options.when : null, run: options.run,
@@ -1058,10 +1067,12 @@ function subscribe(owner, type, handler) {
   const entry = { owner, handler };
   listeners.get(type).add(entry);
   if (type === 'hover') syncHoverListener();
-  return () => {
+  const unsubscribe = () => {
     listeners.get(type)?.delete(entry);
     if (type === 'hover') syncHoverListener();
   };
+  trackForMode(owner, 'unsubscribe', unsubscribe);
+  return unsubscribe;
 }
 
 function viewState() {
@@ -1145,6 +1156,24 @@ function createApi(owner, descriptor = {}) {
       selectNets: (netKeys) => { if (bridge?.view && layoutIndex() && netKeys) bridge.view.selectNets([...netKeys]); },
     }),
     trace: Object.freeze({ physical: physicalTrace }),
+    modes: Object.freeze({
+      register: (spec) => registerMode(owner, spec),
+      list: modeList,
+      active: () => activeMode?.id || null,
+      activate: (modeId, params) => activateMode(modeId, params),
+      deactivate: () => deactivateMode(),
+    }),
+    services: Object.freeze({
+      provide: (name, impl) => provideService(owner, name, impl),
+      get: getService,
+      has: (name) => services.has(String(name)) || serviceProviders.has(String(name)),
+    }),
+    excitation: Object.freeze({
+      get: () => (excitationDocument ? JSON.parse(JSON.stringify(excitationDocument)) : null),
+      set: (document, options) => setExcitation(document, options || {}),
+      clear: clearExcitation,
+      forNet: excitationForNet,
+    }),
     // Find and view tools of the viewer (added in 1.2.0; see EXTENSION_API.md).
     view: Object.freeze({
       find: (text, options) => (bridge?.view && layoutIndex() ? bridge.view.find(text, options || {}) : []),
@@ -1302,7 +1331,11 @@ async function loadBuiltins() {
   for (const entry of list) {
     const spec = typeof entry === 'string' ? { url: entry } : entry || {};
     if (!spec.url) continue;
-    await activateExtension(new URL(spec.url, new URL('./extensions/index.js', import.meta.url)).href, { id: spec.id, builtin: true, hasBackend: false });
+    const url = new URL(spec.url, new URL('./extensions/index.js', import.meta.url)).href;
+    const descriptor = { id: spec.id, builtin: true, hasBackend: false, modes: spec.modes, provides: spec.provides };
+    // Lazy entries only declare their modes/services; their module is imported on first use.
+    if (spec.activation === 'lazy') declareLazyExtension(spec.id, url, descriptor);
+    else await activateExtension(url, descriptor);
   }
 }
 
@@ -1311,6 +1344,7 @@ async function loadExternal() {
   try {
     const response = await fetch(new URL('../../api/extensions', import.meta.url), { cache: 'no-store' });
     if (!response.ok) return;
+    serverReachable = true;
     payload = await response.json();
   } catch {
     return; // Static deployment without the local server: built-in extensions only.
@@ -1320,9 +1354,13 @@ async function loadExternal() {
   }
   for (const entry of Array.isArray(payload?.extensions) ? payload.extensions : []) {
     if (!entry?.id || typeof entry.entry !== 'string' || !entry.entry.startsWith('/ext/')) continue;
-    await activateExtension(new URL(entry.entry, globalScope.location?.href || import.meta.url).href, {
+    const url = new URL(entry.entry, globalScope.location?.href || import.meta.url).href;
+    const descriptor = {
       id: entry.id, name: entry.name, version: entry.version, apiVersion: entry.apiVersion, hasBackend: entry.hasBackend === true, builtin: false,
-    });
+      modes: entry.modes, provides: entry.provides,
+    };
+    if (entry.activation === 'lazy') declareLazyExtension(entry.id, url, descriptor);
+    else await activateExtension(url, descriptor);
   }
 }
 
@@ -1331,7 +1369,12 @@ function bootExtensions() {
     bootPromise = (async () => {
       await loadBuiltins();
       await loadExternal();
-    })().catch((error) => warn('extension boot failed', error)).finally(() => bootResolve());
+    })().catch((error) => warn('extension boot failed', error)).finally(() => {
+      bootFinished = true;
+      bootResolve();
+      renderModeSwitcher();
+      maybeDeepLink();
+    });
   }
   return bootPromise;
 }
@@ -1340,10 +1383,332 @@ function bootExtensions() {
 // built-in and mounted extension has been activated or has failed.
 const readyPromise = Promise.all([viewerReadyPromise, bootDone]).then(() => globalApi);
 
+// ---- analysis modes, services, excitation (docs/EXTENSION_API.md: Modes, Services, Excitation) ------------
+// At most one mode is active. Everything its extension creates while the mode is active (overlay groups,
+// labels, legends, panels, buttons, selection actions, event listeners, the shape colour layer, docks) is
+// tracked and removed by the host on deactivation, so an Off viewer holds nothing of any mode.
+
+const MODE_ID = /^[a-z0-9][a-z0-9-]{0,63}$/;
+const SERVICE_NAME = /^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$/;
+const SERVICE_LOAD_TIMEOUT_MS = 20000;
+const modeEntries = new Map();
+const lazyExtensions = new Map();
+const services = new Map();
+const serviceProviders = new Map();
+let activeMode = null;
+let modeQueue = Promise.resolve();
+let pendingReactivate = null;
+let modeSwitcher = null;
+let excitationDocument = null;
+let serverReachable = false;
+let deepLinkDone = false;
+let bootFinished = false;
+
+function trackForMode(owner, kind, value) {
+  if (activeMode && activeMode.owner === owner) activeMode.tracked[kind].add(value);
+}
+
+function enqueueMode(task) {
+  const run = modeQueue.then(task);
+  modeQueue = run.catch(() => {});
+  return run;
+}
+
+function normalizeRequires(value) {
+  const requires = value && typeof value === 'object' ? value : {};
+  return { backend: requires.backend === true, layout: requires.layout === true };
+}
+
+function extensionHasBackend(extensionId) {
+  return Boolean(extensions.get(extensionId)?.descriptor?.hasBackend || lazyExtensions.get(extensionId)?.descriptor?.hasBackend);
+}
+
+function modeAvailability(entry) {
+  if (entry.requires.layout && !layoutPresent) return { available: false, reason: 'Open a layout first' };
+  if (entry.requires.backend) {
+    if (!serverReachable) return { available: false, reason: 'Needs the local VL3D server (not available in this static deployment)' };
+    if (!extensionHasBackend(entry.extension)) return { available: false, reason: 'Its extension has no backend' };
+  }
+  if (entry.failed) return { available: false, reason: entry.failed };
+  return { available: true };
+}
+
+function modeList() {
+  return [...modeEntries.values()]
+    .sort((first, second) => first.order - second.order || first.title.localeCompare(second.title))
+    .map((entry) => {
+      const availability = modeAvailability(entry);
+      return {
+        id: entry.id, title: entry.title, description: entry.description, available: availability.available,
+        ...(availability.reason ? { reason: availability.reason } : {}), active: activeMode?.id === entry.id, extension: entry.extension,
+      };
+    });
+}
+
+function renderModeSwitcher() {
+  if (!hasDocument || !bridge) return;
+  if (!modeEntries.size) { modeSwitcher?.remove(); modeSwitcher = null; return; }
+  if (!modeSwitcher) {
+    const toolbar = document.querySelector('.view-toolbar');
+    if (!toolbar) return;
+    modeSwitcher = createModeSwitcher({
+      toolbar,
+      onSelect: (id) => (id ? activateMode(id) : deactivateMode()).catch((error) => {
+        warn(`mode ${id} failed`, error);
+        showToast(`${error.code ? `${error.code}: ` : ''}${error.message}`, { kind: 'error' });
+      }),
+      onExcitation: () => openExcitationDialog({
+        current: excitationDocument,
+        onLoad: (document) => { setExcitation(document, { source: 'file' }); return excitationDocument; },
+        onClear: () => clearExcitation(),
+      }),
+    });
+  }
+  modeSwitcher.render(modeList(), activeMode?.id || null);
+}
+
+function modeSpec(spec, extensionId, declared) {
+  const id = String(spec?.id ?? '');
+  if (!MODE_ID.test(id)) throw codedError('E9003', `Mode id "${id}" must be 1-64 characters [a-z0-9-], starting with a letter or digit`);
+  return {
+    id, extension: extensionId, declared,
+    title: String(spec.title || id).slice(0, 120),
+    description: spec.description ? String(spec.description).slice(0, 300) : '',
+    order: Number.isFinite(Number(spec.order)) ? Number(spec.order) : 100,
+    requires: normalizeRequires(spec.requires),
+    impl: null,
+    failed: '',
+  };
+}
+
+function registerMode(owner, spec = {}) {
+  const entry = modeSpec(spec, owner, false);
+  if (typeof spec.activate !== 'function') throw codedError('E9003', `Mode ${entry.id} needs activate(ctx)`);
+  const existing = modeEntries.get(entry.id);
+  if (existing && !(existing.declared && existing.extension === owner && !existing.impl)) {
+    throw codedError('E9003', `Mode id ${entry.id} is already registered by ${existing.extension || 'window.VL3D'}`);
+  }
+  // A lazily declared mode keeps the manifest's title/order unless the module gives its own.
+  const merged = existing ? { ...existing, ...entry, title: spec.title ? entry.title : existing.title,
+    description: spec.description ? entry.description : existing.description, order: spec.order != null ? entry.order : existing.order,
+    requires: spec.requires ? entry.requires : existing.requires, declared: true } : entry;
+  merged.impl = { activate: spec.activate, deactivate: typeof spec.deactivate === 'function' ? spec.deactivate : () => {} };
+  merged.failed = '';
+  modeEntries.set(entry.id, merged);
+  renderModeSwitcher();
+  return Object.freeze({
+    remove() {
+      if (modeEntries.get(entry.id) !== merged) return;
+      if (activeMode?.id === entry.id) deactivateModeNow();
+      modeEntries.delete(entry.id);
+      renderModeSwitcher();
+    },
+  });
+}
+
+function cleanupActivation(activation) {
+  const { owner, tracked } = activation;
+  try { activation.controller.abort(); } catch { /* already aborted */ }
+  safely(`mode ${activation.id} deactivate()`, () => activation.entry.impl?.deactivate());
+  for (const unsubscribe of tracked.unsubscribe) safely('mode listener cleanup', unsubscribe);
+  for (const key of tracked.groups) removeGroup(key);
+  for (const key of tracked.labels) removeLabel(key);
+  for (const name of tracked.legends) setLegend(owner, name, null);
+  for (const id of tracked.panels) { const panel = panels.get(id); if (panel) { panel.details.remove(); panels.delete(id); } }
+  for (const id of tracked.toolbar) { const button = toolbarButtons.get(id); if (button) { button.button.remove(); toolbarButtons.delete(id); } }
+  for (const key of tracked.actions) selectionActions.delete(key);
+  if (tracked.actions.size) renderSelectionActions();
+  if (shapeLayer?.owner === owner) clearShapeLayer();
+  for (const dock of activation.docks) dock.remove();
+  requestRender();
+}
+
+// Synchronous: used by layout changes and remove(); returns the id that was active.
+function deactivateModeNow() {
+  const activation = activeMode;
+  if (!activation) return null;
+  activeMode = null;
+  cleanupActivation(activation);
+  return activation.id;
+}
+
+function deactivateMode() {
+  return enqueueMode(async () => {
+    const previous = deactivateModeNow();
+    pendingReactivate = null;
+    if (previous) emit('mode:changed', { id: null, previous });
+    renderModeSwitcher();
+  });
+}
+
+function openDock(activation, options = {}) {
+  if (!hasDocument || activeMode !== activation) return null;
+  const viewport = bridge?.viewport || document.getElementById('viewport');
+  if (!viewport) return null;
+  const existing = activation.docks.find((dock) => !dock.removed);
+  if (existing) { if (options.title) existing.setTitle(options.title); return existing.body; }
+  const dock = createDock({ viewport, title: options.title || activation.entry.title, position: options.position, size: options.size });
+  dock.element.dataset.mode = activation.id;
+  activation.docks.push(dock);
+  return dock.body;
+}
+
+function activateMode(id, params = {}) {
+  return enqueueMode(async () => {
+    let entry = modeEntries.get(String(id));
+    if (!entry) throw codedError('E9003', `Unknown analysis mode: ${id}`);
+    if (!entry.impl) {
+      await loadLazyExtension(entry.extension);
+      entry = modeEntries.get(String(id));
+      if (!entry?.impl) {
+        if (entry) entry.failed = `Extension ${entry.extension} did not register this mode`;
+        renderModeSwitcher();
+        throw codedError('E8011', `Extension ${entry?.extension || '?'} did not register mode ${id}`);
+      }
+    }
+    const availability = modeAvailability(entry);
+    if (!availability.available) throw codedError('E9003', `${entry.title} is not available: ${availability.reason}`);
+    const previous = deactivateModeNow();
+    const controller = new AbortController();
+    const activation = {
+      id: entry.id, owner: entry.extension, entry, params: { ...(params || {}) }, controller, docks: [],
+      tracked: { groups: new Set(), labels: new Set(), legends: new Set(), panels: new Set(), toolbar: new Set(), actions: new Set(), unsubscribe: new Set() },
+    };
+    activeMode = activation;
+    const panel = hasDocument ? createPanel(entry.extension, { id: `mode-${entry.id}`, title: entry.title, location: 'inspector', order: 5, open: true }) : null;
+    if (panel) panel.closest('details')?.setAttribute('data-mode', entry.id);
+    const ctx = Object.freeze({
+      panel,
+      params: Object.freeze({ ...activation.params }),
+      signal: controller.signal,
+      dock: (options) => openDock(activation, options || {}),
+    });
+    try {
+      await entry.impl.activate(ctx);
+    } catch (error) {
+      if (activeMode === activation) { activeMode = null; cleanupActivation(activation); }
+      renderModeSwitcher();
+      if (previous) emit('mode:changed', { id: null, previous });
+      throw error;
+    }
+    pendingReactivate = null;
+    emit('mode:changed', { id: entry.id, previous });
+    renderModeSwitcher();
+  });
+}
+
+async function loadLazyExtension(extensionId) {
+  if (extensions.has(extensionId)) return extensions.get(extensionId);
+  const lazy = lazyExtensions.get(extensionId);
+  if (!lazy) return null;
+  if (!lazy.loading) lazy.loading = activateExtension(lazy.url, { ...lazy.descriptor, id: extensionId });
+  return lazy.loading;
+}
+
+function declareLazyExtension(id, url, descriptor) {
+  if (!/^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$/.test(String(id || ''))) {
+    warn(`lazy extension ${url} needs an id`, new Error('missing id'));
+    return;
+  }
+  if (lazyExtensions.has(id) || extensions.has(id)) { warn(`extension id ${id} is declared twice`, new Error('duplicate')); return; }
+  lazyExtensions.set(id, { url, descriptor: { ...descriptor, activation: 'lazy' }, loading: null });
+  for (const mode of Array.isArray(descriptor.modes) ? descriptor.modes : []) {
+    try {
+      const entry = modeSpec(mode, id, true);
+      if (modeEntries.has(entry.id)) { warn(`mode ${entry.id} is declared twice; keeping the first`, new Error('duplicate')); continue; }
+      modeEntries.set(entry.id, entry);
+    } catch (error) {
+      warn(`extension ${id} declares an invalid mode`, error);
+    }
+  }
+  for (const name of Array.isArray(descriptor.provides) ? descriptor.provides : []) {
+    if (SERVICE_NAME.test(String(name)) && !serviceProviders.has(name)) serviceProviders.set(String(name), id);
+  }
+  renderModeSwitcher();
+}
+
+function provideService(owner, name, impl) {
+  if (!SERVICE_NAME.test(String(name || ''))) throw codedError('E9003', `Service name "${name}" must be 1-64 characters [A-Za-z0-9._-]`);
+  if (impl == null) throw codedError('E9003', `Service ${name} needs an implementation`);
+  const record = { owner, impl };
+  services.set(String(name), record);
+  return Object.freeze({ remove() { if (services.get(String(name)) === record) services.delete(String(name)); } });
+}
+
+async function getService(name) {
+  const key = String(name || '');
+  if (services.has(key)) return services.get(key).impl;
+  const provider = serviceProviders.get(key);
+  if (!provider) return null;
+  let timer = null;
+  try {
+    const loaded = await Promise.race([
+      loadLazyExtension(provider),
+      new Promise((resolveLoad) => { timer = setTimeout(() => resolveLoad('timeout'), SERVICE_LOAD_TIMEOUT_MS); }),
+    ]);
+    if (loaded === 'timeout') { warn(`service ${key}: extension ${provider} did not load within ${SERVICE_LOAD_TIMEOUT_MS / 1000} s`, new Error('timeout')); return null; }
+  } finally {
+    clearTimeout(timer);
+  }
+  if (services.has(key)) return services.get(key).impl;
+  warn(`service ${key}: extension ${provider} loaded but did not provide it`, new Error('not provided'));
+  return null;
+}
+
+function setExcitation(document, options = {}) {
+  excitationDocument = Object.freeze(validateExcitation(document, { source: options.source }));
+  emit('excitation:changed', { source: excitationDocument.source });
+}
+
+function clearExcitation() {
+  if (!excitationDocument) return;
+  excitationDocument = null;
+  emit('excitation:changed', { source: null });
+}
+
+function excitationForNet(target) {
+  if (!excitationDocument) return [];
+  return terminalsForConductor(excitationDocument, target, { shapes: viewData()?.shapes || [], pins: layoutIndex()?.pins || [] });
+}
+
+// ?mode=<id>, prefixed parameters (<id>.<name>=value) and ?em=1 as an alias of ?mode=em-field.
+function deepLinkRequest(search) {
+  const query = new URLSearchParams(search || '');
+  let id = query.get('mode');
+  if (!id && query.has('em') && query.get('em') !== '0') id = 'em-field';
+  if (!id) return null;
+  const params = {};
+  for (const [key, value] of query) if (key.startsWith(`${id}.`)) params[key.slice(id.length + 1)] = value;
+  return { id, params, alias: !query.get('mode') };
+}
+
+function maybeDeepLink() {
+  if (deepLinkDone || !bootFinished || !layoutPresent || typeof location === 'undefined') return;
+  deepLinkDone = true;
+  const request = deepLinkRequest(location.search);
+  if (!request) return;
+  if (!modeEntries.has(request.id)) {
+    // ?em=1 with an extension that still handles it by itself is not an error.
+    if (!request.alias) showToast(`Unknown analysis mode in the URL: ${request.id}`, { kind: 'warn' });
+    return;
+  }
+  activateMode(request.id, request.params).catch((error) => {
+    warn(`deep link mode ${request.id} failed`, error);
+    showToast(`${error.code ? `${error.code}: ` : ''}${error.message}`, { kind: 'warn' });
+  });
+}
+
 // ---- viewer hooks --------------------------------------------------------------------------------------
 
 function onLayoutCleared() {
   if (!layoutPresent) return;
+  // An active mode is stopped for the old layout and re-activated with the same params for the new one.
+  if (activeMode) {
+    const params = activeMode.params;
+    const id = deactivateModeNow();
+    pendingReactivate = { id, params };
+    emit('mode:changed', { id: null, previous: id });
+  }
   layoutPresent = false;
   stackCache = null;
   lastSelection = null;
@@ -1363,6 +1728,14 @@ function onLayoutLoaded() {
   emit('layout:loaded', () => ({ info: layoutInfo() }));
   if (listenerCount('selection:changed')) selectionChanged();
   renderSelectionActions();
+  if (modeEntries.size) renderModeSwitcher();
+  if (pendingReactivate) {
+    const { id, params } = pendingReactivate;
+    pendingReactivate = null;
+    const entry = modeEntries.get(id);
+    if (entry && modeAvailability(entry).available) activateMode(id, params).catch((error) => warn(`mode ${id} could not be re-activated`, error));
+  }
+  maybeDeepLink();
 }
 
 function onInspector() {
@@ -1542,7 +1915,11 @@ export function attachViewer(viewerBridge) {
 }
 
 // Test support: the pure parts of the host without a viewer.
-export const internals = Object.freeze({ createApi, emit, listeners, hooks, overlayRoot, activateExtension, get bridge() { return bridge; } });
+export const internals = Object.freeze({
+  createApi, emit, listeners, hooks, overlayRoot, activateExtension, declareLazyExtension, deepLinkRequest,
+  get bridge() { return bridge; }, get activeMode() { return activeMode; }, lazyExtensions, modeEntries,
+  setServerReachable(value) { serverReachable = Boolean(value); },
+});
 
 const globalApi = createApi('', {});
 try {

@@ -1,0 +1,10 @@
+{
+  "schema": "vl3d.excitation.v1",
+  "source": "file",
+  "label": "Octagon inductor example: 1 A from P1 to P2 (synthetic)",
+  "frequencyHz": 5.0e9,
+  "terminals": [
+    { "id": "P1", "pin": { "name": "P1", "hierPath": "OCT_IND/SPIRAL" }, "currentA": 1.0, "phaseDeg": 0 },
+    { "id": "P2", "pin": { "name": "P2", "hierPath": "OCT_IND/UNDERPASS" }, "currentA": -1.0, "phaseDeg": 0 }
+  ]
+}

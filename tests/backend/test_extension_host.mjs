@@ -383,6 +383,137 @@ assert.equal(await internals.activateExtension(`data:text/javascript,${encodeURI
 console.warn = originalWarn;
 assert.ok(!api.extensions.list().some((entry) => entry.id === 'reg-c'), 'failed extensions are not listed');
 
+// ---- modes, services, excitation, lazy extensions --------------------------------------------------------
+{
+  const { validateExcitation, terminalsForConductor } = await import('../../public/src/extension-excitation.js');
+  // Lazy loading: the module must not run before a mode of it is activated (it sets a global on import).
+  const lazySource = `globalThis.__lazyImported = (globalThis.__lazyImported || 0) + 1;
+    export const id = 'lazy-ext';
+    export function activate(api) {
+      api.services.provide('lazy.svc', { hello: () => 'world' });
+      api.modes.register({ id: 'lazy-mode', title: 'Lazy mode', activate(ctx) {
+        globalThis.__lazyCtx = ctx;
+        api.overlay.group('lazy-group');
+        api.overlay.label('lazy-label', { at: { x: 1, y: 1, zUm: 0 }, text: 'x' });
+        api.overlay.shapeColors('lazy-colours', { indices: [0], colors: [0xff0000] });
+        globalThis.__lazyOff = api.on('pick', () => {});
+      }, deactivate() { globalThis.__lazyDeactivated = (globalThis.__lazyDeactivated || 0) + 1; } });
+    }`;
+  internals.declareLazyExtension('lazy-ext', `data:text/javascript,${encodeURIComponent(lazySource)}`, {
+    modes: [{ id: 'lazy-mode', title: 'Lazy mode (declared)', requires: { layout: true } }], provides: ['lazy.svc'],
+  });
+  assert.equal(globalThis.__lazyImported, undefined, 'declaring a lazy extension imports nothing');
+  assert.deepEqual(api.modes.list().map((mode) => [mode.id, mode.available, mode.active]), [['lazy-mode', true, false]]);
+  assert.equal(api.modes.active(), null, 'Off by default');
+  assert.equal(api.services.has('lazy.svc'), true);
+  const changes = [];
+  const offChanges = api.on('mode:changed', (payload) => changes.push(payload));
+  const pickListenersBefore = internals.listeners.get('pick')?.size || 0;
+  await api.modes.activate('lazy-mode', { net: 'OUT' });
+  assert.equal(globalThis.__lazyImported, 1, 'first activation imports the module once');
+  assert.equal(api.modes.active(), 'lazy-mode');
+  assert.deepEqual(globalThis.__lazyCtx.params, { net: 'OUT' });
+  assert.equal(globalThis.__lazyCtx.signal.aborted, false);
+  assert.equal(internals.listeners.get('pick').size, pickListenersBefore + 1);
+  assert.equal(typeof override, 'function', 'the mode coloured shapes');
+  assert.ok([...internals.overlayRoot.children].some((group) => group.name === 'lazy-ext:lazy-group'));
+  assert.deepEqual(changes.at(-1), { id: 'lazy-mode', previous: null });
+  assert.equal((await api.services.get('lazy.svc')).hello(), 'world');
+  // A second mode switches: exactly one mode at a time, the first one is cleaned up by the host.
+  const second = api.modes.register({ id: 'second-mode', title: 'Second', activate() {} });
+  await api.modes.activate('second-mode');
+  assert.equal(globalThis.__lazyDeactivated, 1);
+  assert.equal(globalThis.__lazyCtx.signal.aborted, true, 'the abort signal fires on deactivation');
+  assert.equal(internals.listeners.get('pick')?.size || 0, pickListenersBefore, 'listeners added by the mode are removed');
+  assert.equal(override, null, 'the mode colour layer is cleared');
+  assert.ok(![...internals.overlayRoot.children].some((group) => group.name === 'lazy-ext:lazy-group'), 'mode groups are removed');
+  assert.deepEqual(changes.at(-1), { id: 'second-mode', previous: 'lazy-mode' });
+  assert.deepEqual(api.modes.list().filter((mode) => mode.active).map((mode) => mode.id), ['second-mode']);
+  await api.modes.deactivate();
+  assert.equal(api.modes.active(), null);
+  assert.deepEqual(changes.at(-1), { id: null, previous: 'second-mode' });
+  // Layout change: deactivate, then re-activate with the same params.
+  await api.modes.activate('lazy-mode', { net: 'VDD' });
+  hooks.layoutCleared();
+  assert.equal(api.modes.active(), null);
+  assert.equal(globalThis.__lazyDeactivated, 2);
+  hooks.layoutLoaded();
+  await new Promise((done) => setTimeout(done, 10));
+  assert.equal(api.modes.active(), 'lazy-mode', 're-activated for the new layout');
+  assert.deepEqual(globalThis.__lazyCtx.params, { net: 'VDD' });
+  assert.equal(globalThis.__lazyImported, 1, 'never imported twice');
+  await api.modes.deactivate();
+  // requires: unmet requirements disable the entry with a reason; activation is refused.
+  const needsBackend = api.modes.register({ id: 'needs-backend', title: 'Needs backend', requires: { backend: true }, activate() {} });
+  const entry = api.modes.list().find((mode) => mode.id === 'needs-backend');
+  assert.equal(entry.available, false);
+  assert.match(entry.reason, /server/);
+  await assert.rejects(api.modes.activate('needs-backend'), /not available/);
+  await assert.rejects(api.modes.activate('no-such-mode'), /Unknown analysis mode/);
+  assert.throws(() => api.modes.register({ id: 'Bad Id', activate() {} }), /Mode id/);
+  assert.throws(() => api.modes.register({ id: 'second-mode', activate() {} }), /already registered/);
+  // A failing activate leaves nothing behind.
+  const failing = api.modes.register({ id: 'failing', title: 'Failing', activate() { api.overlay.group('half'); throw new Error('boom'); } });
+  await assert.rejects(api.modes.activate('failing'), /boom/);
+  assert.equal(api.modes.active(), null);
+  assert.ok(![...internals.overlayRoot.children].some((group) => group.name === ':half'));
+  needsBackend.remove(); second.remove(); failing.remove();
+  // Services.
+  assert.equal(await api.services.get('nothing'), null);
+  const provided = api.services.provide('plain', 42);
+  assert.equal(await api.services.get('plain'), 42);
+  provided.remove();
+  assert.equal(api.services.has('plain'), false);
+  internals.declareLazyExtension('broken-provider', `data:text/javascript,${encodeURIComponent("export const id = 'broken-provider'; export function activate() {}")}`, { provides: ['ghost'] });
+  const warnings = [];
+  console.warn = (...args) => warnings.push(args.join(' '));
+  assert.equal(await api.services.get('ghost'), null, 'a provider that does not provide returns null');
+  console.warn = originalWarn;
+  assert.ok(warnings.some((text) => /did not provide/.test(text)));
+  // Deep links.
+  assert.deepEqual(internals.deepLinkRequest('?mode=net-report&net-report.net=OUTP&theme=dark'), { id: 'net-report', params: { net: 'OUTP' }, alias: false });
+  assert.deepEqual(internals.deepLinkRequest('?em=1&em-field.frequencyHz=2e9'), { id: 'em-field', params: { frequencyHz: '2e9' }, alias: true });
+  assert.equal(internals.deepLinkRequest('?em=0'), null);
+  assert.equal(internals.deepLinkRequest('?theme=dark'), null);
+  // Excitation.
+  const excitationEvents = [];
+  api.on('excitation:changed', (payload) => excitationEvents.push(payload));
+  assert.equal(api.excitation.get(), null);
+  const doc = { schema: 'vl3d.excitation.v1', label: 'tb', frequencyHz: 5e9, terminals: [
+    { id: 'P1', pin: { name: 'IN', hierPath: 'DEMO' }, currentA: 1 },
+    { id: 'P2', at: { x: 5, y: 3.5, layer: 'M1' }, currentA: -1, extraField: 'kept' },
+    { id: 'P3', net: 'OUT', voltageV: 0 },
+  ], limits: { M1: { jMaxMaPerUm: 8 } } };
+  api.excitation.set(doc, { source: 'simulation' });
+  assert.deepEqual(excitationEvents.at(-1), { source: 'simulation' });
+  assert.equal(api.excitation.get().terminals[1].extraField, 'kept');
+  assert.equal(api.excitation.get().source, 'simulation');
+  for (const [mutate, field] of [
+    [(d) => { d.schema = 'x'; }, 'schema'],
+    [(d) => { d.terminals[0].currentA = 'one'; }, 'terminals[0].currentA'],
+    [(d) => { delete d.terminals[1].at; }, 'terminals[1]'],
+    [(d) => { d.terminals[2].id = 'P1'; }, 'terminals[2].id'],
+    [(d) => { d.terminals[1].at.x = null; }, 'terminals[1].at.x'],
+    [(d) => { d.limits.M1.jMaxMaPerUm = -1; }, 'limits.M1.jMaxMaPerUm'],
+    [(d) => { d.source = 'guess'; }, 'source'],
+  ]) {
+    const bad = JSON.parse(JSON.stringify(doc));
+    mutate(bad);
+    assert.throws(() => api.excitation.set(bad), (error) => error.code === 'VL3D-E2025' && error.field === field, field);
+  }
+  assert.equal(api.excitation.get().label, 'tb', 'a rejected document does not replace the current one');
+  const inNet = api.excitation.forNet('DEMO::IN').map((terminal) => [terminal.id, terminal.locatedBy]);
+  assert.deepEqual(inNet, [['P1', 'pin']]);
+  const m1Shape = data.shapes.findIndex((shape) => shape.layer === 'M1' && shape.bbox && 5 >= shape.bbox.min[0] && 5 <= shape.bbox.max[0] && 3.5 >= shape.bbox.min[1] && 3.5 <= shape.bbox.max[1]);
+  if (m1Shape >= 0) assert.ok(api.excitation.forNet([m1Shape]).some((terminal) => terminal.id === 'P2' && terminal.locatedBy === 'at'));
+  assert.deepEqual(terminalsForConductor(null, 'x', {}), []);
+  assert.equal(validateExcitation({ schema: 'vl3d.excitation.v1', terminals: [] }).source, 'user');
+  api.excitation.clear();
+  assert.equal(api.excitation.get(), null);
+  assert.deepEqual(excitationEvents.at(-1), { source: null });
+  offChanges();
+}
+
 function stackCacheBust() {
   // Display mode changes reach the host through the view hook, which invalidates its mapping cache.
   hooks.viewChanged();

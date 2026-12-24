@@ -1,0 +1,245 @@
+// DOM for analysis modes (docs/EXTENSION_API.md, "Modes"): the "Analysis" switcher, the "Excitation…"
+// dialog and resizable docks. Created only when a mode exists; no canvas listeners, no per-frame work.
+
+function element(tag, className, text) {
+  const node = document.createElement(tag);
+  if (className) node.className = className;
+  if (text != null) node.textContent = text;
+  return node;
+}
+
+// The toolbar control: a menu button listing modes with availability, plus "Excitation…".
+export function createModeSwitcher({ toolbar, onSelect, onExcitation }) {
+  const cluster = element('div', 'toolbar-cluster vl3d-modes');
+  cluster.setAttribute('role', 'group');
+  cluster.setAttribute('aria-label', 'Analysis modes');
+  const button = element('button', 'vl3d-modes-button', 'Analysis: Off ▾');
+  button.type = 'button';
+  button.id = 'vl3dModeButton';
+  button.setAttribute('aria-haspopup', 'menu');
+  button.setAttribute('aria-expanded', 'false');
+  button.title = 'Switch an analysis mode on, off or to another one';
+  const menu = element('div', 'vl3d-modes-menu');
+  menu.id = 'vl3dModeMenu';
+  menu.setAttribute('role', 'menu');
+  menu.hidden = true;
+  const excitation = element('button', 'vl3d-excitation-button', 'Excitation…');
+  excitation.type = 'button';
+  excitation.id = 'vl3dExcitationButton';
+  excitation.title = 'Terminal currents and voltages used by analysis modes';
+  cluster.append(button, menu, excitation);
+  const help = toolbar.querySelector('.navigation-short-help');
+  if (help) toolbar.insertBefore(cluster, help);
+  else toolbar.append(cluster);
+
+  let items = [];
+  const close = (focusButton = false) => {
+    menu.hidden = true;
+    button.setAttribute('aria-expanded', 'false');
+    document.removeEventListener('pointerdown', outside, true);
+    if (focusButton) button.focus();
+  };
+  const outside = (event) => { if (!cluster.contains(event.target)) close(); };
+  const open = () => {
+    menu.hidden = false;
+    button.setAttribute('aria-expanded', 'true');
+    document.addEventListener('pointerdown', outside, true);
+    (items.find((item) => item.getAttribute('aria-checked') === 'true' && !item.disabled) || items.find((item) => !item.disabled))?.focus();
+  };
+  button.addEventListener('click', () => (menu.hidden ? open() : close()));
+  button.addEventListener('keydown', (event) => {
+    if (event.key === 'ArrowDown' || event.key === 'Enter' || event.key === ' ') { event.preventDefault(); open(); }
+  });
+  menu.addEventListener('keydown', (event) => {
+    const enabled = items.filter((item) => !item.disabled);
+    const index = enabled.indexOf(document.activeElement);
+    if (event.key === 'Escape') { event.preventDefault(); close(true); }
+    else if (event.key === 'ArrowDown' || event.key === 'ArrowUp') {
+      event.preventDefault();
+      const step = event.key === 'ArrowDown' ? 1 : -1;
+      enabled[(index + step + enabled.length) % enabled.length]?.focus();
+    } else if (event.key === 'Home') { event.preventDefault(); enabled[0]?.focus(); }
+    else if (event.key === 'End') { event.preventDefault(); enabled.at(-1)?.focus(); }
+  });
+  excitation.addEventListener('click', () => onExcitation());
+
+  return {
+    element: cluster,
+    render(modes, activeId) {
+      const active = modes.find((mode) => mode.id === activeId);
+      button.textContent = `Analysis: ${active ? active.title : 'Off'} ▾`;
+      button.classList.toggle('is-active', Boolean(active));
+      menu.textContent = '';
+      const entries = [{ id: null, title: 'Off', description: 'No analysis mode', available: true }, ...modes];
+      items = entries.map((mode) => {
+        const item = element('button', 'vl3d-modes-item');
+        item.type = 'button';
+        item.setAttribute('role', 'menuitemradio');
+        item.setAttribute('aria-checked', String((mode.id ?? null) === (activeId ?? null)));
+        item.dataset.mode = mode.id ?? '';
+        item.disabled = !mode.available;
+        const title = element('span', 'vl3d-modes-title', mode.title);
+        const detail = element('span', 'vl3d-modes-detail', mode.available ? (mode.description || '') : (mode.reason || 'Not available'));
+        item.append(title, detail);
+        item.title = mode.available ? (mode.description || mode.title) : `${mode.title}: ${mode.reason || 'not available'}`;
+        item.addEventListener('click', () => { close(true); onSelect(mode.id ?? null); });
+        menu.append(item);
+        return item;
+      });
+    },
+    close,
+    remove() { close(); cluster.remove(); },
+  };
+}
+
+// A resizable dock below or right of the 3D viewport. The viewport box shrinks by the dock size (margin on
+// the grid item), so the viewer's own resize observer re-sizes the renderer; closing restores it.
+export function createDock({ viewport, title = '', position = 'bottom', size, onClose }) {
+  const side = position === 'right' ? 'right' : 'bottom';
+  const dock = element('section', `vl3d-dock vl3d-dock-${side}`);
+  dock.setAttribute('role', 'region');
+  dock.setAttribute('aria-label', title || 'Analysis results');
+  const handle = element('div', 'vl3d-dock-handle');
+  handle.setAttribute('role', 'separator');
+  handle.setAttribute('aria-orientation', side === 'bottom' ? 'horizontal' : 'vertical');
+  handle.tabIndex = 0;
+  handle.title = 'Drag (or use arrow keys) to resize';
+  const header = element('div', 'vl3d-dock-header');
+  const heading = element('strong', 'vl3d-dock-title', title);
+  const closeButton = element('button', 'vl3d-dock-close', '×');
+  closeButton.type = 'button';
+  closeButton.title = 'Close the dock (the mode stays active)';
+  closeButton.setAttribute('aria-label', 'Close dock');
+  header.append(heading, closeButton);
+  const body = element('div', 'vl3d-dock-body');
+  dock.append(handle, header, body);
+  document.body.append(dock);
+  const marginProperty = side === 'bottom' ? 'marginBottom' : 'marginRight';
+  const previousMargin = viewport.style[marginProperty];
+  const limits = () => (side === 'bottom'
+    ? [120, Math.max(160, Math.round(window.innerHeight * 0.7))]
+    : [220, Math.max(260, Math.round(window.innerWidth * 0.6))]);
+  let current = Number(size) > 0 ? Number(size) : (side === 'bottom' ? 260 : 380);
+  const place = () => {
+    const rect = viewport.getBoundingClientRect();
+    if (side === 'bottom') Object.assign(dock.style, { left: `${rect.left}px`, top: `${rect.bottom}px`, width: `${rect.width}px`, height: `${current}px` });
+    else Object.assign(dock.style, { left: `${rect.right}px`, top: `${rect.top}px`, width: `${current}px`, height: `${rect.height}px` });
+  };
+  const apply = (value) => {
+    const [low, high] = limits();
+    current = Math.round(Math.min(high, Math.max(low, value)));
+    viewport.style[marginProperty] = `${current}px`;
+    place();
+  };
+  const observer = typeof ResizeObserver === 'function' ? new ResizeObserver(place) : null;
+  observer?.observe(viewport);
+  window.addEventListener('resize', place);
+  let drag = null;
+  handle.addEventListener('pointerdown', (event) => {
+    event.preventDefault();
+    drag = { pointerId: event.pointerId, start: side === 'bottom' ? event.clientY : event.clientX, size: current };
+    handle.setPointerCapture?.(event.pointerId);
+  });
+  handle.addEventListener('pointermove', (event) => {
+    if (!drag || event.pointerId !== drag.pointerId) return;
+    const delta = (side === 'bottom' ? event.clientY : event.clientX) - drag.start;
+    apply(drag.size - delta);
+  });
+  const endDrag = (event) => { if (drag && event.pointerId === drag.pointerId) { handle.releasePointerCapture?.(event.pointerId); drag = null; } };
+  handle.addEventListener('pointerup', endDrag);
+  handle.addEventListener('pointercancel', endDrag);
+  handle.addEventListener('keydown', (event) => {
+    const grow = side === 'bottom' ? 'ArrowUp' : 'ArrowLeft';
+    const shrink = side === 'bottom' ? 'ArrowDown' : 'ArrowRight';
+    if (event.key === grow) { event.preventDefault(); apply(current + 24); }
+    else if (event.key === shrink) { event.preventDefault(); apply(current - 24); }
+  });
+  let removed = false;
+  const remove = () => {
+    if (removed) return;
+    removed = true;
+    observer?.disconnect();
+    window.removeEventListener('resize', place);
+    viewport.style[marginProperty] = previousMargin;
+    dock.remove();
+  };
+  closeButton.addEventListener('click', () => { remove(); onClose?.(); });
+  apply(current);
+  return {
+    element: dock,
+    body,
+    get size() { return current; },
+    setTitle(value) { heading.textContent = value; dock.setAttribute('aria-label', value || 'Analysis results'); },
+    resize: apply,
+    remove,
+    get removed() { return removed; },
+  };
+}
+
+// "Excitation…" dialog: load a JSON file, show the terminal table, clear.
+export function openExcitationDialog({ current, onLoad, onClear }) {
+  document.getElementById('vl3dExcitationDialog')?.remove();
+  const dialog = element('dialog', 'vl3d-excitation-dialog');
+  dialog.id = 'vl3dExcitationDialog';
+  dialog.setAttribute('aria-labelledby', 'vl3dExcitationTitle');
+  const heading = element('h2', '', 'Excitation');
+  heading.id = 'vl3dExcitationTitle';
+  const note = element('p', 'vl3d-excitation-note');
+  const table = element('table', 'vl3d-excitation-table');
+  const message = element('p', 'vl3d-excitation-message');
+  message.setAttribute('role', 'status');
+  const actions = element('div', 'vl3d-excitation-actions');
+  const input = element('input');
+  input.type = 'file';
+  input.accept = '.json,application/json';
+  input.id = 'vl3dExcitationFile';
+  input.className = 'visually-hidden';
+  const load = element('button', '', 'Load JSON…');
+  load.type = 'button';
+  const clear = element('button', '', 'Clear');
+  clear.type = 'button';
+  const done = element('button', 'button accent-button', 'Close');
+  done.type = 'button';
+  actions.append(input, load, clear, done);
+  dialog.append(heading, note, table, message, actions);
+  const render = (document) => {
+    table.textContent = '';
+    clear.disabled = !document;
+    if (!document) {
+      note.textContent = 'No excitation is set. Each analysis mode uses its own default (for an inductor or transformer: 1 A in at one end and out at the other). Load a vl3d.excitation.v1 JSON file, for example one exported from a simulation.';
+      return;
+    }
+    note.textContent = `${document.label ? `${document.label} · ` : ''}source: ${document.source}${document.frequencyHz ? ` · ${document.frequencyHz} Hz` : ''} · ${document.terminals.length} terminal(s)`;
+    const head = element('tr');
+    for (const name of ['Terminal', 'Located by', 'Current (A)', 'Voltage (V)', 'Phase (°)']) head.append(element('th', '', name));
+    table.append(head);
+    for (const terminal of document.terminals) {
+      const row = element('tr');
+      const where = terminal.pin ? `pin ${terminal.pin.hierPath ? `${terminal.pin.hierPath}::` : ''}${terminal.pin.name}`
+        : terminal.net != null ? `net ${terminal.net}` : terminal.at ? `at (${terminal.at.x}, ${terminal.at.y})${terminal.at.layer ? ` ${terminal.at.layer}` : ''}`
+          : `shape ${terminal.shapeIndex}`;
+      for (const value of [terminal.id, where, terminal.currentA ?? '—', terminal.voltageV ?? '—', terminal.phaseDeg ?? '—']) row.append(element('td', '', String(value)));
+      table.append(row);
+    }
+  };
+  render(current);
+  load.addEventListener('click', () => input.click());
+  input.addEventListener('change', async () => {
+    const file = input.files?.[0];
+    if (!file) return;
+    try {
+      render(await onLoad(JSON.parse(await file.text())));
+      message.textContent = `Loaded ${file.name}`;
+    } catch (error) {
+      message.textContent = `${error.code ? `${error.code}: ` : ''}${error.message}`;
+    }
+    input.value = '';
+  });
+  clear.addEventListener('click', () => { onClear(); render(null); message.textContent = 'Excitation cleared'; });
+  done.addEventListener('click', () => dialog.close());
+  dialog.addEventListener('close', () => dialog.remove());
+  document.body.append(dialog);
+  if (typeof dialog.showModal === 'function') dialog.showModal();
+  else dialog.setAttribute('open', '');
+  return dialog;
+}

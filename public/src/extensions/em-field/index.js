@@ -2,38 +2,69 @@
 // magnetostatic field overlay (volume, iso-shells or a contour slice).
 // Uses the extension host API v1 (docs/EXTENSION_API.md).
 import {
-  MU0, describeCoil, skinTable, skinDepthUm, layerConductivity, mohanInductanceH,
-  combineMagnitude, percentile, affectedShapes, fieldAt, isMetalLayer, isViaLayer, autoPorts,
-  buildConductorGrid, topConductorLayers, createShapePacker,
+  MU0, skinTable, skinDepthUm, layerConductivity, mohanInductanceH,
+  combineMagnitude, percentile, fieldAt, isMetalLayer, isViaLayer, autoPorts,
+  buildConductorGrid, topConductorLayers, createShapePacker, fieldRegions,
 } from '../../analysis/em-core.js';
+import { keepOutCheck, keepOutCsv, keepOutJson, resolveThresholdT } from '../../analysis/keepout.js';
+import { createPassivesService } from '../../analysis/passives.js';
+import {
+  DEFAULT_PASSIVE_PATTERNS, passiveKind, parsePassivePatterns, formatPassivePatterns, normalizePatterns,
+  coilFromConductor,
+} from '../../analysis/passive-names.js';
 import { FieldCompute } from './compute.js';
 import { FieldRenderer, COLORMAPS, colormapCss } from './render.js';
 import { buildPanel } from './panel.js';
 
 export const id = 'em-field';
 
-const INDUCTIVE = /inductor|transformer|balun|coil/i;
 const SLICE_MS = 20; // main-thread budget per slice while collecting shapes for recognition
 const cancelled = () => Object.assign(new Error('cancelled'), { cancelled: true });
 const nextTask = () => new Promise((resolve) => setTimeout(resolve, 0));
 
 const DEFAULTS = Object.freeze({
   frequencyHz: 5e9, mode: 'shells', thresholdDb: 40, opacity: 0.55, colormap: 'inferno', resolution: 64,
-  unit: 'T', affectedDb: 30, edgeWeighting: false, showSkin: true, sliceAxis: 'z', slicePosition: 0.5,
+  unit: 'T', edgeWeighting: false, showSkin: true, sliceAxis: 'z', slicePosition: 0.5,
+  regionK: 1, excludeLayers: [],
+});
+const KEEP_OUT_DEFAULTS = Object.freeze({
+  kind: 'dB', value: 30, groupBy: 'module', activeOnly: false, ignoreGuardRings: false, ignoreCoilLeads: true, ignoreShields: true, layers: '', shell: true,
 });
 
 let session = null;
+export const MODE_ID = 'em-field';
+const NO_PANEL = Object.freeze({ refresh() {}, setStatus() {}, refreshSelection() {}, applyTheme() {} });
 
+// With the analysis-mode API the extension only registers its
+// mode and the passives service here; nothing else exists until the mode is
+// switched on. Older hosts get the previous toolbar-button behaviour.
 export async function activate(api) {
   session = new EmFieldSession(api);
-  session.start();
+  if (api.modes?.register) {
+    session.inModeHost = true;
+    session.modeHandle = api.modes.register({
+      id: MODE_ID, title: 'Skin depth & magnetic field', order: 10, requires: { layout: true },
+      description: 'Magnetostatic field, skin depth and keep-out check around inductors and transformers',
+      activate: (ctx) => session.activateMode(ctx),
+      deactivate: () => session.deactivateMode(),
+    });
+    session.serviceHandle = api.services?.provide?.('passives', session.passives) || null;
+  } else {
+    session.start();
+  }
   // Handle for scripts and tests: window.VL3D.extensions.get('em-field').
   return Object.freeze({
     session,
-    setShowField: (active) => session.setShowField(active),
+    setShowField: (active) => (session.inModeHost
+      ? (active ? api.modes.activate(MODE_ID) : api.modes.deactivate())
+      : session.setShowField(active)),
     setSetting: (name, value) => session.setSetting(name, value),
+    setKeepOut: (patch) => session.setKeepOut(patch),
+    keepOut: () => session.keepOut,
+    exportKeepOut: (format) => session.exportKeepOut(format),
+    passives: session.passives,
     state: () => session.state(),
-    idle: () => Promise.resolve(session.updating).then(() => session.state()),
+    idle: async () => { await session.activation; await session.updating; return session.state(); },
   });
 }
 
@@ -87,6 +118,9 @@ class EmFieldSession {
     this.coilCache = new Map();           // layout key -> recognised coils
     this.coilsKey = null;                 // layout key whose coils are in this.coils
     this.recognition = null;              // progress and timing of the last recognition
+    this.panel = NO_PANEL;
+    this.modeListeners = [];
+    this.excitationInfo = { source: 'default', label: '', notes: [] };
     this.unsubscribe = [];
     this.coils = [];
     this.drive = new Map();     // coil key -> { enabled, portA, portB, currentA, phaseDeg }
@@ -95,12 +129,16 @@ class EmFieldSession {
     this.settings = { ...DEFAULTS, ...(this.load('settings') || {}) };
     this.sigmaOverrides = this.load('sigma') || {};
     if (!COLORMAPS.includes(this.settings.colormap)) this.settings.colormap = DEFAULTS.colormap;
+    this.settings.keepOut = { ...KEEP_OUT_DEFAULTS, ...(this.settings.keepOut || {}) };
+    this.renderers = [];
+    this.keepOut = null;
+    // passives service: recognition on demand, also while the overlay is off.
+    this.passives = createPassivesService(() => this.ensureCoils(), () => this.layers());
     this.showField = false;
     this.generation = 0;
     this.status = '';
-    this.affected = [];
     this.labels = [];
-    this.renderer = null;
+    this.renderer = null; // first block's renderer (also draws the skin sections)
   }
 
   load(key) {
@@ -109,6 +147,157 @@ class EmFieldSession {
 
   save() {
     try { this.api.storage?.set('settings', this.settings); this.api.storage?.set('sigma', this.sigmaOverrides); } catch { /* storage is optional */ }
+  }
+
+  // ---- analysis mode -------------------------------------------------------
+
+  async activateMode(ctx) {
+    const { api } = this;
+    this.ctx = ctx;
+    const key = api.layout.info()?.key || '';
+    if (key !== this.layoutKey) {
+      // Another layout since the last activation: drop the per-layout state (the coil cache stays).
+      this.reset();
+      this.coils = [];
+      this.layoutKey = key;
+    }
+    this.panel = buildPanel(this, ctx.panel);
+    const on = (type, handler) => { try { this.modeListeners.push(api.on(type, handler)); } catch (error) { console.warn(`EM field: no '${type}' event`, error); } };
+    this.modeListeners = [];
+    on('view:changed', () => this.onViewChanged());
+    on('selection:changed', () => this.panel.refreshSelection());
+    if (api.excitation) on('excitation:changed', (event) => this.onExcitationChanged(event));
+    ctx.signal?.addEventListener('abort', () => { this.generation += 1; this.compute.reset(); }, { once: true });
+    this.showField = true;
+    this.setLiveListeners(true);
+    this.activation = Promise.resolve();
+    this.update(); // returns at once; recognition and the field follow in the background
+  }
+
+  deactivateMode() {
+    this.showField = false;
+    this.generation += 1;
+    this.compute.reset();
+    if (this.coilsKey !== this.layoutKey) this.cancelRecognition();
+    this.setLiveListeners(false);
+    (this.modeListeners || []).forEach((off) => { try { off(); } catch { /* already removed by the host */ } });
+    this.modeListeners = [];
+    this.clearOverlays();
+    this.panel = NO_PANEL;
+    this.ctx = null;
+  }
+
+  // ---- excitation --------------------------------------------------------
+
+  // Where a terminal sits, from its most specific locator (null when only a net is known).
+  terminalPoint(terminal) {
+    const { api } = this;
+    if (terminal.pin?.name) {
+      const filter = { name: terminal.pin.name, ...(terminal.pin.hierPath ? { hierPath: terminal.pin.hierPath } : {}) };
+      const pin = (api.layout.pins?.(filter) || [])[0];
+      if (pin?.bbox) return { x: 0.5 * (pin.bbox.min[0] + pin.bbox.max[0]), y: 0.5 * (pin.bbox.min[1] + pin.bbox.max[1]) };
+    }
+    if (terminal.at && Number.isFinite(terminal.at.x)) return { x: terminal.at.x, y: terminal.at.y };
+    if (Number.isInteger(terminal.shapeIndex)) {
+      const shape = api.layout.shapes({ indices: [terminal.shapeIndex] })[0];
+      if (shape) return { x: 0.5 * (shape.bbox.min[0] + shape.bbox.max[0]), y: 0.5 * (shape.bbox.min[1] + shape.bbox.max[1]) };
+    }
+    return null;
+  }
+
+  nearestPort(coil, point) {
+    let best = null; let bestD = Infinity;
+    for (const port of this.portChoices(coil)) {
+      const b = port.bbox;
+      const d = Math.hypot(0.5 * (b.min[0] + b.max[0]) - point.x, 0.5 * (b.min[1] + b.max[1]) - point.y);
+      if (d < bestD) { bestD = d; best = port; }
+    }
+    return best;
+  }
+
+  // Drive each coil from the excitation document's terminals on it; coils
+  // without terminals keep the default (1 A in at one end, out at the other).
+  applyExcitation() {
+    const ex = this.api.excitation;
+    const doc = ex?.get?.() || null;
+    const info = { source: doc?.source || 'default', label: doc?.label || '', notes: [] };
+    if (doc && Number(doc.frequencyHz) > 0) this.settings.frequencyHz = Number(doc.frequencyHz);
+    for (const coil of this.coils) {
+      const drive = this.drive.get(coil.key);
+      if (!drive) continue;
+      const terminals = doc ? (ex.forNet(coil.shapeIndices) || []) : [];
+      if (!terminals.length) {
+        if (drive.fromExcitation) {
+          const choices = coil.portChoices;
+          Object.assign(drive, { portA: choices[0] || null, portB: choices[1] || null, currentA: 1, phaseDeg: 0, fromExcitation: false });
+        }
+        continue;
+      }
+      const located = [];
+      for (const terminal of terminals) {
+        const point = this.terminalPoint(terminal);
+        if (!point) { info.notes.push(`${terminal.id}: located by net only, ports of ${coil.label} kept`); continue; }
+        if (!Number.isFinite(Number(terminal.currentA))) { info.notes.push(`${terminal.id}: no current (voltage-only terminals do not drive a magnetostatic field)`); continue; }
+        located.push({ terminal, port: this.nearestPort(coil, point) });
+      }
+      const into = located.filter((t) => Number(t.terminal.currentA) > 0).sort((a, b) => b.terminal.currentA - a.terminal.currentA)[0];
+      const out = located.filter((t) => Number(t.terminal.currentA) < 0).sort((a, b) => a.terminal.currentA - b.terminal.currentA)[0];
+      const first = into || (out ? { terminal: { ...out.terminal, currentA: -out.terminal.currentA }, port: null } : null);
+      if (!first) continue;
+      const portA = into?.port || drive.portA;
+      const portB = out?.port && out.port !== portA ? out.port : this.portChoices(coil).find((p) => p !== portA) || drive.portB;
+      Object.assign(drive, {
+        enabled: true, portA, portB, currentA: Math.abs(Number(first.terminal.currentA)),
+        phaseDeg: Number(first.terminal.phaseDeg) || 0, fromExcitation: true,
+      });
+    }
+    this.excitationInfo = info;
+  }
+
+  driveSignature() {
+    return JSON.stringify(this.coils.map((coil) => {
+      const d = this.drive.get(coil.key) || {};
+      return [coil.key, d.enabled, d.portA?.name, d.portB?.name, d.currentA, d.phaseDeg];
+    }));
+  }
+
+  // The panel's currents/phases/ports go back to the shared document (source 'user');
+  // terminals of other conductors in the document are kept.
+  writeExcitation() {
+    const ex = this.api.excitation;
+    if (!ex?.set) return;
+    const doc = ex.get?.() || null;
+    const mine = new Set();
+    if (doc) for (const coil of this.coils) for (const t of ex.forNet(coil.shapeIndices) || []) mine.add(t.id);
+    const terminals = (doc?.terminals || []).filter((t) => !mine.has(t.id));
+    const used = new Set(terminals.map((t) => t.id));
+    const locator = (port) => (port.source === 'pin'
+      ? { pin: { name: port.name, ...(port.hierPath ? { hierPath: port.hierPath } : {}) } }
+      : { at: { x: 0.5 * (port.bbox.min[0] + port.bbox.max[0]), y: 0.5 * (port.bbox.min[1] + port.bbox.max[1]), ...(port.layer ? { layer: port.layer } : {}) } });
+    for (const coil of this.activeCoils()) {
+      const d = this.drive.get(coil.key);
+      for (const [port, sign] of [[d.portA, 1], [d.portB, -1]]) {
+        let id = `${coil.label.split(' (')[0]} ${port.name}`;
+        while (used.has(id)) id = `${id}'`;
+        used.add(id);
+        terminals.push({ id, ...locator(port), currentA: sign * d.currentA, phaseDeg: d.phaseDeg });
+      }
+    }
+    const next = { schema: 'vl3d.excitation.v1', ...(doc || {}), source: 'user', terminals };
+    if (next.frequencyHz == null) next.frequencyHz = this.settings.frequencyHz;
+    this.writtenSignature = this.driveSignature();
+    try { ex.set(next, { source: 'user' }); } catch (error) { console.warn('EM field: excitation not written', error); }
+  }
+
+  onExcitationChanged() {
+    if (!this.showField || this.coilsKey !== this.layoutKey) return;
+    const before = this.driveSignature();
+    this.applyExcitation();
+    const after = this.driveSignature();
+    this.panel.refresh();
+    if (after === before) return;
+    if (after === this.writtenSignature) return;
+    this.update();
   }
 
   start() {
@@ -153,12 +342,17 @@ class EmFieldSession {
           key: coil.key, label: coil.label, source: coil.source, confidence: coil.confidence, turns: coil.turns,
           outerUm: coil.outerUm, innerUm: coil.innerUm, layers: [...coil.layers], center: [...coil.center],
           ports: coil.ports.map((p) => p.name), enabled: !!drive?.enabled, currentA: drive?.currentA, phaseDeg: drive?.phaseDeg,
+          kind: coil.kind, module: coil.module ?? null, portsGuessed: !!coil.portsGuessed,
           summary: this.coilSummary(coil).summary,
         };
       }),
-      volume: v?.magnitude ? { dims: [...v.dims], level: v.level, peakT: v.peakT } : null,
+      volume: v?.peakT ? { blocks: v.blocks.map((b) => ({ dims: [...b.dims], coils: b.coils.length, bbox: { min: [b.geometry.x0, b.geometry.y0], max: [b.geometry.x1, b.geometry.y1] } })), dims: [...v.blocks[0].dims], level: v.level, peakT: v.peakT } : null,
+      keepOut: this.keepOut ? { thresholdT: this.keepOut.thresholdT, checked: this.keepOut.checked, entries: this.keepOut.entries.length } : null,
       recognized: this.coilsKey === this.layoutKey && this.coilsKey != null, recognition: this.recognition ? { ...this.recognition } : null,
-      affected: this.affected.map((g) => ({ key: g.key, count: g.indices.length, peakT: g.peakT })),
+      modules: (this.modules || []).map((m) => ({ hierPath: m.hierPath, kind: m.kind, source: m.source, matched: m.matched })),
+      others: (this.passiveOthers || []).map((o) => ({ module: o.module, role: o.role, shapes: o.shapeIndices.length })),
+      patternSource: this.patternSource || null, manual: this.manualList(), guesses: this.guesses ? this.guesses.length : null,
+      affected: (this.keepOut?.entries || []).map((e) => ({ key: e.scope, kind: e.kind, count: e.shapeCount, peakT: e.maxB, flags: e.flags })),
       labels: this.labels.length, probe: this.lastProbe || null, timings: this.timings || null,
     };
   }
@@ -178,7 +372,7 @@ class EmFieldSession {
     this.coilsKey = null;
     this.clearOverlays();
     this.coils = []; this.drive.clear(); this.analyses.clear(); this.fields.clear();
-    this.affected = []; this.volume = null;
+    this.keepOut = null; this.volume = null;
     this.panel.refresh();
   }
 
@@ -186,16 +380,19 @@ class EmFieldSession {
   // host's colour layer nor the renderer (no extra frame on large layouts).
   clearOverlays() {
     const { api } = this;
-    const drawn = this.renderer || this.labels.length || this.probeLabel || this.legendShown || this.highlighted;
+    const drawn = this.renderers.length || this.labels.length || this.probeLabel || this.keepOutLabel || this.legendShown || this.highlighted;
     if (!drawn) return;
     this.labels.forEach((label) => label.remove?.());
     this.labels = [];
     this.probeLabel?.remove?.(); this.probeLabel = null;
-    this.renderer?.dispose();
+    this.keepOutLabel?.remove?.(); this.keepOutLabel = null;
+    this.renderers.forEach((renderer) => renderer.dispose());
+    this.renderers = [];
     this.renderer = null;
     try { api.overlay.remove('field'); } catch { /* ignore */ }
+    if (this.highlighted) { try { api.overlay.legend('em-keepout', null); } catch { /* ignore */ } }
     if (this.legendShown) { try { api.overlay.legend('field', null); } catch { /* ignore */ } }
-    if (this.highlighted) { try { api.overlay.clearShapes('em-affected'); } catch { /* ignore */ } }
+    if (this.highlighted) { try { api.overlay.clearShapes('em-keepout'); } catch { /* ignore */ } }
     this.legendShown = false;
     this.highlighted = false;
     api.requestRender?.();
@@ -218,11 +415,142 @@ class EmFieldSession {
   }
 
   redetect() {
+    // A recognition still running was started with the previous list or patterns.
+    this.cancelRecognition();
     this.coilCache.delete(this.layoutKey);
     this.coilsKey = null;
-    this.coils = this.coils.filter((coil) => coil.source === 'selection');
+    this.coils = [];
     if (this.showField) this.update();
     else this.ensureCoils().catch((error) => { if (!error?.cancelled) console.warn('EM field: recognition failed', error); });
+  }
+
+  // ---- name patterns and the manual list -------------------------------------------------
+
+  // Pattern table: edited in the panel (per browser) > profile electricalExtras.passivePatterns > built-in words.
+  patternsInfo() {
+    const user = this.load('patterns');
+    if (user && typeof user === 'object') return { table: normalizePatterns(user), source: 'user' };
+    let profile = null;
+    try { profile = this.api.stack.extras?.()?.passivePatterns ?? null; } catch { profile = null; }
+    if (typeof profile === 'string' && profile.trim()) return { table: normalizePatterns(parsePassivePatterns(profile)), source: 'profile' };
+    if (profile && typeof profile === 'object') return { table: normalizePatterns(profile), source: 'profile' };
+    return { table: normalizePatterns(DEFAULT_PASSIVE_PATTERNS), source: 'default' };
+  }
+
+  setPatterns(text) {
+    try {
+      if (text == null) this.api.storage?.set('patterns', undefined);
+      else this.api.storage?.set('patterns', normalizePatterns(parsePassivePatterns(text)));
+    } catch { /* storage is optional */ }
+    this.redetect();
+  }
+
+  patternsText() {
+    return formatPassivePatterns(this.patternsInfo().table);
+  }
+
+  manualList() {
+    const list = this.load(`manual:${this.layoutKey || ''}`);
+    return Array.isArray(list) ? list : [];
+  }
+
+  saveManual(list) {
+    try { this.api.storage?.set(`manual:${this.layoutKey || ''}`, list); } catch { /* optional */ }
+    this.redetect();
+  }
+
+  // Modules selected in the hierarchy become passives; without a module, the
+  // selected net or trace result becomes a coil conductor.
+  addSelectionAsPassive() {
+    const { api } = this;
+    const selection = api.selection.get();
+    const list = this.manualList();
+    if (selection.instancePaths?.length) {
+      for (const hierPath of selection.instancePaths) {
+        if (list.some((item) => item.type === 'module' && item.hierPath === hierPath)) continue;
+        const filtered = list.filter((item) => !(item.type === 'exclude' && item.hierPath === hierPath));
+        list.length = 0; list.push(...filtered);
+        list.push({ type: 'module', hierPath, kind: passiveKind([hierPath.split('/').pop()], this.patternsInfo().table) });
+      }
+      this.saveManual(list);
+      return true;
+    }
+    const layers = this.layers();
+    const conductor = new Set(layers.filter((l) => isMetalLayer(l) || isViaLayer(l)).map((l) => upper(l.name)));
+    let shapes = [];
+    if (selection.tracedShapeIndices?.length) shapes = api.layout.shapes({ indices: selection.tracedShapeIndices });
+    else if (selection.netKeys?.length) shapes = selection.netKeys.flatMap((netKey) => api.layout.shapes({ netKey }) || []);
+    shapes = (shapes || []).filter((s) => conductor.has(upper(s.layer)));
+    if (!shapes.length) { api.ui.toast('Select a module, a net or a trace result first', { kind: 'warn' }); return false; }
+    list.push({ type: 'conductor', shapeIndices: shapes.map((s) => s.index), kind: 'inductor', label: `Selected conductor (${shapes.length} shapes)` });
+    this.saveManual(list);
+    return true;
+  }
+
+  // Kept for scripts written against the previous name.
+  useSelection() { return this.addSelectionAsPassive(); }
+
+  removePassive(coil) {
+    const list = this.manualList();
+    if (coil.module == null) {
+      const first = coil.shapeIndices[0];
+      this.saveManual(list.filter((item) => !(item.type === 'conductor' && item.shapeIndices?.includes(first))));
+      return;
+    }
+    const kept = list.filter((item) => !(item.type === 'module' && item.hierPath === coil.module));
+    if (coil.source !== 'user') kept.push({ type: 'exclude', hierPath: coil.module });
+    this.saveManual(kept);
+  }
+
+  setModuleKind(modulePath, kind) {
+    const list = this.manualList().filter((item) => !(item.type === 'module' && item.hierPath === modulePath));
+    list.push({ type: 'module', hierPath: modulePath, kind });
+    this.saveManual(list);
+  }
+
+  promoteOther(other) {
+    const list = this.manualList();
+    list.push({ type: 'conductor', shapeIndices: other.shapeIndices, kind: 'inductor', label: `${other.module || '(top cell)'} conductor` });
+    this.saveManual(list);
+  }
+
+  exportManual() {
+    const info = this.patternsInfo();
+    return JSON.stringify({
+      schema: 'vl3d.em-passives.v1', layout: this.layoutKey || '', items: this.manualList(),
+      ...(info.source === 'user' ? { patterns: info.table } : {}),
+    }, null, 1);
+  }
+
+  importManual(text) {
+    const doc = JSON.parse(text);
+    if (doc?.schema !== 'vl3d.em-passives.v1' || !Array.isArray(doc.items)) throw new Error('Not a vl3d.em-passives.v1 list');
+    const items = doc.items.filter((item) => ['module', 'exclude', 'conductor'].includes(item?.type));
+    if (doc.patterns) { try { this.api.storage?.set('patterns', normalizePatterns(doc.patterns)); } catch { /* optional */ } }
+    this.saveManual(items);
+    return items.length;
+  }
+
+  // ---- geometry guess (experimental, on demand) ------------------------------------------
+
+  async guessFromGeometry() {
+    const token = {};
+    this.guessToken = token;
+    this.guesses = null;
+    this.panel.refresh();
+    const coils = await this.collectAndRecognise(token, 'guess');
+    if (this.guessToken !== token) return [];
+    const known = new Set(this.coils.flatMap((coil) => coil.shapeIndices));
+    this.guesses = coils.filter((coil) => !coil.shapeIndices.some((index) => known.has(index)));
+    this.panel.refresh();
+    return this.guesses;
+  }
+
+  acceptGuess(coil) {
+    const list = this.manualList();
+    list.push({ type: 'conductor', shapeIndices: coil.shapeIndices, kind: 'inductor', label: `Geometry guess (${coil.outerUm.toFixed(0)} um)` });
+    this.guesses = (this.guesses || []).filter((g) => g !== coil);
+    this.saveManual(list);
   }
 
   cancelRecognition() {
@@ -233,6 +561,13 @@ class EmFieldSession {
 
   // Recognised coils for the current layout (cached per layout key).
   ensureCoils() {
+    // Also reached through the passives service while the mode is off.
+    const current = this.api.layout.info()?.key || '';
+    if (current !== this.layoutKey && !this.showField) {
+      this.cancelRecognition();
+      this.layoutKey = current;
+      this.coils = []; this.coilsKey = null; this.drive.clear();
+    }
     const key = this.layoutKey;
     if (this.coilsKey === key) return Promise.resolve(this.coils);
     if (this.recognizing?.key === key) return this.recognizing.promise;
@@ -241,14 +576,13 @@ class EmFieldSession {
     const promise = (async () => {
       let coils = this.coilCache.get(key);
       if (!coils) {
-        coils = await this.recognize(token);
+        coils = await this.collectAndRecognise(token, 'names');
         if (this.recognitionToken !== token) throw cancelled();
         this.coilCache.set(key, coils);
         while (this.coilCache.size > 8) this.coilCache.delete(this.coilCache.keys().next().value);
       }
-      const selected = this.coils.filter((coil) => coil.source === 'selection');
-      this.coils = [...selected, ...coils];
-      coils.forEach((coil, k) => this.registerCoil(coil, !selected.length && (k === 0 || (k < 4 && coil.confidence >= 0.9))));
+      this.coils = [...coils];
+      coils.forEach((coil, k) => this.registerCoil(coil, k < 8));
       this.coilsKey = key;
       this.panel.refresh();
       return this.coils;
@@ -258,76 +592,112 @@ class EmFieldSession {
     return promise;
   }
 
-  // Collect the candidate shapes in short slices (top metals and their vias,
-  // plus every conductor under an inductive device), pack them into typed
-  // arrays and recognise in the worker.
-  async recognize(token) {
+  // Default: modules matched by name (device kinds, instance and cell names,
+  // the top cell) plus the manual list; their conductor shapes are collected in
+  // short slices, packed and split into windings in the worker. Nothing is
+  // scanned when no module matches. mode 'guess': the experimental geometry
+  // heuristic over the top metals (only on request).
+  async collectAndRecognise(token, mode) {
     const { api } = this;
     const started = performance.now();
-    const stats = { scanned: 0, candidates: 0, slices: 0, maxSliceMs: 0, collectMs: 0, workerMs: 0, totalMs: 0 };
-    this.recognition = { status: 'collecting', ...stats };
-    const check = () => { if (this.recognitionToken !== token) throw cancelled(); };
-    const { shapeFootprints } = await import('../../geometry.js');
-    check();
+    const stats = { mode, modules: 0, scanned: 0, candidates: 0, slices: 0, maxSliceMs: 0, matchMs: 0, collectMs: 0, workerMs: 0, totalMs: 0 };
+    const check = () => { if ((mode === 'guess' ? this.guessToken : this.recognitionToken) !== token) throw cancelled(); };
     const layers = this.layers();
-    const top = topConductorLayers(layers, 3);
-    const conductor = new Set(layers.filter((l) => isMetalLayer(l) || isViaLayer(l)).map((l) => upper(l.name)));
-    const devices = (api.layout.devices?.() || []).filter((d) => INDUCTIVE.test(String(d.kind || '')));
-    const devicePaths = devices.map((d) => String(d.hierPath || '')).filter(Boolean);
     const data = api.layout.viewData?.() || api.layout.data();
-    const list = data?.shapes || [];
-    const packer = createShapePacker();
-    let i = 0;
-    while (i < list.length) {
-      const sliceStart = performance.now();
-      while (i < list.length && performance.now() - sliceStart < SLICE_MS) {
-        const end = Math.min(list.length, i + 1024);
-        for (; i < end; i += 1) {
-          const shape = list[i];
-          const layer = upper(shape.layer);
-          if (!conductor.has(layer)) continue;
-          let group = '';
-          if (devicePaths.length) {
-            const path = String(shape.hierPath || '');
-            group = devicePaths.find((p) => path === p || path.startsWith(`${p}/`)) || '';
-          }
-          if (!group && !top.has(layer)) continue;
-          let footprints;
-          try { footprints = shapeFootprints(shape); } catch { continue; }
-          if (!footprints.length) continue;
-          packer.add({ index: Number.isInteger(shape.shapeIndex) ? shape.shapeIndex : i, layer, footprints, holes: shape.holes, group });
-          stats.candidates += 1;
-        }
-      }
-      stats.scanned = i;
-      stats.slices += 1;
-      stats.maxSliceMs = Math.max(stats.maxSliceMs, performance.now() - sliceStart);
-      if (list.length > 20000) this.setStatus(`Looking for inductors… ${Math.round((100 * i) / list.length)}%`);
-      await nextTask();
+    const conductor = new Set(layers.filter((l) => isMetalLayer(l) || isViaLayer(l)).map((l) => upper(l.name)));
+    const skipLayers = new Set((this.settings.excludeLayers || []).map(upper));
+    let modules = [];
+    let top = null;
+    if (mode === 'names') {
+      const patterns = this.patternsInfo();
+      const instances = (data?.instances || []).map((i) => ({ hierPath: i.hierPath, name: i.name, master: { cell: i.master?.cell || '' } }));
+      const matched = await this.recognizer.match({
+        instances, deviceScopes: data?.deviceScopes || {}, topCell: data?.cell || api.layout.info()?.cell || '',
+        patterns: patterns.table, manual: this.manualList(),
+      });
       check();
+      modules = matched.modules;
+      this.modules = modules;
+      this.patternSource = patterns.source;
+      stats.modules = modules.length;
+      stats.matchMs = performance.now() - started;
+    } else {
+      top = topConductorLayers(layers, 3);
     }
-    const packStart = performance.now();
-    const packed = packer.finish();
-    const plainLayers = layers.map((l) => ({
-      name: l.name, semantic: l.semantic, kind: l.kind, zBottomUm: l.zBottomUm, zTopUm: l.zTopUm, thicknessUm: l.thicknessUm,
-      lowerLayer: l.lowerLayer, upperLayer: l.upperLayer, electrical: { ...(l.electrical || {}) },
-    }));
-    const pins = (api.layout.pins?.() || []).map((p) => ({ name: p.name, layer: p.layer, bbox: p.bbox, netKey: p.netKey, hierPath: p.hierPath }));
-    stats.maxSliceMs = Math.max(stats.maxSliceMs, performance.now() - packStart);
-    stats.collectMs = performance.now() - started;
-    this.recognition = { status: 'recognising', ...stats };
-    this.setStatus(`Recognising coils among ${stats.candidates} shapes…`);
-    const workerStart = performance.now();
-    const message = await this.recognizer.recognize(packed, plainLayers, devices, pins, (fraction) => {
-      if (this.recognitionToken === token) this.setStatus(`Recognising coils… ${Math.round(100 * fraction)}%`);
-    });
-    check();
-    stats.workerMs = performance.now() - workerStart;
+    const conductorItems = mode === 'names' ? this.manualList().filter((item) => item.type === 'conductor') : [];
+    this.recognition = { status: 'collecting', ...stats };
+    const coils = [];
+    let others = [];
+    if (mode === 'guess' || modules.length) {
+      const { shapeFootprints } = await import('../../geometry.js');
+      check();
+      const within = (path, m) => m.hierPath === '' || path === m.hierPath || path.startsWith(`${m.hierPath}/`);
+      const list = data?.shapes || [];
+      const packer = createShapePacker();
+      let i = 0;
+      while (i < list.length) {
+        const sliceStart = performance.now();
+        while (i < list.length && performance.now() - sliceStart < SLICE_MS) {
+          const end = Math.min(list.length, i + 1024);
+          for (; i < end; i += 1) {
+            const shape = list[i];
+            const layer = upper(shape.layer);
+            if (!conductor.has(layer)) continue;
+            let group = '';
+            if (mode === 'names') {
+              if (skipLayers.has(layer)) continue;
+              const path = String(shape.hierPath || '');
+              const m = modules.findIndex((module) => within(path, module));
+              if (m < 0) continue;
+              group = String(m);
+            } else if (!top.has(layer)) continue;
+            let footprints;
+            try { footprints = shapeFootprints(shape); } catch { continue; }
+            if (!footprints.length) continue;
+            packer.add({ index: Number.isInteger(shape.shapeIndex) ? shape.shapeIndex : i, layer, footprints, holes: shape.holes, group });
+            stats.candidates += 1;
+          }
+        }
+        stats.scanned = i;
+        stats.slices += 1;
+        stats.maxSliceMs = Math.max(stats.maxSliceMs, performance.now() - sliceStart);
+        if (list.length > 20000) this.setStatus(`${mode === 'guess' ? 'Guessing from geometry' : 'Collecting passive modules'}… ${Math.round((100 * i) / list.length)}%`);
+        await nextTask();
+        check();
+      }
+      const packStart = performance.now();
+      const packed = packer.finish();
+      const plainLayers = layers.map((l) => ({
+        name: l.name, semantic: l.semantic, kind: l.kind, zBottomUm: l.zBottomUm, zTopUm: l.zTopUm, thicknessUm: l.thicknessUm,
+        lowerLayer: l.lowerLayer, upperLayer: l.upperLayer, electrical: { ...(l.electrical || {}) },
+      }));
+      const pins = (api.layout.pins?.() || []).map((p) => ({ name: p.name, layer: p.layer, bbox: p.bbox, netKey: p.netKey, hierPath: p.hierPath }));
+      stats.maxSliceMs = Math.max(stats.maxSliceMs, performance.now() - packStart);
+      stats.collectMs = performance.now() - started;
+      this.recognition = { status: 'recognising', ...stats };
+      const workerStart = performance.now();
+      const progress = (fraction) => { if ((mode === 'guess' ? this.guessToken : this.recognitionToken) === token) this.setStatus(`Recognising… ${Math.round(100 * fraction)}%`); };
+      const message = mode === 'guess'
+        ? await this.recognizer.recognize(packed, plainLayers, [], pins, null, progress)
+        : await this.recognizer.modules(packed, plainLayers, modules, modules.map((m) => pins.filter((p) => within(String(p.hierPath || ''), m))), progress);
+      check();
+      stats.workerMs = performance.now() - workerStart;
+      coils.push(...message.coils);
+      others = message.others || [];
+    }
+    for (const item of conductorItems) {
+      const shapes = api.layout.shapes({ indices: item.shapeIndices }).filter((s) => conductor.has(upper(s.layer)));
+      const coil = shapes.length ? coilFromConductor(shapes, layers, api.layout.pins?.() || [], { label: item.label || 'Selected conductor', kind: item.kind }) : null;
+      if (coil) { coil.module = null; coils.push(coil); }
+    }
     stats.totalMs = performance.now() - started;
-    this.recognitionMs = stats.totalMs;
-    this.recognition = { status: 'done', ...stats, ...(message.stats || {}), coils: message.coils.length };
+    if (mode === 'names') {
+      this.recognitionMs = stats.totalMs;
+      this.passiveOthers = others;
+      this.recognition = { status: 'done', ...stats, coils: coils.length };
+    }
     this.setStatus('');
-    return message.coils;
+    return coils;
   }
 
   coilKey(coil) {
@@ -341,27 +711,6 @@ class EmFieldSession {
     this.drive.set(coil.key, {
       enabled, portA: candidates[0] || null, portB: candidates[1] || null, currentA: 1, phaseDeg: 0,
     });
-  }
-
-  useSelection() {
-    const { api } = this;
-    const selection = api.selection.get();
-    const layers = this.layers();
-    const conductor = new Set(layers.filter((l) => isMetalLayer(l) || isViaLayer(l)).map((l) => upper(l.name)));
-    let shapes = [];
-    if (selection.tracedShapeIndices?.length) shapes = api.layout.shapes({ indices: selection.tracedShapeIndices });
-    else if (selection.instancePaths?.length) shapes = selection.instancePaths.flatMap((path) => api.layout.shapes({ hierPath: path }) || []);
-    else if (selection.netKeys?.length) shapes = selection.netKeys.flatMap((netKey) => api.layout.shapes({ netKey }) || []);
-    shapes = (shapes || []).filter((s) => conductor.has(upper(s.layer)));
-    if (!shapes.length) { api.ui.toast('Select a module, a net or a trace result first', { kind: 'warn' }); return; }
-    const coil = describeCoil(shapes, layers, api.layout.pins?.() || [], { source: 'selection', label: `Selection (${shapes.length} shapes)` });
-    if (!coil) { api.ui.toast('The selection has no metal to analyse', { kind: 'warn' }); return; }
-    coil.kind = 'inductor';
-    this.coils.unshift(coil);
-    for (const value of this.drive.values()) value.enabled = false;
-    this.registerCoil(coil, true);
-    this.panel.refresh();
-    if (this.showField) this.update();
   }
 
   // ---- world mapping ---------------------------------------------------------
@@ -379,22 +728,20 @@ class EmFieldSession {
     return { forward, lo, hi };
   }
 
-  volumeGeometry(coils) {
+  // Field block of one region (fieldRegions): its box is already grown by
+  // k x coil size laterally; vertically it spans the same distance.
+  volumeGeometry(coils, region) {
     const { api } = this;
-    const bbox = { min: [Infinity, Infinity], max: [-Infinity, -Infinity] };
-    let size = 0; let zMid = 0; let zCount = 0;
+    let zMid = 0; let zCount = 0;
     const layers = new Map(this.layers().map((l) => [upper(l.name), l]));
     for (const coil of coils) {
-      bbox.min[0] = Math.min(bbox.min[0], coil.bbox.min[0]); bbox.min[1] = Math.min(bbox.min[1], coil.bbox.min[1]);
-      bbox.max[0] = Math.max(bbox.max[0], coil.bbox.max[0]); bbox.max[1] = Math.max(bbox.max[1], coil.bbox.max[1]);
-      size = Math.max(size, coil.outerUm || 0, Math.min(coil.bbox.max[0] - coil.bbox.min[0], coil.bbox.max[1] - coil.bbox.min[1]));
       const main = layers.get(upper(coil.mainLayer));
       if (main) { zMid += 0.5 * (Number(main.zBottomUm) + Number(main.zTopUm)); zCount += 1; }
     }
     zMid = zCount ? zMid / zCount : 0;
-    const pad = size;
-    const x0 = bbox.min[0] - pad; const x1 = bbox.max[0] + pad;
-    const y0 = bbox.min[1] - pad; const y1 = bbox.max[1] + pad;
+    const size = region.padUm;
+    const x0 = region.bbox.min[0]; const x1 = region.bbox.max[0];
+    const y0 = region.bbox.min[1]; const y1 = region.bbox.max[1];
     const cx = 0.5 * (x0 + x1); const cy = 0.5 * (y0 + y1);
     const heights = this.heightMapper(cx, cy);
     this.viewSignature = JSON.stringify([api.stack.toWorld(0, 0, 0).y, api.stack.toWorld(0, 0, 1).y]);
@@ -500,8 +847,14 @@ class EmFieldSession {
       }
       if (generation !== this.generation || !this.showField) return;
     }
+    if (this.inModeHost) this.applyExcitation();
     const coils = this.activeCoils();
-    if (!coils.length) { this.clearOverlays(); this.setStatus('No coil with two ports is enabled'); return; }
+    if (!coils.length) {
+      this.clearOverlays();
+      this.setStatus(this.coils.length ? 'No coil with two ports is enabled' : 'No inductor or transformer found: only the skin-depth table applies');
+      this.panel.refresh();
+      return;
+    }
     const timings = {};
     try {
       this.setStatus('Solving the current distribution…');
@@ -509,29 +862,38 @@ class EmFieldSession {
       const analyses = [];
       for (const coil of coils) analyses.push(await this.analyze(coil, generation));
       timings.solveMs = performance.now() - t;
-      const geometry = this.volumeGeometry(coils);
-      this.ensureRenderer();
+      // One field block per isolated coil; coils whose regions meet share a block.
+      const regions = fieldRegions(coils, { k: this.settings.regionK });
+      const blocks = regions.map((region) => {
+        const members = region.members.map((i) => coils[i]);
+        return { coils: members, analyses: region.members.map((i) => analyses[i]), geometry: this.volumeGeometry(members, region), region };
+      });
+      this.ensureRenderers(blocks.length);
       this.updateSkin();
-      const levels = [{ name: 'coarse', dims: this.coarseDims() }, { name: 'fine', dims: this.fineDims() }];
-      for (const level of levels) {
-        const [nx, ny, nz] = level.dims;
-        const spec = this.spec(geometry, nx, ny, nz);
+      for (const level of ['coarse', 'fine']) {
         t = performance.now();
-        const fields = [];
-        for (let k = 0; k < coils.length; k += 1) {
-          const key = `${this.analysisKey(coils[k])}|${level.dims.join('x')}|${geometry.origin.map((v) => v.toFixed(3))}|${geometry.span.map((v) => v.toFixed(3))}`;
-          let field = this.fields.get(key);
-          if (!field) {
-            this.setStatus(`Field (${level.name} ${nx}×${ny}×${nz}, coil ${k + 1}/${coils.length})…`);
-            const message = await this.compute.volume(key, analyses[k].cells, spec, level.name);
-            if (generation !== this.generation) return;
-            field = message.field;
-            this.fields.set(key, field);
+        for (let b = 0; b < blocks.length; b += 1) {
+          const block = blocks[b];
+          const dims = this.blockDims(block.geometry, level);
+          const spec = this.spec(block.geometry, ...dims);
+          const fields = [];
+          for (let k = 0; k < block.coils.length; k += 1) {
+            const g = block.geometry;
+            const key = `${this.analysisKey(block.coils[k])}|${dims.join('x')}|${g.origin.map((v) => v.toFixed(3))}|${g.span.map((v) => v.toFixed(3))}`;
+            let field = this.fields.get(key);
+            if (!field) {
+              this.setStatus(`Field (${level} ${dims.join('×')}, block ${b + 1}/${blocks.length}, coil ${k + 1}/${block.coils.length})…`);
+              const message = await this.compute.volume(key, block.analyses[k].cells, spec, level);
+              if (generation !== this.generation) return;
+              field = message.field;
+              this.fields.set(key, field);
+            }
+            fields.push(field);
           }
-          fields.push(field);
+          Object.assign(block, { dims, spec, fields, level });
         }
-        timings[`${level.name}Ms`] = performance.now() - t;
-        this.volume = { geometry, spec, dims: level.dims, fields, coils, analyses, level: level.name };
+        timings[`${level}Ms`] = performance.now() - t;
+        this.volume = { blocks, coils, analyses, level };
         this.recombine();
       }
       this.trimCaches();
@@ -545,14 +907,14 @@ class EmFieldSession {
     }
   }
 
-  coarseDims() {
+  // Longer lateral side gets the full resolution, the other one proportionally.
+  blockDims(geometry, level) {
     const n = this.settings.resolution;
-    return [Math.max(16, n >> 1), Math.max(16, n >> 1), Math.max(12, n >> 2)];
-  }
-
-  fineDims() {
-    const n = this.settings.resolution;
-    return [n, n, Math.max(16, n >> 1)];
+    const full = level === 'coarse' ? Math.max(16, n >> 1) : n;
+    const w = geometry.x1 - geometry.x0; const h = geometry.y1 - geometry.y0;
+    const nx = w >= h ? full : Math.max(12, Math.round((full * w) / h));
+    const ny = h >= w ? full : Math.max(12, Math.round((full * h) / w));
+    return [nx, ny, level === 'coarse' ? Math.max(12, n >> 2) : Math.max(16, n >> 1)];
   }
 
   trimCaches() {
@@ -563,24 +925,32 @@ class EmFieldSession {
   // Currents/phases changed: recombine cached volumes without recomputing.
   recombine() {
     const volume = this.volume;
-    if (!volume || !this.renderer) return;
-    const amplitudes = volume.coils.map((coil) => this.drive.get(coil.key)?.currentA ?? 1);
-    const phases = volume.coils.map((coil) => ((this.drive.get(coil.key)?.phaseDeg || 0) * Math.PI) / 180);
-    const magnitude = combineMagnitude(volume.fields, amplitudes, phases);
-    const peakT = percentile(magnitude, 0.995) || 1e-12;
-    volume.magnitude = magnitude;
+    if (!volume || !this.renderers.length) return;
+    let peakT = 0;
+    for (const block of volume.blocks) {
+      const amplitudes = block.coils.map((coil) => this.drive.get(coil.key)?.currentA ?? 1);
+      const phases = block.coils.map((coil) => ((this.drive.get(coil.key)?.phaseDeg || 0) * Math.PI) / 180);
+      block.magnitude = combineMagnitude(block.fields, amplitudes, phases);
+      block.peakT = percentile(block.magnitude, 0.995) || 1e-12;
+      peakT = Math.max(peakT, block.peakT);
+    }
     volume.peakT = peakT;
-    this.renderer.rangeDb = 60;
-    this.renderer.shellLevelsDb = this.shellLevels();
-    this.renderer.setVolume({ magnitude, dims: volume.dims, mapping: volume.geometry, peakT });
-    this.renderer.setOptions(this.rendererOptions());
+    this.updateKeepOut();
+    const options = this.rendererOptions();
+    volume.blocks.forEach((block, b) => {
+      const renderer = this.renderers[b];
+      renderer.rangeDb = 60;
+      renderer.shellLevelsDb = this.shellLevels();
+      renderer.setVolume({ magnitude: block.magnitude, dims: block.dims, mapping: block.geometry, peakT });
+      renderer.setOptions(options);
+    });
     const scale = displayScale(peakT, this.settings.unit);
+    const keepOut = this.keepOut && this.settings.keepOut.shell ? `, keep-out ${formatField(this.keepOut.thresholdT, this.settings.unit)}` : '';
     this.legendShown = true;
     this.api.overlay.legend('field', {
-      title: `${this.settings.unit === 'A/m' ? '|H|' : '|B|'} at ${this.currentSummary()}`, unit: scale.unit,
+      title: `${this.settings.unit === 'A/m' ? '|H|' : '|B|'} at ${this.currentSummary()}${keepOut}`, unit: scale.unit,
       min: scale.factor * peakT * 10 ** (-60 / 20), max: scale.factor * peakT, colormap: this.settings.colormap, log: true,
     });
-    this.updateAffected();
     this.panel.refresh();
     this.api.requestRender();
   }
@@ -604,13 +974,19 @@ class EmFieldSession {
     return {
       mode: s.mode, thresholdDb: s.thresholdDb, opacity: s.opacity, colormap: s.colormap,
       slice: { axis: s.sliceAxis, position: s.slicePosition }, shellLevelsDb: this.shellLevels(),
+      keepOutDb: this.keepOut && s.keepOut.shell && this.volume?.peakT ? 20 * Math.log10(this.keepOut.thresholdT / this.volume.peakT) : null,
     };
   }
 
-  ensureRenderer() {
-    if (this.renderer) return;
+  ensureRenderers(count) {
     const group = this.api.overlay.group('field');
-    this.renderer = new FieldRenderer(this.api, group);
+    while (this.renderers.length < count) this.renderers.push(new FieldRenderer(this.api, group));
+    while (this.renderers.length > count) this.renderers.pop().dispose();
+    this.renderer = this.renderers[0] || null;
+  }
+
+  eachRenderer(fn) {
+    this.renderers.forEach(fn);
   }
 
   setStatus(text) {
@@ -624,27 +1000,27 @@ class EmFieldSession {
     this.settings[name] = value;
     this.save();
     if (['mode', 'thresholdDb', 'opacity', 'colormap', 'sliceAxis', 'slicePosition'].includes(name)) {
-      this.renderer?.setOptions(this.rendererOptions());
+      this.eachRenderer((renderer) => renderer.setOptions(this.rendererOptions()));
       if (name === 'colormap' && this.volume) this.recombine();
       this.api.requestRender();
     } else if (name === 'frequencyHz') {
       this.updateSkin();
       if (this.settings.edgeWeighting && this.showField) this.update();
-    } else if (name === 'resolution' || name === 'edgeWeighting') {
+    } else if (name === 'resolution' || name === 'edgeWeighting' || name === 'regionK') {
       if (this.showField) this.update();
     } else if (name === 'unit') {
       if (this.volume) this.recombine();
       this.panel.refresh();
-    } else if (name === 'affectedDb') {
-      this.updateAffected();
-      this.panel.refresh();
+    } else if (name === 'excludeLayers') {
+      this.redetect();
     }
   }
 
-  setDrive(coil, patch) {
+  setDrive(coil, patch, { write = true } = {}) {
     const drive = this.drive.get(coil.key);
     Object.assign(drive, patch);
     if (!this.showField) { this.panel.refresh(); return; }
+    if (write && this.inModeHost) this.writeExcitation();
     if ('enabled' in patch || 'portA' in patch || 'portB' in patch) this.update();
     else this.recombine();
   }
@@ -760,60 +1136,132 @@ class EmFieldSession {
     return this.layers().find((l) => upper(l.name) === upper(name));
   }
 
-  // ---- affected objects ----------------------------------------------------------------
+  // ---- devices -----------------------------------------------------------------------------
 
-  updateAffected() {
-    const volume = this.volume;
-    if (!volume?.magnitude) { this.affected = []; return; }
-    const { geometry } = volume;
-    const bbox = { min: [geometry.x0, geometry.y0], max: [geometry.x1, geometry.y1] };
-    const shapes = this.api.layout.shapes({ bbox }) || [];
-    const exclude = new Set(volume.coils.flatMap((coil) => coil.shapeIndices));
-    const thresholdT = volume.peakT * 10 ** (-this.settings.affectedDb / 20);
-    const rows = affectedShapes(volume.spec, volume.magnitude, shapes, this.layers(), { exclude, thresholdT });
-    const groups = new Map();
-    for (const row of rows) {
-      const key = row.hierPath || row.netKey || row.layer;
-      let group = groups.get(key);
-      if (!group) { group = { key, hierPath: row.hierPath, netKey: row.netKey, nets: new Set(), layers: new Set(), indices: [], values: [], peakT: 0 }; groups.set(key, group); }
-      group.indices.push(row.index); group.values.push(row.peakT);
-      if (row.net) group.nets.add(row.net);
-      group.layers.add(row.layer);
-      group.peakT = Math.max(group.peakT, row.peakT);
+  // Devices with their raw kinds (deviceScopes, else the host's list), for the keep-out grouping.
+  deviceRecords() {
+    const data = this.api.layout.viewData?.() || this.api.layout.data();
+    const records = new Map();
+    for (const [hierPath, scope] of Object.entries(data?.deviceScopes || {})) {
+      if (scope && typeof scope === 'object' && scope.kind) records.set(hierPath, { hierPath, kind: String(scope.kind) });
     }
-    this.affected = [...groups.values()].sort((a, b) => b.peakT - a.peakT);
-    this.affectedRows = rows;
+    for (const device of this.api.layout.devices?.() || []) {
+      if (!records.has(device.hierPath) && device.kind && device.kind !== 'unknown') records.set(device.hierPath, { hierPath: device.hierPath, kind: device.kind });
+    }
+    return [...records.values()];
   }
 
-  highlightAffected(group = null) {
-    const rows = group ? group.indices.map((index, k) => ({ index, peakT: group.values[k] })) : (this.affectedRows || []);
-    if (!rows.length) { this.api.overlay.clearShapes('em-affected'); this.api.requestRender(); return; }
-    const scale = displayScale(Math.max(...rows.map((row) => row.peakT)), this.settings.unit);
-    const values = rows.map((row) => row.peakT * scale.factor);
+  // ---- keep-out check ------------------------------------------------------------------------
+
+  setKeepOut(patch) {
+    this.settings.keepOut = { ...this.settings.keepOut, ...patch };
+    this.save();
+    this.updateKeepOut();
+    if ('shell' in patch || 'kind' in patch || 'value' in patch) this.recombine();
+    else this.panel.refresh();
+  }
+
+  keepOutThresholdT() {
+    const ko = this.settings.keepOut;
+    const peakT = this.volume?.peakT || 0;
+    if (ko.kind === 'uT') return resolveThresholdT({ kind: 'T', value: Number(ko.value) * 1e-6 }, peakT);
+    return resolveThresholdT({ kind: ko.kind, value: ko.value }, peakT);
+  }
+
+  // Shapes inside the field blocks only; the coils' own shapes are excluded.
+  updateKeepOut() {
+    const volume = this.volume;
+    if (!volume?.peakT || !volume.blocks.every((b) => b.magnitude)) { this.keepOut = null; return; }
+    const ko = this.settings.keepOut;
+    const seen = new Set();
+    const shapes = [];
+    for (const block of volume.blocks) {
+      const g = block.geometry;
+      for (const shape of this.api.layout.shapes({ bbox: { min: [g.x0, g.y0], max: [g.x1, g.y1] } }) || []) {
+        if (!seen.has(shape.index)) { seen.add(shape.index); shapes.push(shape); }
+      }
+    }
+    const coilIndices = volume.coils.flatMap((coil) => coil.shapeIndices);
+    const started = performance.now();
+    this.keepOut = keepOutCheck({
+      regions: volume.blocks.map((b) => ({ spec: b.spec, magnitude: b.magnitude })),
+      shapes, layers: this.layers(), coilShapes: this.api.layout.shapes({ indices: coilIndices }),
+      coils: volume.coils, devices: this.deviceRecords(), thresholdT: this.keepOutThresholdT(), groupBy: ko.groupBy,
+      shieldIndices: new Set((this.passiveOthers || []).flatMap((o) => o.shapeIndices)),
+      filters: {
+        activeOnly: ko.activeOnly, ignoreGuardRings: ko.ignoreGuardRings, ignoreCoilLeads: ko.ignoreCoilLeads, ignoreShields: ko.ignoreShields !== false,
+        layers: String(ko.layers || '').split(/[,\s]+/).filter(Boolean),
+      },
+    });
+    this.keepOut.ms = performance.now() - started;
+    this.keepOut.peakT = volume.peakT;
+  }
+
+  showKeepOutEntry(entry) {
+    const { api } = this;
+    const scale = displayScale(entry.maxB, this.settings.unit);
     this.highlighted = true;
-    this.api.overlay.shapeScalars('em-affected', { indices: rows.map((row) => row.index), values }, {
+    api.overlay.shapeScalars('em-keepout', { indices: entry.indices, values: entry.values.map((v) => v * scale.factor) }, {
       colormap: this.settings.colormap, log: true, dimOthers: true,
-      min: Math.min(...values), max: Math.max(...values),
-      legend: { title: `${this.settings.unit === 'A/m' ? '|H|' : '|B|'} at nearby shapes`, unit: scale.unit },
+      legend: { title: `|B| on ${entry.scope}`, unit: scale.unit },
+    });
+    const text = `${entry.scope}\nmax ${formatField(entry.maxB, this.settings.unit)}${Number.isFinite(entry.minDistanceUm) ? ` · ${entry.minDistanceUm.toFixed(1)} µm from the coil` : ''}`;
+    if (entry.at) {
+      if (this.keepOutLabel) this.keepOutLabel.update({ at: entry.at, text });
+      else this.keepOutLabel = api.overlay.label('em-keepout', { at: entry.at, text, kind: 'warn', anchor: 'top' });
+    }
+    try { api.camera.flyTo({ bbox: entry.bbox }, { padding: 1.5 }); } catch { /* optional */ }
+    api.requestRender();
+  }
+
+  highlightKeepOut() {
+    const entries = this.keepOut?.entries || [];
+    if (!entries.length) { this.clearHighlight(); return; }
+    const indices = entries.flatMap((e) => e.indices);
+    const raw = entries.flatMap((e) => e.values);
+    const scale = displayScale(Math.max(...raw), this.settings.unit);
+    this.highlighted = true;
+    this.api.overlay.shapeScalars('em-keepout', { indices, values: raw.map((v) => v * scale.factor) }, {
+      colormap: this.settings.colormap, log: true, dimOthers: true,
+      legend: { title: `|B| ≥ ${formatField(this.keepOut.thresholdT, this.settings.unit)} (keep-out)`, unit: scale.unit },
     });
     this.api.requestRender();
   }
 
   clearHighlight() {
-    this.api.overlay.clearShapes('em-affected');
+    this.api.overlay.clearShapes('em-keepout');
+    this.keepOutLabel?.remove?.(); this.keepOutLabel = null;
     this.highlighted = false;
     this.api.requestRender();
   }
 
+  exportKeepOut(format = 'csv') {
+    if (!this.keepOut) return '';
+    const info = this.api.layout.info();
+    const context = {
+      layout: info?.key || '', drive: this.currentSummary(), frequencyHz: this.settings.frequencyHz,
+      model: 'magnetostatic estimate (DC current distribution, Biot-Savart); no substrate eddy currents or proximity effect',
+    };
+    return format === 'json' ? keepOutJson(this.keepOut, context) : keepOutCsv(this.keepOut, { unit: this.settings.unit === 'A/m' ? 'A/m' : 'uT', context });
+  }
+
   // ---- probes ----------------------------------------------------------------------------
 
+  // Field block containing a point (null outside every block: nothing is shown there).
+  blockAt(x, y, z) {
+    return this.volume?.blocks.find((b) => {
+      const g = b.geometry;
+      return x >= g.x0 && x <= g.x1 && y >= g.y0 && y <= g.y1 && z >= g.zLo && z <= g.zHi;
+    }) || null;
+  }
+
   fieldAtPoint(x, y, z) {
-    const volume = this.volume;
-    if (!volume) return null;
+    const block = this.blockAt(x, y, z);
+    if (!block) return null;
     let rx = 0; let ry = 0; let rz = 0; let ix = 0; let iy = 0; let iz = 0;
-    volume.coils.forEach((coil, k) => {
+    block.coils.forEach((coil, k) => {
       const d = this.drive.get(coil.key);
-      const b = fieldAt(volume.analyses[k].elements, x, y, z);
+      const b = fieldAt(block.analyses[k].elements, x, y, z);
       const phase = (d.phaseDeg * Math.PI) / 180;
       rx += d.currentA * Math.cos(phase) * b[0]; ry += d.currentA * Math.cos(phase) * b[1]; rz += d.currentA * Math.cos(phase) * b[2];
       ix += d.currentA * Math.sin(phase) * b[0]; iy += d.currentA * Math.sin(phase) * b[1]; iz += d.currentA * Math.sin(phase) * b[2];
@@ -825,13 +1273,17 @@ class EmFieldSession {
   onPick(event) {
     if (!this.volume || !event) return;
     let at = null; let value = null; let approx = false;
-    if (this.renderer && this.settings.mode === 'slice' && Number.isFinite(event.clientX)) {
+    if (this.renderers.length && this.settings.mode === 'slice' && Number.isFinite(event.clientX)) {
       const ray = this.api.camera.ray?.(event.clientX, event.clientY);
-      const hit = ray ? this.renderer.raySlice(ray) : null;
+      let hit = null; let block = null;
+      this.renderers.forEach((renderer, b) => {
+        const candidate = ray ? renderer.raySlice(ray) : null;
+        if (candidate && (!hit || candidate.distance < hit.distance)) { hit = candidate; block = this.volume.blocks[b]; }
+      });
       const geometryCloser = hit && event.point ? this.api.stack.toWorld(event.point.x, event.point.y, event.point.zUm)
         .distanceTo(new this.api.THREE.Vector3(...ray.origin)) < hit.distance : false;
       if (hit && !geometryCloser) {
-        const g = this.volume.geometry;
+        const g = block.geometry;
         at = { x: g.x0 + hit.t[0] * (g.x1 - g.x0), y: g.y0 + hit.t[1] * (g.y1 - g.y0), zUm: g.inverse(g.origin[1] + hit.t[2] * g.span[1]) };
         value = this.fieldAtPoint(at.x, at.y, at.zUm);
         approx = false;
@@ -850,8 +1302,8 @@ class EmFieldSession {
   }
 
   onCameraMotion(moving) {
-    if (!this.renderer) return;
-    this.renderer.setOptions({ lowQuality: !!moving && this.settings.mode === 'volume' });
+    if (!this.renderers.length) return;
+    this.eachRenderer((renderer) => renderer.setOptions({ lowQuality: !!moving && this.settings.mode === 'volume' }));
     if (!moving) this.api.requestRender();
   }
 

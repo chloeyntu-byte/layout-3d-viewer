@@ -414,8 +414,12 @@ export class FieldRenderer {
     this.placePlane();
   }
 
-  setOptions({ mode, thresholdDb, opacity, colormap, slice, shellLevelsDb, lowQuality } = {}) {
+  setOptions({ mode, thresholdDb, opacity, colormap, slice, shellLevelsDb, lowQuality, keepOutDb } = {}) {
     let rebuildShells = false;
+    if (keepOutDb !== undefined && this.volume && (keepOutDb !== this.keepOutDb || !this.keepOutBuilt)) {
+      this.keepOutDb = keepOutDb;
+      this.buildKeepOut();
+    }
     if (mode) this.mode = mode;
     if (Number.isFinite(thresholdDb)) this.thresholdDb = thresholdDb;
     if (Number.isFinite(opacity)) this.opacity = opacity;
@@ -434,6 +438,57 @@ export class FieldRenderer {
     }
     if (rebuildShells && this.volume) this.buildShells();
     this.applyMode();
+  }
+
+  // Keep-out boundary: one red shell at the threshold, shown in every mode.
+  buildKeepOut() {
+    const THREE = this.THREE;
+    if (this.keepOutMesh) { this.root.remove(this.keepOutMesh); disposeTree(this.keepOutMesh); this.keepOutMesh = null; }
+    this.keepOutBuilt = true;
+    const v = this.volume;
+    const db = this.keepOutDb;
+    if (!v || !Number.isFinite(db)) return;
+    const level = (db + this.rangeDb) / this.rangeDb;
+    if (level <= 0 || level >= 1) return;
+    const [nx, ny, nz] = v.dims;
+    const surface = extractIsosurface(smooth3(v.scaled, nx, ny, nz), nx, ny, nz, level);
+    if (!surface.triangles) return;
+    const geometry = this.surfaceGeometry(surface);
+    const material = new THREE.ShaderMaterial({
+      uniforms: { uColor: { value: new THREE.Color(1.0, 0.32, 0.28) }, uOpacity: { value: 0.32 } },
+      vertexShader: SHELL_VERTEX, fragmentShader: SHELL_FRAGMENT,
+      transparent: true, depthWrite: false, side: THREE.DoubleSide,
+    });
+    const mesh = new THREE.Mesh(geometry, material);
+    mesh.name = 'em-keepout-shell';
+    mesh.renderOrder = 30;
+    mesh.userData.triangles = surface.triangles;
+    this.keepOutMesh = mesh;
+    this.root.add(mesh);
+  }
+
+  // Index-space iso-surface -> world-space geometry with gradient normals.
+  surfaceGeometry(surface) {
+    const THREE = this.THREE;
+    const v = this.volume;
+    const [nx, ny, nz] = v.dims;
+    const positions = new Float32Array(surface.positions.length);
+    const normals = new Float32Array(surface.positions.length);
+    const sx = v.span.x / (nx - 1); const sy = v.span.y / (nz - 1); const sz = v.span.z / (ny - 1);
+    for (let q = 0; q < positions.length; q += 3) {
+      positions[q] = v.origin.x + surface.positions[q] * sx;
+      positions[q + 1] = v.origin.y + surface.positions[q + 2] * sy;
+      positions[q + 2] = v.origin.z + surface.positions[q + 1] * sz;
+      let gx = surface.gradients[q] / sx; let gy = surface.gradients[q + 2] / sy; let gz = surface.gradients[q + 1] / sz;
+      const len = Math.hypot(gx, gy, gz) || 1;
+      gx /= -len; gy /= -len; gz /= -len;
+      normals[q] = gx; normals[q + 1] = gy; normals[q + 2] = gz;
+    }
+    const geometry = new THREE.BufferGeometry();
+    geometry.setAttribute('position', new THREE.BufferAttribute(positions, 3));
+    geometry.setAttribute('normal', new THREE.BufferAttribute(normals, 3));
+    geometry.computeBoundingSphere();
+    return geometry;
   }
 
   // Normalised field value (0..1) and |B| at a world point, or null outside.
@@ -508,6 +563,7 @@ export class FieldRenderer {
     for (const child of [...this.root.children]) { this.root.remove(child); disposeTree(child); }
     if (this.volume?.texture) this.volume.texture.dispose();
     this.volume = null; this.stack = null; this.plane = null; this.shells = null;
+    this.keepOutMesh = null; this.keepOutBuilt = false;
   }
 
   dispose() {
