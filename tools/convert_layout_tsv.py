@@ -26,6 +26,7 @@ from technology_layers import technology_layer_context, scoped_via_definitions
 
 from pdk_profile import (
     classify_layer as classify_profile_layer,
+    conductor_stack_accuracy,
     load_registry as load_profile_registry,
     metal_number_from_name,
     profile_preferences,
@@ -1046,6 +1047,7 @@ def convert_tsv(path, output_dir, limits, expected_identity=None, profile_regist
         layer["name"] for layer in layers
         if layer.get("routing") is True and layer.get("geometryApproximate") is True
     ])
+    conductor_accuracy, approximate_conductors = conductor_stack_accuracy(layers)
     unresolved_stack_layers = sorted(layer["name"] for layer in layers
                                      if layer.get("routing") and layer.get("stackSource") == "unresolved")
     profile_diagnostics = list(layer_context.get("profileDiagnostics", []))
@@ -1090,6 +1092,8 @@ def convert_tsv(path, output_dir, limits, expected_identity=None, profile_regist
             "source": "oa" if technology_library else "inferred",
             "unclassifiedLayers": unclassified_layers,
             "unclassifiedLpps": unclassified_lpps,
+            "conductorStackAccuracy": conductor_accuracy,
+            "approximateConductorLayers": approximate_conductors,
             "approximateLayers": approximate_layers,
             "unresolvedStackLayers": unresolved_stack_layers,
             "observedLpps": observed_lpps,

@@ -124,6 +124,10 @@ values onto the layout JSON `layers[]` records and the two top-level blocks into
 stack) so the examples work. Real values are your own technology data and stay outside this
 repository.
 
+Give `zBottomUm` and `zTopUm` for every metal, poly, via and contact layer you use: then
+`technology.conductorStackAccuracy` is `profile-or-layer-map` and the viewer shows no *Approximate PDK
+stack* notice, even when other (hidden) layers stay unmapped. See `docs/LAYOUT_JSON.md`.
+
 ## Behaviour to know about
 
 * OA exports (schema 4) may carry technology material and VIA endpoint evidence from your own

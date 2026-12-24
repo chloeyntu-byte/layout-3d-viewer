@@ -50,7 +50,7 @@ function countListeners() {
 }
 
 const REQUIRED = ['outline', 'ghost', 'hover', 'clickSelect', 'contextMenu', 'pinLabels', 'moduleLabels', 'textLabels', 'minimap',
-  'offscreenArrows', 'depthShading', 'section', 'sectionGhost', 'sectionCap', 'explode', 'bookmarks', 'edges', 'quality', 'viaLod', 'motionPreview'];
+  'lod.screen-size', 'lod.via-size', 'sectionRuler', 'offscreenArrows', 'depthShading', 'section', 'sectionGhost', 'sectionCap', 'explode', 'bookmarks', 'edges', 'quality', 'viaLod', 'motionPreview'];
 const ADOPTED = { outline: 'outlineToggle', hover: 'hoverInfoToggle', clickSelect: 'clickSelectToggle', depthShading: 'depthShadingToggle',
   moduleLabels: 'moduleLabelsToggle', edges: 'edgeDetail', quality: 'qualitySelect' };
 
@@ -114,7 +114,7 @@ try {
   const off = await page.evaluate(() => ({ hooks: window.__VL3D_VIEW_OPTIONS.hooks(), listeners: window.__LISTENERS.total,
     active: window.__VL3D_VIEW_OPTIONS.active(),
     hidden: ['minimap', 'sectionBtn', 'explodeBtn', 'bookmarksPanel'].map((id) => document.getElementById(id)?.hidden) }));
-  assert.deepEqual(off.hooks, { scene: [], overlay: [], prepare: [], keys: [] });
+  assert.deepEqual(off.hooks, { pre: [], scene: [], overlay: [], prepare: [], keys: [] });
   assert.deepEqual(off.hidden, [true, true, true, true]);
   assert(off.listeners < defaults.listeners, `all off releases listeners (${off.listeners} < ${defaults.listeners})`);
   assert(!off.active.includes('hover') && !off.active.includes('minimap'), 'feature options are inactive');

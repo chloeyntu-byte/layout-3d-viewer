@@ -105,6 +105,20 @@ check('PDK-specific fallback thickness cannot suppress the approximate-stack war
   assert.match(context.approximateStackWarning({ technology: { profile: 'verified', unresolvedStackLayers: ['MIM_TOP', 'MIM_BOT'] } }, []), /position unconfirmed.*MIM_TOP, MIM_BOT/);
   assert.equal(context.approximateStackWarning(data, [{ routing: false, geometryApproximate: true }]), '');
 });
+check('Conductor stack accuracy ignores hidden and unmapped layers and names the approximate conductors', () => {
+  const metal = (name, extra = {}) => ({ name, kind: 'metal', routing: true, approximate: false, zBottomUm: 1, zTopUm: 1.2, thickness: 0.2, ...extra });
+  const hidden = { name: 'L7_D0', kind: 'stream', routing: false, approximate: true, thicknessSource: 'visualization-approximation' };
+  const calibrated = context.completeRoutingStack({ technology: { profile: 'generic-stream', stackAccuracy: 'approximate' }, layers: [metal('M1'), metal('M2', { zBottomUm: 2, zTopUm: 2.2 }), hidden] });
+  assert.equal(calibrated.technology.stackAccuracy, 'approximate', 'the original field keeps its value');
+  assert.equal(calibrated.technology.conductorStackAccuracy, 'profile-or-layer-map');
+  assert.equal(calibrated.approximateStackWarning, '');
+  const partial = context.completeRoutingStack({ technology: { profile: 'synthetic' }, layers: [metal('M1'), metal('M2', { approximate: true, zBottomUm: 2, zTopUm: 2.2 }), hidden] });
+  assert.equal(partial.technology.conductorStackAccuracy, 'approximate');
+  assert.deepEqual(plain(partial.technology.approximateConductorLayers), ['M2']);
+  assert.match(partial.approximateStackWarning, /approximate for M2; XY/);
+  const unknown = context.completeRoutingStack({ layers: [hidden] });
+  assert.equal(unknown.technology.conductorStackAccuracy, 'approximate', 'no classified conductor and no profile');
+});
 check('Motion preview keeps the actual top metals even when names are TM1/TM2', () => {
   // Real runtime topology may know named top layers and stack order without assigning a metal number.
   for (const name of ['TM1', 'TM2']) context.layerMeta.get(name).metal = null;

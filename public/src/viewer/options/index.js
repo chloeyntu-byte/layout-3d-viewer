@@ -12,6 +12,8 @@ import './minimap.js';
 import './offscreen-arrows.js';
 import './depth-shading.js';
 import './section.js';
+import './section-ruler.js';
 import './explode.js';
 import './bookmarks.js';
 import './rendering.js';
+import './screen-lod.js';

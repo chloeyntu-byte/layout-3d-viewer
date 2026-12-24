@@ -310,24 +310,49 @@ export function unclassifiedLayerWarning(data, layers) {
   return `Unclassified layers hidden: ${names.map((name) => `${name} (${countFor(name)})`).join(', ')}`;
 }
 
+function stackProfileName(data) {
+  const technology = data?.technology;
+  return String((typeof technology === 'object' ? technology?.profile : technology) || data?.technologyProfile || '').trim();
+}
+function genericStackProfile(data) {
+  const profile = stackProfileName(data).toLowerCase();
+  return !profile || ['generic', 'unknown', 'geometry-only'].includes(profile) || profile.includes('generic-stream');
+}
+
+// How well the heights of the *conductors* are known: only classified metal/poly/via/contact layers
+// count, so hidden implant, well, marker or unmapped layers never make a calibrated stack read as
+// approximate. `approximate` when any of them has an approximate height, or when none is classified
+// in a layout without a profile. Connectors the viewer adds for display (inferred) are not counted.
+export function conductorStackAccuracy(data, layers) {
+  const genericProfile = genericStackProfile(data);
+  const technology = typeof data?.technology === 'object' ? data.technology : null;
+  const conductors = (layers || []).filter((layer) => layer && layer.routing !== false && layer.inferred !== true);
+  const known = (value) => value != null && value !== '' && Number.isFinite(Number(value));
+  const names = new Set([...(technology?.approximateLayers || []), ...(technology?.approximateConductorLayers || [])]
+    .map((entry) => String(entry?.name ?? entry)));
+  let approximate = names.size > 0;
+  for (const layer of conductors) {
+    const marked = layer.approximate === true || layer.geometryApproximate === true || /fallback|approximation/i.test(String(layer.thicknessSource || ''));
+    const unknown = genericProfile && layer.approximate !== false && !(known(layer.zBottomUm) && known(layer.zTopUm));
+    if (!marked && !unknown) continue;
+    approximate = true;
+    if (layer.name) names.add(layer.name);
+  }
+  if (!conductors.length && genericProfile) approximate = true;
+  return { accuracy: approximate ? 'approximate' : 'profile-or-layer-map', approximateLayers: [...names] };
+}
+
 export function approximateStackWarning(data, layers) {
   const technology = data?.technology;
-  const profile = String(
-    (typeof technology === 'object' ? technology?.profile : technology)
-      || data?.technologyProfile
-      || '',
-  ).trim();
-  const normalizedProfile = profile.toLowerCase();
-  const genericProfile = !normalizedProfile
-    || ['generic', 'unknown', 'geometry-only'].includes(normalizedProfile)
-    || normalizedProfile.includes('generic-stream');
-  const genericThickness = (layers || []).some((layer) => (
-    layer?.routing !== false
-    && (layer?.approximate === true || layer?.geometryApproximate === true || /fallback/i.test(String(layer?.thicknessSource || '')))
-  )) || Boolean(technology?.approximateLayers?.length);
+  const profile = stackProfileName(data);
+  const conductors = conductorStackAccuracy(data, layers);
   const notes = [];
   const label = profile || String(technology?.library || data?.techLibrary || 'unidentified PDK');
-  if (genericProfile || genericThickness) notes.push(`Approximate PDK stack (${label}): Z heights/thicknesses are approximate; XY dimensions match the original layout.`);
+  if (conductors.accuracy === 'approximate') {
+    const names = conductors.approximateLayers;
+    const which = !names.length ? '' : ` for ${names.slice(0, 8).join(', ')}${names.length > 8 ? ` and ${names.length - 8} more conductor layers` : ''}`;
+    notes.push(`Approximate PDK stack (${label}): Z heights/thicknesses are approximate${which}; XY dimensions match the original layout.`);
+  }
   if (technology?.unresolvedStackLayers?.length) notes.push(`Layer position unconfirmed (hidden by default): ${technology.unresolvedStackLayers.join(', ')}.`);
   return notes.join(' ');
 }
@@ -396,9 +421,13 @@ export function completeRoutingStack(data) {
   const layers = [...byName.values()]
     .sort((first, second) => layerStackValue(first) - layerStackValue(second) || first.name.localeCompare(second.name))
     .map((layer, index) => ({ ...layer, index }));
+  const conductorStack = conductorStackAccuracy(data, layers);
   return {
     ...data,
     layers,
+    // The file's own technology object plus the conductor-only accuracy (older files do not carry it).
+    technology: { ...(typeof data.technology === 'object' && data.technology ? data.technology : data.technology ? { profile: String(data.technology) } : {}),
+      conductorStackAccuracy: conductorStack.accuracy, approximateConductorLayers: conductorStack.approximateLayers },
     unclassifiedLayerWarning: unclassifiedLayerWarning(data, layers),
     approximateStackWarning: approximateStackWarning(data, layers),
   };

@@ -93,6 +93,7 @@ export const S = {
   // declared by viewer/controls.js
   navigationSettings: undefined,
   // declared by viewer/colors.js
+  pointerTool: null, // (event) => void while a click tool is active
   pendingColorUploads: new Set(),
   // declared by viewer/render-loop.js
   frameTail: undefined,

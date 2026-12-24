@@ -590,6 +590,28 @@ def _apply_technology_layer(info, evidence):
             info["metal"] = ordinal
 
 
+CONDUCTOR_KINDS = ("metal", "poly", "via", "contact")
+
+
+def conductor_stack_accuracy(layers):
+    """(accuracy, names of approximate layers) judged on the classified conductors only.
+
+    Hidden implant, well, marker or unmapped layers do not count. "approximate" when a classified
+    metal/poly/via/contact layer has an approximate or missing height, or when none is classified.
+    """
+    conductors = [layer for layer in layers or [] if isinstance(layer, dict) and layer.get("routing") is True
+                  and str(layer.get("kind") or layer.get("semantic") or "").lower() in CONDUCTOR_KINDS]
+    approximate = []
+    for layer in conductors:
+        source = str(layer.get("thicknessSource") or "").lower()
+        if (layer.get("approximate") is True or layer.get("geometryApproximate") is True
+                or "fallback" in source or "approximation" in source
+                or layer.get("zBottomUm") is None or layer.get("zTopUm") is None):
+            approximate.append(str(layer.get("name", "")))
+    accuracy = "approximate" if approximate or not conductors else "profile-or-layer-map"
+    return accuracy, sorted(approximate)
+
+
 def classify_layer(registry, selected_profile, layer, purpose=None, technology_layer=None):
     name = _normalized_name(layer)
     normalized_purpose = _normalized_purpose(purpose)

@@ -8,7 +8,7 @@ import { controls } from './controls.js';
 import { beginFastMode, endFastModeSoon } from './motion.js';
 import { attitudeContext, axisContext, drawAttitudeOverlay, drawScaleOverlay } from './overlays-2d.js';
 import { uploadPendingColors } from './colors.js';
-import { overlayHooks, prepareHooks, sceneHooks } from './option-registry.js';
+import { overlayHooks, preHooks, prepareHooks, sceneHooks } from './option-registry.js';
 
 // While moving: at most 1x. At rest: supersample a little (also on 1x screens) within a pixel
 // budget, which is the cheapest anti-aliasing for thin edges because it costs one frame, not every frame.
@@ -68,6 +68,7 @@ function renderFrame() {
     if (S.fastMode) endFastModeSoon(180);
   }
   S.extensionHooks.beforeRender(S.fastMode); // extension-host hook: hides opted-in overlay groups in fast mode
+  for (let index = 0; index < preHooks.length; index += 1) preHooks[index].run();
   uploadPendingColors();
   renderer.render(scene, camera);
   S.lastRenderCalls = renderer.info.render.calls;

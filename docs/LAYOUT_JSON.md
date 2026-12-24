@@ -38,6 +38,15 @@ The independent physical-trace engine additionally understands `nm` and `dbu`
 inputs for its geometry API. That support is separate from the viewer input
 contract; it does not make a non-micrometre JSON suitable for display.
 
+## Stack accuracy
+
+`technology.stackAccuracy` (stream import) is `approximate` as soon as any used layer is unmapped,
+including hidden implant, well or marker layers. `technology.conductorStackAccuracy` looks only at the
+classified metal, poly, via and contact layers: `profile-or-layer-map` when all of them have heights
+from the profile or layer map, else `approximate`, with the layers in
+`technology.approximateConductorLayers`. The viewer's *Approximate PDK stack* notice follows the
+second field and names those layers. Both are optional; the browser derives them for older files.
+
 ## OA technology evidence
 
 Schema-4 TSV may include `TECHLAYER <name> <material> <technologyLibrary>`

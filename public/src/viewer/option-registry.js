@@ -17,9 +17,11 @@ const NOTICE_KEY = 'vl3d.viewOptions.lowResourceNotice.v1';
 // A plain object (not Object.create(null), which V8 keeps in slow dictionary mode): it is read per record.
 export const on = {};
 // Work owned by enabled features, run by the render loop only while registered (sorted by order):
+//   preHooks     right before the main scene render, colours not yet uploaded (software geometry);
 //   sceneHooks   after the main scene render (extra passes: section ghost, selection outline);
 //   overlayHooks after the 2D overlays, with `cameraMoved` (minimap);
 //   prepareHooks  after a load and after every resize (idle-time preparation, e.g. the outline target).
+export const preHooks = [];
 export const sceneHooks = [];
 export const overlayHooks = [];
 export const prepareHooks = [];
@@ -268,7 +270,7 @@ if (typeof window !== 'undefined') {
   window.__VL3D_VIEW_OPTIONS = Object.freeze({
     ...viewOptionsApi,
     active: () => optionDefinitions().filter((option) => option.active).map((option) => option.id),
-    hooks: () => ({ scene: sceneHooks.map((hook) => hook.id), overlay: overlayHooks.map((hook) => hook.id),
+    hooks: () => ({ pre: preHooks.map((hook) => hook.id), scene: sceneHooks.map((hook) => hook.id), overlay: overlayHooks.map((hook) => hook.id),
       prepare: prepareHooks.map((hook) => hook.id), keys: [...keyHandlers.keys()] }),
   });
 }

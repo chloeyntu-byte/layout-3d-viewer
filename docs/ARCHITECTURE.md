@@ -57,7 +57,7 @@ Every optional visual or interaction feature is one module in `viewer/options/` 
 frames while active). Rules for a feature module:
 
 * `enable()` creates what the feature needs: listeners (bind them with an `AbortController` signal),
-  DOM, GL objects, and its entries in `sceneHooks` / `overlayHooks` / `prepareHooks` / the key table.
+  DOM, GL objects, and its entries in `preHooks` / `sceneHooks` / `overlayHooks` / `prepareHooks` / the key table.
 * `disable()` releases all of it. When off, the feature holds no listeners, timers, DOM or GL objects
   and adds nothing to a frame. Core code that has to branch on a feature reads `on.<id>`.
 * Existing controls keep their DOM ids: `control: '<id>'` mirrors the option both ways, and the View
@@ -69,6 +69,18 @@ first visit of a software-rendered browser unless an option was changed, not und
 *All off*. URL: `?viewOptions=off,minimap=1` (not persisted), `?lowResource=1|0`. Automation:
 `window.__VL3D_VIEW_OPTIONS` (`list/get/set/subscribe/presets/applyPreset`, plus `active()` and
 `hooks()`); extensions reach the same object through the bridge's `viewOptions`.
+
+### Software-rendering geometry (`options/screen-lod.js`)
+
+Rectangular shapes, vias and contacts are `InstancedMesh` batches. Without a GPU the browser rasterises
+in software (SwiftShader), which sets up one internal draw per *instance*: that, not shading or the
+number of triangles, dominates a still frame. `lod.screen-size` (auto = only when the renderer is a
+software one) draws each batch through merged meshes of ~4 000 boxes instead, picks per tile only the
+faces that can face the camera, skips tiles outside the view, and leaves out sides that would be under
+a pixel high (optionally also those of vias narrower than `lod.via-size` px, default off). The merged meshes are children of
+the original objects, whose own drawing is disabled through their `layers` mask, so every feature that
+shows, hides or transforms a batch keeps working on the originals. Records, picking, colours and
+`userData` are unchanged.
 
 Adding an option: create `viewer/options/<name>.js`, import it from `viewer/options/index.js` (the
 order there is the panel order), and make the core feature start from nothing in `enable()`.

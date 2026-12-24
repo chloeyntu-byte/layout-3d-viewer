@@ -195,6 +195,9 @@ export function syncSectionControls() {
   if (byId('sectionAutoBtn')) byId('sectionAutoBtn').disabled = !S.currentData || !(S.selectedNetKeys.size || S.selectedPhysicalShapeIndices.size || S.selectedRenderRecord || S.selectedHierarchyPaths.size);
 }
 
+// Called after every change of the cut (view options that follow it, e.g. the section ruler).
+export const sectionListeners = new Set();
+
 export function setSection(patch = {}, { quiet = false } = {}) {
   if (patch.enabled && !on.section) return; // the section view option is off: no cut
   const angleChanged = patch.angleDeg != null && patch.angleDeg !== sectionState.angleDeg;
@@ -207,6 +210,7 @@ export function setSection(patch = {}, { quiet = false } = {}) {
   syncSectionHooks();
   syncSectionControls();
   S.screenOverlayDirty = true;
+  for (const listener of sectionListeners) listener();
   if (!quiet) S.extensionHooks.viewChanged(); // extension-host hook: overlays may depend on the cut
   requestRender();
   updatePublicState();

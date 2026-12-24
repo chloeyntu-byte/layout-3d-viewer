@@ -1182,6 +1182,7 @@ function createApi(owner, descriptor = {}) {
       section: () => bridge?.view?.section() || null,
       setSection: (patch) => bridge?.view?.setSection(patch || {}),
       sectionAlongSelection: () => bridge?.view?.sectionAlongSelection(),
+      sectionRuler: () => bridge?.view?.sectionRuler?.() || null,
       isolate: (hierPath, options = {}) => bridge?.view?.isolate(hierPath || null, options.mode),
       explode: (amount) => (bridge?.view ? bridge.view.explode(amount) : 0),
       soloLayer: (layer) => bridge?.view?.soloLayer(layer || null),

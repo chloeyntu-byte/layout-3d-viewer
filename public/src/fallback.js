@@ -476,6 +476,8 @@
         && /(?:generic|default|inferred)-fallback/i.test(String(layer.thicknessSource || ''));
     });
     var label;
+    // Every classified conductor has a height from the profile or layer map (importer's judgement).
+    if (technology && technology.conductorStackAccuracy === 'profile-or-layer-map') return '';
     if (!genericProfile && !genericThickness) return '';
     label = profile || technology && technology.library || data && data.techLibrary || 'unidentified PDK';
     return 'Approximate PDK stack (' + label + '): layer order and thickness are inferred for visualization only; choose a calibrated PDK profile before physical interpretation.';

@@ -33,6 +33,14 @@
 ### Added (browser client: view options)
 - *View options* panel (Appearance & visibility): every optional visual or interaction feature is a module with one switch, grouped, filterable, with a one-line description and a cost class. A feature that is off holds no listeners, DOM or GL objects and adds no per-frame work. Presets *Defaults*, *Low resource* (chosen automatically once for software rendering) and *All off*; `?viewOptions=` and `?lowResource=` URL parameters; `window.__VL3D_VIEW_OPTIONS` for automation. Existing controls keep their ids.
 
+### Added (browser client: software rendering and section ruler)
+- *Software-rendering geometry* (`lod.screen-size`, auto without a GPU): boxes are drawn as merged spatial tiles instead of instances, with only camera-facing faces and nothing outside the view; the picture stays the same. *Simplify small vias* (`lod.via-size`, default 0 = off) also flattens vias below a pixel size. Off or on a GPU nothing changes.
+- *Section ruler*: layer thickness, z range, dielectric gaps, sheet resistance (when given), conductor widths and spacings on the cut face, and a two-click *Measure on the cut* tool; physical µm throughout. `api.view.sectionRuler()` returns the same readings.
+
+### Added (stack accuracy)
+- `technology.conductorStackAccuracy` and `approximateConductorLayers` (stream and OA imports, derived in the browser for older files): judged on the classified metal/poly/via/contact layers only. The *Approximate PDK stack* notice follows it and names the approximate layers; unmapped hidden layers no longer trigger it. `stackAccuracy` keeps its meaning.
+- Stream layer maps: `zBottomUm`/`zTopUm` given for a layer are no longer marked approximate.
+
 ### Changed (browser client)
 - `public/src/viewer-next.js` is split into modules under `public/src/viewer/` (see `docs/ARCHITECTURE.md`); the entry file name is unchanged.
 - The *Via LOD* label reads *Exact vias (physical trace)* in the physical trace mode, where connector merging does not apply.

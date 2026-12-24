@@ -126,6 +126,25 @@ def main():
             assert any(instance["master"]["cell"] == "CHILD" for instance in layout["instances"])
             assert any(instance["master"]["cell"] == "GRAND" for instance in layout["instances"])
 
+        # One unmapped (hidden) layer makes the overall accuracy approximate, not the conductors'.
+        full_map_path = os.path.join(temporary, "conductors.json")
+        def conductor_map(with_z):
+            m1 = {"name": "M1", "kind": "metal", "routing": True, "stackIndex": 3, "thicknessUm": 0.2}
+            if with_z:
+                m1.update({"zBottomUm": 0.5, "zTopUm": 0.7})
+            return {"1/0": m1, "2/7": {"name": "M2", "kind": "metal", "routing": True, "stackIndex": 5,
+                                       "zBottomUm": 1.0, "zTopUm": 1.3}}
+        for with_z, accuracy, names in ((True, "profile-or-layer-map", []), (False, "approximate", ["M1"])):
+            with open(full_map_path, "w") as handle:
+                json.dump(conductor_map(with_z), handle)
+            output = os.path.join(temporary, "conductors-out.json")
+            run([sys.executable, importer_path, gds, "--output", output, "--top", "TOP_A",
+                 "--parser", "gdstk", "--layer-map", full_map_path, "--force"])
+            technology = payload(output)["technology"]
+            assert technology["stackAccuracy"] == "approximate"
+            assert technology["conductorStackAccuracy"] == accuracy, technology
+            assert technology["approximateConductorLayers"] == names, technology
+
         assert importer.RESOURCE_PRESETS == {
             "low": {"maxDepth": 6, "maxShapes": 100000},
             "balanced": {"maxDepth": 8, "maxShapes": 200000},
@@ -150,6 +169,7 @@ def main():
         assert generic["shapeCount"] == 4
         assert generic["technology"]["profile"] == "generic-stream"
         assert generic["technology"]["stackAccuracy"] == "approximate"
+        assert generic["technology"]["conductorStackAccuracy"] == "approximate"
         assert generic["technology"]["signoffSuitable"] is False
         assert all(layer["defaultVisible"] is False for layer in generic["layers"])
         assert all(layer["approximate"] is True for layer in generic["layers"])

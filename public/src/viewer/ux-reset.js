@@ -5,7 +5,7 @@ import { renderer } from './renderer.js';
 import { sectionState, sectionUniforms } from './shader-state.js';
 import { renderNetLegend } from './selection.js';
 import { layoutLabels } from './labels.js';
-import { clearSectionOutline, syncSectionHooks } from './section.js';
+import { clearSectionOutline, sectionListeners, syncSectionHooks } from './section.js';
 import { closeContextMenu, hideHoverTip } from './pointing.js';
 import { updateExplodeControl } from './explode.js';
 import { getOption } from './option-registry.js';
@@ -36,6 +36,7 @@ export function resetUxStateForLayout() {
   sectionUniforms.capStrength.value = 0;
   clearSectionOutline();
   syncSectionHooks();
+  for (const listener of sectionListeners) listener();
   S.explodeState.amount = 0;
   S.explodeOrder = null;
   updateExplodeControl();

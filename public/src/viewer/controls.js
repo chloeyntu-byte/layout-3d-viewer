@@ -164,6 +164,7 @@ class SimpleOrbitControls {
     const rightClick = !moved && this.drag.button === 2;
     this.drag = null;
     if (moved) this.finishInteraction();
+    else if (pickPin && S.pointerTool) S.pointerTool(event); // an active tool (section Measure) takes plain clicks
     else if (pickPin) { const pin = app.hitTestPin(event.clientX, event.clientY); if (pin && !event.altKey) app.selectPin(pin); else app.handleCanvasClick(event); S.extensionHooks.pick(event, pin); }
     else {
       if (rightClick && on.contextMenu) { const hit = app.visiblePickAt(event.clientX, event.clientY); if (hit) app.openContextMenu(event.clientX, event.clientY, hit); }

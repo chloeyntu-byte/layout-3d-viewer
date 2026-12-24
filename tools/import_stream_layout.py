@@ -27,7 +27,7 @@ _TOOLS_DIRECTORY = os.path.dirname(os.path.abspath(__file__))
 if _TOOLS_DIRECTORY not in sys.path:
     sys.path.insert(0, _TOOLS_DIRECTORY)
 from layout_units import validate_viewer_units
-from pdk_profile import (classify_layer, load_registry, is_non_conductive_purpose,
+from pdk_profile import (classify_layer, conductor_stack_accuracy, load_registry, is_non_conductive_purpose,
                          is_non_conductive_layer_name, ELECTRICAL_PROPERTY_KEYS, profile_stack_metadata)
 
 
@@ -548,6 +548,13 @@ def normalized_stream_mapping(mapping):
         info = classify_layer(registry, generic, name, metadata.get("purpose"))
         inferred_kind = info.get("kind")
         info.update(metadata)
+        # Heights stated in the map are data, not the generic classifier's visualisation defaults.
+        if metadata.get("zBottomUm") is not None and metadata.get("zTopUm") is not None:
+            info["approximate"] = bool(metadata.get("approximate", False))
+            info["thicknessSource"] = metadata.get("thicknessSource", "layer-map")
+            if metadata.get("thickness") is None and metadata.get("thicknessUm") is None:
+                info["thicknessUm"] = compact_number(float(metadata["zTopUm"]) - float(metadata["zBottomUm"]))
+                info.pop("thickness", None)
         if info.get("kind") in ("contact", "via"):
             has_lower = bool(metadata.get("lowerLayer") or metadata.get("lowerLayers"))
             has_upper = bool(metadata.get("upperLayer") or metadata.get("upperLayers"))
@@ -1306,6 +1313,11 @@ def finalize_stream_payload(payload, resource_mode, max_depth, max_shapes):
                 "signoffSuitable": False,
                 "unclassifiedLayers": sorted(unclassified),
             })
+        # Judged on the final layer records, conductors only; `stackAccuracy` keeps its meaning
+        # (approximate as soon as any used layer is unmapped).
+        accuracy, approximate_conductors = conductor_stack_accuracy(layers)
+        technology["conductorStackAccuracy"] = accuracy
+        technology["approximateConductorLayers"] = approximate_conductors
     warnings = payload.setdefault("warnings", [])
     if not isinstance(warnings, list):
         warnings = []

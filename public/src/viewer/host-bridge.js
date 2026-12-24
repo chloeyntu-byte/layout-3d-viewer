@@ -21,6 +21,7 @@ import { restoreLayerSolo, setIsolation, soloLayer } from './isolation.js';
 import { autoPlaceSection, sectionOffset, setSection } from './section.js';
 import { setExplode } from './explode.js';
 import { applyViewState, captureViewState } from './bookmarks.js';
+import { sectionReading } from './options/section-ruler.js';
 
 // extension-host hook: the only bridge from viewer internals to public/src/extension-host.js. Getters and
 // callbacks only, so the host always reads live state; keep member names stable when refactoring.
@@ -105,6 +106,7 @@ S.extensionHooks = attachViewer({
       setSection(next);
     },
     sectionAlongSelection: () => autoPlaceSection(),
+    sectionRuler: () => sectionReading(),
     isolate: (hierPath, mode = 'only') => setIsolation(hierPath && S.currentIndex?.instancesByPath.has(String(hierPath))
       ? { mode: mode === 'hide' ? 'hide' : 'only', path: String(hierPath), paths: new Set([String(hierPath)]) } : null),
     explode: (amount) => { if (amount != null) setExplode(amount, true); return S.explodeState.amount; },
