@@ -8,7 +8,8 @@ from .errors import Vl3dError
 from .navigation import CameraState, PointerStateMachine
 from .palettes import STYLES, palette_color, rgb, style_for_palette
 from .pin_presentation import pin_annotations, pin_bounds, place_labels
-from .selection import connected_net_keys, hierarchy_ids, net_ids, outline_indices, physical_shape_rows, selected_pins
+from .selection import (connected_net_keys, hierarchy_ids, net_ids, net_key_lookup, outline_indices,
+                        physical_shape_rows, selected_pins)
 
 
 try:
@@ -32,6 +33,8 @@ LAYOUT_AXIS_VECTORS = {
 }
 
 PIN_LABEL_LIMIT = 48
+# Route buffers up to this size upload in one call; larger ones upload in idle slices.
+SYNCHRONOUS_UPLOAD_BYTES = 8 * 1024 * 1024
 PIN_SEGMENTS = {
     'a': ((0.0, 1.0), (0.6, 1.0)),
     'b': ((0.6, 1.0), (0.6, 0.5)),
@@ -116,6 +119,8 @@ def _top_edge_vertices(numpy):
 
 
 class LayoutGLView(OpenGLFrame):
+    SYNCHRONOUS_UPLOAD_BYTES = SYNCHRONOUS_UPLOAD_BYTES
+
     def __init__(self, master, **keywords):
         error = dependency_error()
         if error:
@@ -174,6 +179,7 @@ class LayoutGLView(OpenGLFrame):
         self._lod_ranges = {}
         self._triangle_ranges = {}
         self._outline_layer_indices = {}
+        self._outline_layer_draws = {}
         self._selected_rect_ranges = {}
         self._net_rect_ranges = {}
         self._selected_rects = None
@@ -422,6 +428,11 @@ class LayoutGLView(OpenGLFrame):
         self._stack_top = max([
             float(layer.get('nativeTopUm', 0.0)) for layer in self.metadata.get('layers') or []
         ] or [1.0])
+        self._layer_tops = {}
+        for layer in self.metadata.get('layers') or []:
+            self._layer_tops.setdefault(str(layer.get('name') or '').upper(),
+                                        float(layer.get('nativeTopUm', self._stack_top)))
+        self._pin_ring_cache = None
         self._build_rect_ranges()
         self._build_lod_ranges()
         self._build_triangle_ranges()
@@ -447,72 +458,52 @@ class LayoutGLView(OpenGLFrame):
             self._begin_upload()
 
     def _build_rect_ranges(self):
-        layers = self.arrays.get('rect_layers')
-        self._rect_ranges = {}
-        if layers is None or not len(layers):
-            return
-        start = 0
-        current = int(layers[0])
-        for index in range(1, len(layers)):
-            value = int(layers[index])
-            if value != current:
-                self._rect_ranges[current] = (start, index - start)
-                start = index
-                current = value
-        self._rect_ranges[current] = (start, len(layers) - start)
+        self._rect_ranges = self._ranges_for_layers(self.arrays.get('rect_layers'))
 
     def _build_lod_ranges(self):
-        layers = self.arrays.get('lod_layers')
-        self._lod_ranges = {}
-        if layers is None or not len(layers):
-            return
-        start = 0
-        current = int(layers[0])
-        for index in range(1, len(layers)):
-            value = int(layers[index])
-            if value != current:
-                self._lod_ranges[current] = (start, index - start)
-                start = index
-                current = value
-        self._lod_ranges[current] = (start, len(layers) - start)
+        self._lod_ranges = self._ranges_for_layers(self.arrays.get('lod_layers'))
 
     def _build_triangle_ranges(self):
-        layers = self.arrays.get('triangle_layers')
+        # One entry per run of equal layer ids (vectorized: this array has one id per vertex).
         self._triangle_ranges = {}
-        if layers is None or not len(layers):
-            return
-        start = 0
-        current = int(layers[0])
-        for index in range(1, len(layers)):
-            value = int(layers[index])
-            if value != current:
-                self._triangle_ranges.setdefault(current, []).append((start, index - start))
-                start = index
-                current = value
-        self._triangle_ranges.setdefault(current, []).append((start, len(layers) - start))
+        for layer_id, start, count in LayoutGLView._layer_runs(self.arrays.get('triangle_layers')):
+            self._triangle_ranges.setdefault(layer_id, []).append((start, count))
 
     def _build_outline_layer_indices(self):
         import numpy
 
         layers = self.arrays.get('outline_layers')
         self._outline_layer_indices = {}
+        self._outline_layer_draws = {}
         if layers is None or not len(layers):
             return
+        offsets = self.arrays.get('outline_offsets')
         for layer_id in numpy.unique(layers):
             value = int(layer_id)
-            self._outline_layer_indices[value] = numpy.flatnonzero(layers == layer_id)
+            indices = numpy.flatnonzero(layers == layer_id)
+            self._outline_layer_indices[value] = indices
+            if offsets is not None:
+                # Static per layer: computed once here instead of on every frame.
+                self._outline_layer_draws[value] = self._outline_draw_lists(offsets, indices)
 
-    def _ranges_for_layers(self, layers):
+    @staticmethod
+    def _layer_runs(layers):
+        """(layer id, start, count) for each run of equal values, in order."""
         import numpy
 
-        ranges = {}
         if layers is None or not len(layers):
-            return ranges
+            return []
         changes = numpy.flatnonzero(layers[1:] != layers[:-1]) + 1
         starts = numpy.concatenate((numpy.asarray([0], dtype=numpy.int64), changes))
         endings = numpy.concatenate((changes, numpy.asarray([len(layers)], dtype=numpy.int64)))
-        for start, ending in zip(starts, endings):
-            ranges[int(layers[int(start)])] = (int(start), int(ending - start))
+        values = numpy.asarray(layers[starts])
+        return [(int(value), int(start), int(ending - start))
+                for value, start, ending in zip(values.tolist(), starts.tolist(), endings.tolist())]
+
+    def _ranges_for_layers(self, layers):
+        ranges = {}
+        for layer_id, start, count in LayoutGLView._layer_runs(layers):
+            ranges[layer_id] = (start, count)
         return ranges
 
     def _begin_upload(self):
@@ -533,9 +524,15 @@ class LayoutGLView(OpenGLFrame):
         self._upload_total = len(rects) if rects is not None else 0
         self._upload_index = 0
         self._upload_phase = 'routes'
+        self._upload_callback = None
+        if self._upload_total * 24 <= self.SYNCHRONOUS_UPLOAD_BYTES:
+            # Small scenes (embedded previews, ordinary cells) upload at once, so the
+            # next frame shows the new scene instead of an empty grid for one frame.
+            self._upload_slice(budget=None)
+            return
         self._upload_callback = self.after_idle(self._upload_slice)
 
-    def _upload_slice(self):
+    def _upload_slice(self, budget=0.008):
         from OpenGL import GL
         import numpy
 
@@ -544,7 +541,7 @@ class LayoutGLView(OpenGLFrame):
         source = self._upload_source
         row_bytes = int(source.dtype.itemsize * source.shape[1]) if source is not None and source.ndim > 1 else 0
         GL.glBindBuffer(GL.GL_ARRAY_BUFFER, self._upload_target)
-        while self._upload_index < self._upload_total and time.monotonic() - started < 0.008:
+        while self._upload_index < self._upload_total and (budget is None or time.monotonic() - started < budget):
             ending = min(self._upload_total, self._upload_index + 8192)
             chunk = numpy.ascontiguousarray(source[self._upload_index:ending])
             GL.glBufferSubData(GL.GL_ARRAY_BUFFER, self._upload_index * row_bytes, chunk)
@@ -797,7 +794,12 @@ class LayoutGLView(OpenGLFrame):
         selected = hierarchy_ids(self.metadata, self.selected_paths)
         pins = [self.selected_pin] if self.selected_pin is not None else None
         physical = self.physical_shape_indices is not None
-        connected = set() if physical else net_ids(self.metadata, self.selected_paths, pins=pins)
+        if not physical and getattr(self, '_net_lookup_source', None) is not self.metadata:
+            # A layout can carry hundreds of thousands of net keys: index them once per layout.
+            self._net_lookup = net_key_lookup(self.metadata)
+            self._net_lookup_source = self.metadata
+        connected = set() if physical else net_ids(self.metadata, self.selected_paths, pins=pins,
+                                                   lookup=self._net_lookup)
         self.selected_external_net_keys = [] if physical else connected_net_keys(self.metadata, self.selected_paths, pins=pins)
         physical_rect_rows, physical_outline_rows = physical_shape_rows(
             self.arrays, self.physical_shape_indices, numpy) if physical else (None, None)
@@ -1095,15 +1097,22 @@ class LayoutGLView(OpenGLFrame):
         values = numpy.asarray(allowed, dtype=layers.dtype)
         return indices[numpy.isin(layers[indices], values)]
 
-    def _draw_outline_indices(self, indices, color, width=1.0):
-        from OpenGL import GL
+    @staticmethod
+    def _outline_draw_lists(offsets, indices):
         import numpy
+
+        starts = numpy.ascontiguousarray(offsets[indices], dtype=numpy.int32)
+        counts = numpy.ascontiguousarray(offsets[indices + 1] - offsets[indices], dtype=numpy.int32)
+        return starts, counts
+
+    def _draw_outline_indices(self, indices, color, width=1.0, draw_lists=None):
+        from OpenGL import GL
 
         if indices is None or not len(indices):
             return
-        offsets = self.arrays.get('outline_offsets')
-        starts = numpy.ascontiguousarray(offsets[indices], dtype=numpy.int32)
-        counts = numpy.ascontiguousarray(offsets[indices + 1] - offsets[indices], dtype=numpy.int32)
+        if draw_lists is None:
+            draw_lists = self._outline_draw_lists(self.arrays.get('outline_offsets'), indices)
+        starts, counts = draw_lists
         GL.glBindBuffer(GL.GL_ARRAY_BUFFER, self._outline_buffer)
         GL.glEnableClientState(GL.GL_VERTEX_ARRAY)
         GL.glVertexPointer(3, GL.GL_FLOAT, 12, ctypes.c_void_p(0))
@@ -1144,7 +1153,8 @@ class LayoutGLView(OpenGLFrame):
                 continue
             color = self._layer_color(layer_id)
             self._draw_outline_indices(self._outline_layer_indices[layer_id],
-                                       color if self.fast_mode else self._outline_color(color))
+                                       color if self.fast_mode else self._outline_color(color),
+                                       draw_lists=self._outline_layer_draws.get(layer_id))
         GL.glLineWidth(1.0)
         GL.glUseProgram(0)
 
@@ -1233,10 +1243,39 @@ class LayoutGLView(OpenGLFrame):
 
     def _pin_layer_height(self, pin):
         name = str(pin.get('layer') or '').upper()
-        for layer in self.metadata.get('layers') or []:
-            if str(layer.get('name') or '').upper() == name:
-                return float(layer.get('nativeTopUm', self._stack_top)) * 10.0 * self.z_scale
-        return self._stack_top * 10.0 * self.z_scale
+        tops = getattr(self, '_layer_tops', None)
+        if tops is None:
+            for layer in self.metadata.get('layers') or []:
+                if str(layer.get('name') or '').upper() == name:
+                    return float(layer.get('nativeTopUm', self._stack_top)) * 10.0 * self.z_scale
+            return self._stack_top * 10.0 * self.z_scale
+        return tops.get(name, self._stack_top) * 10.0 * self.z_scale
+
+    def _pin_ring_batches(self):
+        """Pin outlines as two vertex arrays (other, current), rebuilt only when pins or Z change."""
+        import numpy
+
+        key = (id(self._pin_annotations), len(self._pin_annotations), self.z_scale, id(self.metadata))
+        cache = getattr(self, '_pin_ring_cache', None)
+        if cache is not None and cache[0] == key:
+            return cache[1]
+        groups = {False: ([], [], []), True: ([], [], [])}
+        for annotation in self._pin_annotations:
+            height = self._pin_layer_height(annotation['source'])
+            vertices, starts, counts = groups[bool(annotation['active'])]
+            for ring in annotation['rings']:
+                starts.append(len(vertices) // 3)
+                counts.append(len(ring))
+                for x, y in ring:
+                    vertices.extend((x, height, -y))
+        batches = []
+        for active in (False, True):
+            vertices, starts, counts = groups[active]
+            if counts:
+                batches.append((active, numpy.asarray(vertices, dtype=numpy.float32),
+                                numpy.asarray(starts, dtype=numpy.int32), numpy.asarray(counts, dtype=numpy.int32)))
+        self._pin_ring_cache = (key, batches)
+        return batches
 
     def _clear_pin_labels(self):
         for entry in getattr(self, '_pin_label_widgets', {}).values():
@@ -1271,9 +1310,24 @@ class LayoutGLView(OpenGLFrame):
                 tkfont.Font(root=self, size=10),
             )
         name_font, detail_font = self._pin_label_fonts
+        measures = getattr(self, '_pin_label_measures', None)
+        if measures is None or len(measures) > 4096:
+            measures = self._pin_label_measures = {}
+
+        def measure(which, text):
+            key = (which, text)
+            value = measures.get(key)
+            if value is None:
+                value = measures[key] = (name_font if which == 0 else detail_font).measure(text)
+            return value
         candidates = []
-        annotations = sorted(self._pin_annotations,
-                             key=lambda item: (not item['active'], item['sourceIndex']))
+        order_key = (id(self._pin_annotations), len(self._pin_annotations))
+        cached_order = getattr(self, '_pin_label_order', None)
+        if cached_order is None or cached_order[0] != order_key:
+            cached_order = self._pin_label_order = (order_key, sorted(
+                self._pin_annotations, key=lambda item: (not item['active'], item['sourceIndex'])))
+        annotations = cached_order[1]
+        line_spaces = (name_font.metrics('linespace'), detail_font.metrics('linespace'))
         dark = self.theme == 'dark'
         background = '#202522' if dark else '#fafaf4'
         foreground = '#F2F5F3' if dark else '#182025'
@@ -1321,15 +1375,21 @@ class LayoutGLView(OpenGLFrame):
             if not (0 <= projected[0] <= width and 0 <= projected[1] <= height):
                 detail_text = 'OFFSCREEN | ' + detail_text
             wrap = max(24, min(280, width - 30))
-            name_lines = max(1, int(math.ceil(name_font.measure(name_text) / float(wrap))))
-            detail_lines = max(1, int(math.ceil(detail_font.measure(detail_text) / float(wrap))))
-            measured_width = min(wrap, max(name_font.measure(name_text), detail_font.measure(detail_text))) + 20
-            measured_height = name_lines * name_font.metrics('linespace') + detail_lines * detail_font.metrics('linespace') + 16
+            name_width, detail_width = measure(0, name_text), measure(1, detail_text)
+            name_lines = max(1, int(math.ceil(name_width / float(wrap))))
+            detail_lines = max(1, int(math.ceil(detail_width / float(wrap))))
+            measured_width = min(wrap, max(name_width, detail_width)) + 20
+            measured_height = name_lines * line_spaces[0] + detail_lines * line_spaces[1] + 16
             border = '#EC5AA5' if annotation['active'] else ('#8C978F' if dark else '#82764a')
-            entry['frame'].configure(background=background, highlightbackground=border, highlightcolor=border)
-            entry['name'].configure(text=name_text, background=background, foreground=foreground, wraplength=wrap)
-            entry['detail'].configure(text=detail_text, background=background,
-                                      foreground='#B4BEB7' if dark else '#465258', wraplength=wrap)
+            detail_color = '#B4BEB7' if dark else '#465258'
+            state = (background, border, name_text, foreground, wrap, detail_text, detail_color)
+            if entry.get('state') != state:
+                # Reconfigure only what changed since the last frame (labels are relaid every frame).
+                entry['state'] = state
+                entry['frame'].configure(background=background, highlightbackground=border, highlightcolor=border)
+                entry['name'].configure(text=name_text, background=background, foreground=foreground, wraplength=wrap)
+                entry['detail'].configure(text=detail_text, background=background,
+                                          foreground=detail_color, wraplength=wrap)
             candidate = dict(annotation)
             candidate.update({'anchor': projected, 'size': (measured_width, measured_height)})
             candidates.append(candidate)
@@ -1337,17 +1397,22 @@ class LayoutGLView(OpenGLFrame):
                 break
         labels = place_labels(candidates, width, height, PIN_LABEL_LIMIT)
         visible = set(label['sourceIndex'] for label in labels)
+        candidate_indices = set(a['sourceIndex'] for a in candidates)
         for index, entry in list(self._pin_label_widgets.items()):
-            if index not in visible:
+            if index not in visible and entry.get('placed') is not None:
                 entry['frame'].place_forget()
-            if index >= len(self._pin_annotations) or index not in set(a['sourceIndex'] for a in candidates):
+                entry['placed'] = None
+            if index >= len(self._pin_annotations) or index not in candidate_indices:
                 entry['frame'].destroy()
                 del self._pin_label_widgets[index]
         for label in labels:
             left, top, right, bottom = label['box']
-            widget = self._pin_label_widgets[label['sourceIndex']]['frame']
-            widget.place(x=int(left), y=int(top), width=int(right - left), height=int(bottom - top))
-            widget.lift()
+            entry = self._pin_label_widgets[label['sourceIndex']]
+            placement = (int(left), int(top), int(right - left), int(bottom - top))
+            if entry.get('placed') != placement:
+                entry['frame'].place(x=placement[0], y=placement[1], width=placement[2], height=placement[3])
+                entry['placed'] = placement
+            entry['frame'].lift()
         self._pin_label_layout = labels
         return labels
 
@@ -1405,27 +1470,31 @@ class LayoutGLView(OpenGLFrame):
 
         if not self._pin_annotations:
             for entry in self._pin_label_widgets.values():
-                entry['frame'].place_forget()
+                if entry.get('placed') is not None:
+                    entry['frame'].place_forget()
+                    entry['placed'] = None
             self._pin_label_layout = []
             return
         GL.glPushAttrib(GL.GL_ENABLE_BIT | GL.GL_CURRENT_BIT | GL.GL_LINE_BIT | GL.GL_DEPTH_BUFFER_BIT)
+        GL.glPushClientAttrib(GL.GL_CLIENT_VERTEX_ARRAY_BIT)
         GL.glDisable(GL.GL_DEPTH_TEST)
         GL.glDisable(GL.GL_LINE_STIPPLE)
         GL.glDepthMask(GL.GL_FALSE)
         try:
-            for annotation in self._pin_annotations:
-                height = self._pin_layer_height(annotation['source'])
-                GL.glLineWidth(2.5 if annotation['active'] else 1.2)
-                active_color = (1.0, 1.0, 1.0) if self.theme == 'dark' else (0.05, 0.08, 0.1)
-                pin_color = self._style()['pin'][self.theme]
-                GL.glColor3f(*(active_color if annotation['active'] else pin_color))
-                # Draw the actual source boundary at its layer, with no size inflation.
-                for ring in annotation['rings']:
-                    GL.glBegin(GL.GL_LINE_LOOP)
-                    for x, y in ring:
-                        GL.glVertex3f(x, height, -y)
-                    GL.glEnd()
+            active_color = (1.0, 1.0, 1.0) if self.theme == 'dark' else (0.05, 0.08, 0.1)
+            pin_color = self._style()['pin'][self.theme]
+            GL.glBindBuffer(GL.GL_ARRAY_BUFFER, 0)
+            GL.glDisableClientState(GL.GL_NORMAL_ARRAY)
+            GL.glEnableClientState(GL.GL_VERTEX_ARRAY)
+            # The actual source boundaries at their layers, with no size inflation; the
+            # current pin is drawn last so it stays on top.
+            for active, vertices, starts, counts in self._pin_ring_batches():
+                GL.glLineWidth(2.5 if active else 1.2)
+                GL.glColor3f(*(active_color if active else pin_color))
+                GL.glVertexPointer(3, GL.GL_FLOAT, 0, vertices)
+                GL.glMultiDrawArrays(GL.GL_LINE_LOOP, starts, counts, len(counts))
         finally:
+            GL.glPopClientAttrib()
             GL.glPopAttrib()
         width, height = max(1, self.winfo_width()), max(1, self.winfo_height())
         labels = self._prepare_pin_labels(width, height)

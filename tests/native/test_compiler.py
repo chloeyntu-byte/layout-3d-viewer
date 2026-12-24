@@ -138,6 +138,21 @@ class CompilerStackTests(unittest.TestCase):
         finally:
             shutil.rmtree(directory)
 
+    def test_gc_pause_restores_the_previous_collector_state(self):
+        import gc
+        from native.compiler import gc_paused
+        was_enabled = gc.isenabled()
+        try:
+            for initially in (True, False):
+                (gc.enable if initially else gc.disable)()
+                with self.assertRaises(ValueError):
+                    with gc_paused():
+                        self.assertFalse(gc.isenabled())
+                        raise ValueError('job failed')
+                self.assertEqual(gc.isenabled(), initially)
+        finally:
+            (gc.enable if was_enabled else gc.disable)()
+
 
 if __name__ == '__main__':
     unittest.main()

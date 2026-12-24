@@ -40,11 +40,13 @@ def main(argv=None):
     except (ImportError, AttributeError, ValueError, OSError):
         pass
     try:
+        from .compiler import gc_paused
         from .physical_trace import PhysicalTraceIndex
-        index = PhysicalTraceIndex.from_layout(request['source'], limits=limits,
-            cancelled=lambda: cancelled[0], progress=progress)
-        result = index.trace(request.get('pins') or [], scope_paths=request.get('scopePaths'),
-            cancelled=lambda: cancelled[0], limits=limits)
+        with gc_paused():
+            index = PhysicalTraceIndex.from_layout(request['source'], limits=limits,
+                cancelled=lambda: cancelled[0], progress=progress)
+            result = index.trace(request.get('pins') or [], scope_paths=request.get('scopePaths'),
+                cancelled=lambda: cancelled[0], limits=limits)
         descriptor = os.open(args.output, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
         with os.fdopen(descriptor, 'w') as handle:
             json.dump(result, handle, separators=(',', ':'), allow_nan=False)

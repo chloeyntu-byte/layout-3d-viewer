@@ -16,7 +16,7 @@ from tools.pdk_profile import (classify_layer, is_hard_non_conductive_layer_name
                                is_non_conductive_purpose, load_registry)
 
 
-COMPILER_VERSION = 'native-cache-v1.10'
+COMPILER_VERSION = 'native-cache-v1.11'
 TARGET_ARRAYS = ('layers', 'instances', 'pins', 'connections', 'sourceViews')
 TARGET_OBJECTS = ('bbox', 'technology', 'exportStatus', 'deviceScopes', 'traceRules', 'units')
 SCALAR_KEYS = (
@@ -25,6 +25,28 @@ SCALAR_KEYS = (
     'generatedAt', 'sourceShapeCount', 'maxInstanceDepth', 'maxShapeDepth',
     'deviceMetadataComplete', 'deviceBoundaryComplete', 'deviceBoundarySource',
 )
+
+
+class gc_paused(object):
+    """Suspend the cyclic garbage collector for one bounded batch job.
+
+    The compile and trace workers allocate millions of small tuples and lists that
+    hold no reference cycles; repeated full collections over that growing heap cost
+    15-25 % of their run time. The previous collector state is restored on exit.
+    Use it in worker processes, not around code that runs inside a host application.
+    """
+
+    def __enter__(self):
+        import gc
+        self._was_enabled = gc.isenabled()
+        gc.disable()
+        return self
+
+    def __exit__(self, *exc_info):
+        import gc
+        if self._was_enabled:
+            gc.enable()
+        return False
 
 
 def _secure_directory(path, create=False):
@@ -97,6 +119,15 @@ def _parse_metadata(path, ijson):
     from ijson.common import ObjectBuilder
 
     result = dict((key, []) for key in TARGET_ARRAYS)
+    # Most events belong to the (skipped) shapes array, so the per-event work is
+    # kept to identity checks and one hash lookup.
+    starts = {}
+    for name in TARGET_ARRAYS:
+        starts[name + '.item'] = (name, 'array')
+    for name in TARGET_OBJECTS:
+        starts.setdefault(name, (name, 'object'))
+    scalar_keys = frozenset(SCALAR_KEYS)
+    scalar_events = frozenset(('string', 'number', 'boolean', 'null'))
     active = None
     active_name = ''
     active_kind = ''
@@ -105,9 +136,9 @@ def _parse_metadata(path, ijson):
         for prefix, event, value in ijson.parse(handle, use_float=True):
             if active is not None:
                 active.event(event, value)
-                if event in ('start_map', 'start_array'):
+                if event == 'start_map' or event == 'start_array':
                     depth += 1
-                elif event in ('end_map', 'end_array'):
+                elif event == 'end_map' or event == 'end_array':
                     depth -= 1
                 if depth == 0:
                     if active_kind == 'array':
@@ -118,32 +149,15 @@ def _parse_metadata(path, ijson):
                     active_name = ''
                     active_kind = ''
                 continue
-
-            matched = False
-            if event in ('start_map', 'start_array'):
-                for name in TARGET_ARRAYS:
-                    if prefix == name + '.item':
-                        active = ObjectBuilder()
-                        active_name = name
-                        active_kind = 'array'
-                        depth = 1
-                        active.event(event, value)
-                        matched = True
-                        break
-                if matched:
+            if event == 'start_map' or event == 'start_array':
+                target = starts.get(prefix)
+                if target is not None:
+                    active = ObjectBuilder()
+                    active_name, active_kind = target
+                    depth = 1
+                    active.event(event, value)
                     continue
-                for name in TARGET_OBJECTS:
-                    if prefix == name:
-                        active = ObjectBuilder()
-                        active_name = name
-                        active_kind = 'object'
-                        depth = 1
-                        active.event(event, value)
-                        matched = True
-                        break
-                if matched:
-                    continue
-            if prefix in SCALAR_KEYS and event in ('string', 'number', 'boolean', 'null'):
+            if prefix in scalar_keys and event in scalar_events:
                 result[prefix] = value
     return result
 
@@ -243,7 +257,7 @@ def _layer_stack(raw_layers):
     return layers
 
 
-def _axis_rectangle(points):
+def _axis_rectangle_general(points):
     if not isinstance(points, list) or len(points) not in (4, 5):
         return False
     cleaned = points[:-1] if len(points) == 5 and points[0] == points[-1] else points
@@ -257,6 +271,51 @@ def _axis_rectangle(points):
     # A crossed set of bbox corners is not a rectangle boundary.
     return all((float(a[0]) == float(b[0])) != (float(a[1]) == float(b[1]))
                for a, b in zip(cleaned, cleaned[1:] + cleaned[:1]))
+
+
+_PLAIN_NUMBERS = (float, int)
+
+
+def _axis_rectangle(points):
+    """True for a closed 4-corner axis-aligned boundary (same answer as the general check).
+
+    Called once per shape, so plain finite numeric corners take a short path; anything
+    unusual (strings, booleans, NaN, short points) goes through the general check.
+    """
+    if not isinstance(points, list):
+        return False
+    count = len(points)
+    if count == 5:
+        if points[0] != points[-1]:
+            return False
+        cleaned = points[:4]
+    elif count == 4:
+        cleaned = points
+    else:
+        return False
+    try:
+        a, b, c, d = cleaned
+        x0, y0, x1, y1, x2, y2, x3, y3 = a[0], a[1], b[0], b[1], c[0], c[1], d[0], d[1]
+    except (IndexError, TypeError, ValueError, KeyError):
+        return _axis_rectangle_general(points)
+    values = (x0, y0, x1, y1, x2, y2, x3, y3)
+    for value in values:
+        if type(value) not in _PLAIN_NUMBERS or not math.isfinite(value):
+            return _axis_rectangle_general(points)
+    if not (((x0 == x1) != (y0 == y1)) and ((x1 == x2) != (y1 == y2))
+            and ((x2 == x3) != (y2 == y3)) and ((x3 == x0) != (y3 == y0))):
+        return False
+    # Alternating edges leave at most two distinct values per axis; the general
+    # check also needs them to stay distinct after rounding to 1e-9.
+    xs = set((x0, x1, x2, x3))
+    ys = set((y0, y1, y2, y3))
+    if len(xs) != 2 or len(ys) != 2:
+        return False
+    first, second = xs
+    if round(float(first), 9) == round(float(second), 9):
+        return False
+    first, second = ys
+    return round(float(first), 9) != round(float(second), 9)
 
 
 def _legacy_pathseg_bbox(shape):
@@ -409,15 +468,16 @@ def _compile_shape_arrays(shapes, metadata, layers, numpy):
     hierarchy_lookup = {}
     net_keys = []
     net_lookup = {}
-    rectangles = []
+    rectangles = []  # flat min x, min y, max x, max y, bottom, top
     rectangle_layers = []
     rectangle_hierarchy = []
     rectangle_nets = []
     rectangle_shape_indices = []
-    triangle_vertices = []
-    triangle_layers = []
-    triangle_hierarchy = []
-    outline_vertices = []
+    triangle_vertices = []  # flat x, y, z
+    triangle_runs = []  # vertices per polygon
+    triangle_layers = []  # per polygon
+    triangle_hierarchy = []  # per polygon
+    outline_vertices = []  # flat x, y, z
     outline_offsets = [0]
     outline_layers = []
     outline_hierarchy = []
@@ -425,51 +485,53 @@ def _compile_shape_arrays(shapes, metadata, layers, numpy):
     outline_shape_indices = []
 
     def add_polygon(points, layer_id, hierarchy_id, net_id, bottom, top, shape_index):
+        # Flat float lists and one (layer, hierarchy, count) record per polygon keep the
+        # per-vertex Python work small; the vertex order is bottom caps (reversed),
+        # top caps, then the side walls.
         if _polygon_area(points) < 0:
             points = list(reversed(points))
         triangles = _triangulate(points)
+        extend = triangle_vertices.extend
         for index in range(0, len(triangles), 3):
-            for point in reversed(triangles[index:index + 3]):
-                triangle_vertices.append((point[0], point[1], bottom))
-                triangle_layers.append(layer_id)
-                triangle_hierarchy.append(hierarchy_id)
+            first, second, third = triangles[index], triangles[index + 1], triangles[index + 2]
+            extend((third[0], third[1], bottom, second[0], second[1], bottom, first[0], first[1], bottom))
         for point in triangles:
-            triangle_vertices.append((point[0], point[1], top))
-            triangle_layers.append(layer_id)
-            triangle_hierarchy.append(hierarchy_id)
-        for index, first in enumerate(points):
-            second = points[(index + 1) % len(points)]
-            side = (
-                (first[0], first[1], bottom),
-                (second[0], second[1], bottom),
-                (second[0], second[1], top),
-                (first[0], first[1], bottom),
-                (second[0], second[1], top),
-                (first[0], first[1], top),
-            )
-            for point in side:
-                triangle_vertices.append(point)
-                triangle_layers.append(layer_id)
-                triangle_hierarchy.append(hierarchy_id)
+            extend((point[0], point[1], top))
+        count = len(points)
+        for index in range(count):
+            first = points[index]
+            second = points[(index + 1) % count]
+            extend((first[0], first[1], bottom, second[0], second[1], bottom, second[0], second[1], top,
+                    first[0], first[1], bottom, second[0], second[1], top, first[0], first[1], top))
+        triangle_runs.append(len(triangles) * 2 + count * 6)
+        triangle_layers.append(layer_id)
+        triangle_hierarchy.append(hierarchy_id)
+        extend = outline_vertices.extend
         for point in points:
-            outline_vertices.append((point[0], point[1], top))
-        outline_offsets.append(len(outline_vertices))
+            extend((point[0], point[1], top))
+        outline_offsets.append(len(outline_vertices) // 3)
         outline_layers.append(layer_id)
         outline_hierarchy.append(hierarchy_id)
         outline_nets.append(net_id)
         outline_shape_indices.append(shape_index)
 
-    for shape_index, shape in enumerate(shapes):
-        if not isinstance(shape, dict):
-            continue
-        purpose = _normalized_text(shape.get('purpose')).lower()
-        shape_type = _normalized_text(shape.get('type')).lower()
-        if purpose == 'pin' or 'text' in shape_type or 'label' in shape_type or is_non_conductive_purpose(purpose):
-            continue
-        bbox = _valid_bbox(shape.get('bbox'))
-        if not bbox:
-            continue
-        layer_name = _normalized_layer(shape.get('layer'))
+    # Shapes repeat a few distinct strings; these caches skip re-normalizing them.
+    # Keys are the raw str values only (anything else takes the normal path).
+    skip_cache = {}
+    layer_cache = {}
+    hierarchy_cache = {}
+    net_cache = {}
+    routing_semantics = ('poly', 'contact', 'metal', 'via')
+
+    def classify(raw_purpose, raw_type):
+        purpose = _normalized_text(raw_purpose).lower()
+        shape_type = _normalized_text(raw_type).lower()
+        skip = (purpose == 'pin' or 'text' in shape_type or 'label' in shape_type
+                or is_non_conductive_purpose(purpose))
+        return skip, shape_type
+
+    def resolve_layer(raw_layer):
+        layer_name = _normalized_layer(raw_layer)
         if layer_name not in layer_lookup:
             index = len(layers)
             bottom = max([item['nativeTopUm'] for item in layers] or [0.0])
@@ -487,23 +549,71 @@ def _compile_shape_arrays(shapes, metadata, layers, numpy):
             }
             layers.append(layer)
             layer_lookup[layer['name']] = index
+            # Shapes without a layer name share one placeholder layer (they used to
+            # get a new layer each, stacked 0.2 um apart).
+            layer_lookup[layer_name] = index
             layer_name = layer['name']
         layer_id = layer_lookup[layer_name]
         layer = layers[layer_id]
-        if shape.get('routing') is False and layer.get('nativeSemantic') in ('poly', 'contact', 'metal', 'via'):
+        return (layer_id, layer.get('nativeSemantic') in routing_semantics,
+                float(layer['nativeBottomUm']), float(layer['nativeTopUm']))
+
+    for shape_index, shape in enumerate(shapes):
+        if not isinstance(shape, dict):
             continue
-        bottom = float(layer['nativeBottomUm'])
-        top = float(layer['nativeTopUm'])
-        hierarchy = _normalized_text(shape.get('hierPath'))
-        hierarchy_id = _safe_id(hierarchy_paths, hierarchy_lookup, hierarchy)
-        net = _normalized_text(shape.get('net'))
-        net_id = _safe_id(net_keys, net_lookup, '%s::%s' % (hierarchy, net) if net else '')
+        raw_purpose = shape.get('purpose')
+        raw_type = shape.get('type')
+        if type(raw_purpose) is str and type(raw_type) is str:
+            key = (raw_purpose, raw_type)
+            classified = skip_cache.get(key)
+            if classified is None:
+                classified = skip_cache[key] = classify(raw_purpose, raw_type)
+        else:
+            classified = classify(raw_purpose, raw_type)
+        if classified[0]:
+            continue
+        shape_type = classified[1]
+        bbox = _valid_bbox(shape.get('bbox'))
+        if not bbox:
+            continue
+        raw_layer = shape.get('layer')
+        if type(raw_layer) is str:
+            resolved = layer_cache.get(raw_layer)
+            if resolved is None:
+                resolved = layer_cache[raw_layer] = resolve_layer(raw_layer)
+        else:
+            resolved = resolve_layer(raw_layer)
+        layer_id, routing_layer, bottom, top = resolved
+        if routing_layer and shape.get('routing') is False:
+            continue
+        raw_hierarchy = shape.get('hierPath')
+        raw_net = shape.get('net')
+        if type(raw_hierarchy) is str and type(raw_net) is str:
+            key = (raw_hierarchy, raw_net)
+            ids = net_cache.get(key)
+            if ids is None:
+                hierarchy = hierarchy_cache.get(raw_hierarchy)
+                if hierarchy is None:
+                    hierarchy = hierarchy_cache[raw_hierarchy] = _normalized_text(raw_hierarchy)
+                net = _normalized_text(raw_net)
+                ids = net_cache[key] = (
+                    _safe_id(hierarchy_paths, hierarchy_lookup, hierarchy),
+                    _safe_id(net_keys, net_lookup, '%s::%s' % (hierarchy, net) if net else ''))
+            hierarchy_id, net_id = ids
+        else:
+            hierarchy = _normalized_text(raw_hierarchy)
+            hierarchy_id = _safe_id(hierarchy_paths, hierarchy_lookup, hierarchy)
+            net = _normalized_text(raw_net)
+            net_id = _safe_id(net_keys, net_lookup, '%s::%s' % (hierarchy, net) if net else '')
         # Preserve old bbox-only previews without expanding the bbox a second time.
         is_path = shape_type in ('path', 'pathseg') and not _legacy_pathseg_bbox(shape)
-        points = _clean_points(shape.get('points'), closed=not is_path)
+        holes = shape.get('holes')
+        raw_points = shape.get('points')
+        rectangle = not holes and not is_path and _axis_rectangle(raw_points)
+        points = None if rectangle else _clean_points(raw_points, closed=not is_path)
         rectangle_shape = shape_type in ('rect', 'box', 'rectangle')
-        if not shape.get('holes') and ((rectangle_shape and not points) or (not is_path and _axis_rectangle(shape.get('points')))):
-            rectangles.append((bbox[0], bbox[1], bbox[2], bbox[3], bottom, top))
+        if rectangle or (not holes and rectangle_shape and not points):
+            rectangles.extend((bbox[0], bbox[1], bbox[2], bbox[3], bottom, top))
             rectangle_layers.append(layer_id)
             rectangle_hierarchy.append(hierarchy_id)
             rectangle_nets.append(net_id)
@@ -528,11 +638,12 @@ def _compile_shape_arrays(shapes, metadata, layers, numpy):
 
     order = numpy.argsort(numpy.asarray(rectangle_layers, dtype=numpy.uint16), kind='stable') if rectangles else []
     rects = numpy.asarray(rectangles, dtype=numpy.float32).reshape((-1, 6))
+    del rectangles
     rect_layers = numpy.asarray(rectangle_layers, dtype=numpy.uint16)
     rect_hierarchy = numpy.asarray(rectangle_hierarchy, dtype=numpy.uint32)
     rect_nets = numpy.asarray(rectangle_nets, dtype=numpy.uint32)
     rect_shape_indices = numpy.asarray(rectangle_shape_indices, dtype=numpy.uint32)
-    if len(rectangles):
+    if len(rects):
         rects = rects[order]
         rect_layers = rect_layers[order]
         rect_hierarchy = rect_hierarchy[order]
@@ -582,8 +693,10 @@ def _compile_shape_arrays(shapes, metadata, layers, numpy):
         instance_hierarchy.append(hierarchy_id)
 
     triangle_vertices_array = numpy.asarray(triangle_vertices, dtype=numpy.float32).reshape((-1, 3))
-    triangle_layers_array = numpy.asarray(triangle_layers, dtype=numpy.uint16)
-    triangle_hierarchy_array = numpy.asarray(triangle_hierarchy, dtype=numpy.uint32)
+    del triangle_vertices[:]
+    runs = numpy.asarray(triangle_runs, dtype=numpy.int64)
+    triangle_layers_array = numpy.repeat(numpy.asarray(triangle_layers, dtype=numpy.uint16), runs)
+    triangle_hierarchy_array = numpy.repeat(numpy.asarray(triangle_hierarchy, dtype=numpy.uint32), runs)
     if len(triangle_vertices_array):
         triangle_order = numpy.argsort(triangle_layers_array[::3], kind='stable')
         vertex_order = (triangle_order[:, None] * 3 + numpy.arange(3)[None, :]).reshape(-1)

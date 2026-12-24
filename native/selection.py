@@ -110,8 +110,15 @@ def hierarchy_ids(metadata, paths):
     )
 
 
-def net_ids(metadata, paths, pins=None):
-    lookup = dict((key, index) for index, key in enumerate(metadata.get('netKeys') or []))
+def net_key_lookup(metadata):
+    keys = metadata.get('netKeys') or []
+    return dict(zip(keys, range(len(keys))))
+
+
+def net_ids(metadata, paths, pins=None, lookup=None):
+    """lookup: optional net_key_lookup(metadata), reused across selections of one layout."""
+    if lookup is None:
+        lookup = net_key_lookup(metadata)
     return set(lookup[key] for key in connected_net_keys(metadata, paths, pins=pins) if key in lookup)
 
 

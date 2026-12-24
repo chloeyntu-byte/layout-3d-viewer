@@ -12,6 +12,12 @@ viewer interfaces compatible; prefer focused fixes over framework replacements.
 5. For a UI change, exercise loading, hierarchy selection, pin tracing and
    camera movement in the native application. Unit tests do not verify GPU
    driver compatibility or perceived latency.
+6. For a change to the native compiler, GL view, physical trace or embedded
+   preview, compare timings before and after with `tools/bench_native.py`
+   (`generate` writes a synthetic tiled layout of any size; `compile`, `gl`,
+   `trace` and `embed` time one stage each and print JSON lines; `--root` points
+   at another checkout for an A/B run). Without a GPU, compare draw calls and
+   CPU-side times rather than frame rates.
 
 New layer profiles should declare layer semantics explicitly and mark estimated
 thicknesses as approximate. Do not infer electrical connections from matching

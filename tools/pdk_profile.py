@@ -31,10 +31,22 @@ NON_CONDUCTIVE_LAYER_NAMES = frozenset((
 ))
 
 
+_PURPOSE_CACHE = {}
+
+
 def is_non_conductive_purpose(purpose):
+    # Called once per shape; layouts use a handful of distinct purpose strings.
+    cacheable = type(purpose) is str
+    if cacheable:
+        cached = _PURPOSE_CACHE.get(purpose)
+        if cached is not None:
+            return cached
     token = re.sub(r"[\s_-]+", "", str(purpose or "").strip().lower())
-    return token in NON_CONDUCTIVE_PURPOSES or bool(re.match(
+    result = token in NON_CONDUCTIVE_PURPOSES or bool(re.match(
         r"^(?:dummy|odummy|dmy|fill|slot|marker|label|text)[0-9]+$", token))
+    if cacheable and len(_PURPOSE_CACHE) < 4096:
+        _PURPOSE_CACHE[purpose] = result
+    return result
 
 
 # These names are markers in the generic profile, but some technologies use

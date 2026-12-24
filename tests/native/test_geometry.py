@@ -179,6 +179,38 @@ class GeometryTests(unittest.TestCase):
                     self.assertLess(abs(numpy.dot(vector, right)), depth * half_vertical * aspect)
                     self.assertLess(abs(numpy.dot(vector, up)), depth * half_vertical)
 
+    def test_fast_rectangle_check_matches_general_check(self):
+        from native.compiler import _axis_rectangle_general
+        import random
+        generator = random.Random(7)
+        values = (0, 1, 2, 0.5, 1e-10, 2e-10, 1.0000000001, -0.0, 1e8, True, '1', None,
+                  float('nan'), float('inf'))
+        cases = [[[0, 0], [2, 0], [2, 1], [0, 1]], [[0, 0], [0, 1], [2, 1], [2, 0], [0, 0]],
+                 [[0, 0], [0, 1], [0, 0], [2, 0]], [[0, 0], [2, 0], [2, 1]], [[0], [1], [2], [3]],
+                 [(0, 0, 5), (2, 0, 5), (2, 1, 5), (0, 1, 5)], 'abcd', None]
+        for unused in range(4000):
+            count = generator.choice((3, 4, 5))
+            points = [[generator.choice(values), generator.choice(values)] for unused_point in range(count)]
+            if count == 5 and generator.random() < 0.5:
+                points[-1] = list(points[0])
+            cases.append(points)
+            x0, y0 = generator.choice((0, 3.5, 1e8)), generator.choice((0, -2.25))
+            width, height = generator.choice((1, 1e-10, 0)), generator.choice((1, 2e-10))
+            corners = [[x0, y0], [x0 + width, y0], [x0 + width, y0 + height], [x0, y0 + height]]
+            shift = generator.randrange(4)
+            cases.append(corners[shift:] + corners[:shift])
+            cases.append(list(reversed(corners)))
+        for points in cases:
+            self.assertEqual(_axis_rectangle(points), _axis_rectangle_general(points), points)
+
+    def test_shapes_without_layer_share_one_placeholder_layer(self):
+        arrays, stack = self.compile_shapes([
+            {'type': 'rect', 'layer': layer, 'bbox': {'min': [i, 0], 'max': [i + 0.5, 1]}}
+            for i, layer in enumerate(('', '', None, 'M1', ''))
+        ])
+        self.assertEqual([layer['name'] for layer in stack], ['M1', 'UNKNOWN_1'])
+        self.assertEqual(sorted(arrays['rect_layers'].tolist()), [0, 1, 1, 1, 1])
+
 
 if __name__ == '__main__':
     unittest.main()

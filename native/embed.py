@@ -310,6 +310,7 @@ class Preview3D(object):
         self._show_pins = bool(show_pins)
         self._on_pin_click = on_pin_click
         self._fit_bounds = None
+        self._shape_nets = []
         self._destroyed = False
         self.frame.bind('<Destroy>', self._frame_destroyed, add='+')
         if not self.ok:
@@ -411,6 +412,8 @@ class Preview3D(object):
             self._fit_bounds = bounds  # compare later scenes with the last framed one, so drift accumulates
         self._bounds = bounds
         self._has_scene = True
+        self._shape_nets = [_text(shape.get('net')) if isinstance(shape, dict) else ''
+                            for shape in scene.get('shapes') or []]
         self.view.pin_paths = [compiled.metadata.get('cell') or SCENE_ROOT] if self._show_pins else []
         self.view.load_layout(compiled, fit=bool(fit))
 
@@ -462,6 +465,27 @@ class Preview3D(object):
         self.view.select_pin(pin)
         if focus and pin is not None:
             self.view.fit_pin(pin)
+        return True
+
+    def highlight_net(self, name, focus=False):
+        """Outline every shape whose 'net' is name (polygons and vias); name=None clears it.
+
+        Uses the net names given to scene_from_geometry, so it works before any layout cell
+        exists. Returns False when no shape carries that net. Like highlight_pin, it applies
+        to the current scene: call it again after set_scene.
+        """
+        if self.view is None or self.view.compiled is None:
+            return False
+        if name is None:
+            self.view.set_physical_trace(None)
+            return True
+        wanted = _text(name)
+        indices = [index for index, net in enumerate(self._shape_nets) if net and net == wanted]
+        if not indices:
+            return False
+        self.view.set_physical_trace(indices)
+        if focus:
+            self.view.fit_trace()
         return True
 
     def capture_png(self, path):

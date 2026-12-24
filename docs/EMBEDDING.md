@@ -60,6 +60,7 @@ The stack order is exact. Heights are illustrative unless you pass real thicknes
 | `set_theme('dark' \| 'light')` | Background, grid and label colours. |
 | `set_z_scale(value)` | Display-only vertical stretch, 0.1 to 4. |
 | `show_pins(bool)`, `highlight_pin(name, focus=False)` | Pin labels on or off; mark one pin as current and optionally fly to it. |
+| `highlight_net(name, focus=False)` | Outline every polygon and via whose `net` is `name` (as passed to `scene_from_geometry`), optionally flying to them; `None` clears it. Returns `False` when no shape has that net. Like `highlight_pin`, it applies to the current scene, so call it again after `set_scene`. |
 | `fit()`, `clear()`, `capture_png(path)` | Frame everything; empty scene; save the GL view (needs Pillow). |
 | `.ok`, `.reason`, `.view` | Availability; why not; the underlying `LayoutGLView` for advanced use. `.ok` turns False, with the message shown in the frame, if the OpenGL context, extensions or shaders fail when the widget is first mapped. |
 
@@ -67,7 +68,7 @@ Mouse: drag to orbit, Shift-drag or right-drag to pan, wheel to zoom. While the 
 
 ## Performance
 
-The preview is idle unless the scene or the camera changes; there is no animation loop. `fit=None` compares each scene with the last one that was framed, so slow parameter sweeps that move the structure step by step still re-frame once the drift passes a quarter of its size. A generator structure of a few hundred polygons compiles in under 10 ms and uploads in one idle callback. Build the scene in the Tk thread (it is cheap), or build the dict in a worker and pass it to `set_scene` from the Tk thread; never call widget methods from another thread.
+The preview is idle unless the scene or the camera changes; there is no animation loop. Scenes of up to a few hundred thousand rectangles are uploaded within `set_scene`, so the next frame already shows the new geometry. `fit=None` compares each scene with the last one that was framed, so slow parameter sweeps that move the structure step by step still re-frame once the drift passes a quarter of its size. A generator structure of a few hundred polygons compiles in under 10 ms and uploads in one idle callback. Build the scene in the Tk thread (it is cheap), or build the dict in a worker and pass it to `set_scene` from the Tk thread; never call widget methods from another thread.
 
 Polygons and rectangles need numpy only. Shapes of type `path` with a width, or polygons with `holes`, go through the full compiler and need `gdstk`; `scene_from_geometry()` never produces them.
 

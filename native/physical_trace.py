@@ -144,13 +144,17 @@ class _Shape(object):
         self.index, self.layer, self.path, self.polygons = index, layer, path, polygons
         points = [point for rings in polygons for ring in rings for point in ring]
         self.vertices = len(points)
-        self.bbox = (min(p[0] for p in points), min(p[1] for p in points),
-                     max(p[0] for p in points), max(p[1] for p in points))
-        self.edges = [(ring[i], ring[(i + 1) % len(ring)]) for rings in polygons
-                      for ring in rings for i in range(len(ring))]
+        xs = [p[0] for p in points]
+        ys = [p[1] for p in points]
+        self.bbox = (min(xs), min(ys), max(xs), max(ys))
+        edges = []
+        for rings in polygons:
+            for ring in rings:
+                edges.extend(zip(ring, ring[1:] + ring[:1]))
+        self.edges = edges
         ring = polygons[0][0]
         self.rectangle = (len(polygons) == 1 and len(polygons[0]) == 1 and len(ring) == 4
-                          and all((a[0] == b[0]) != (a[1] == b[1]) for a, b in self.edges))
+                          and all((a[0] == b[0]) != (a[1] == b[1]) for a, b in edges))
 
 
 def _record_geometry(record, index, unit_scale=1.0, seed=False, check=None):
@@ -384,6 +388,8 @@ class PhysicalTraceIndex(object):
             excluded = set(rules.get('excludedShapeIndices') or [])
             device_scopes = rules.get('deviceScopes') or {}
             from tools.trace_rules import is_shape_allowed
+            scope_barriers = {}  # hierarchy path -> a barrier/blocked device scope on it or an ancestor
+            validation_check = lambda: self._validation_check(cancelled)
             for index, raw_shape in enumerate(iterator):
                 self.stats['sourceShapes'] = index + 1
                 if index >= self.limits['maxShapes']:
@@ -401,18 +407,23 @@ class PhysicalTraceIndex(object):
                 role = _text(raw_shape.get('traceRole')).lower()
                 scope = _text(raw_shape.get('hierPath'))
                 device_barrier = not is_shape_allowed(raw_shape, rules)
-                ancestor = scope
-                while ancestor and not device_barrier:
-                    device = device_scopes.get(ancestor, {})
-                    device_barrier = device.get('traceRole') == 'barrier' or device.get('blocked') is True
-                    ancestor = ancestor.rpartition('/')[0]
+                if not device_barrier:
+                    device_barrier = scope_barriers.get(scope)
+                    if device_barrier is None:
+                        ancestor = scope
+                        device_barrier = False
+                        while ancestor and not device_barrier:
+                            device = device_scopes.get(ancestor, {})
+                            device_barrier = device.get('traceRole') == 'barrier' or device.get('blocked') is True
+                            ancestor = ancestor.rpartition('/')[0]
+                        scope_barriers[scope] = device_barrier
                 if (layer not in accepted or index in excluded or raw_shape.get('routing') is False
                         or is_non_conductive_purpose(purpose) or purpose == 'pin'
                         or role in ('barrier', 'device', 'excluded') or device_barrier):
                     self.stats['excludedShapes'] += 1
                     continue
                 try:
-                    shape = _record_geometry(raw_shape, index, self.unit_scale, check=lambda: self._validation_check(cancelled))
+                    shape = _record_geometry(raw_shape, index, self.unit_scale, check=validation_check)
                 except (ValueError, TypeError, IndexError, OverflowError, Vl3dError) as error:
                     self.stats['unsupportedShapes'] += 1
                     code = 'legacy_pathseg_bbox' if str(error).startswith('legacy_pathseg_bbox:') else 'unsupported_geometry'

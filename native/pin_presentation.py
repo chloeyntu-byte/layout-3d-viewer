@@ -116,7 +116,7 @@ def place_labels(candidates, width, height, limit=48, margin=8):
         label_width, label_height = candidate['size']
         label_width = min(max(1, label_width), max(1, width - margin * 2))
         label_height = min(max(1, label_height), max(1, height - margin * 2))
-        best, best_score = None, None
+        options = []
         for distance in (18, 36, 60, 90, 132, 180):
             for dx, dy in ((distance, -label_height - 8), (distance, 8),
                            (-distance - label_width, -label_height - 8),
@@ -125,13 +125,34 @@ def place_labels(candidates, width, height, limit=48, margin=8):
                            (-label_width / 2, distance)):
                 left = min(max(x + dx, margin), max(margin, width - margin - label_width))
                 top = min(max(y + dy, margin), max(margin, height - margin - label_height))
-                box = (left, top, left + label_width, top + label_height)
-                overlap = sum(max(0, min(box[2] + 3, old[2]) - max(box[0] - 3, old[0]))
-                              * max(0, min(box[3] + 3, old[3]) - max(box[1] - 3, old[1]))
-                              for old in boxes)
-                score = overlap * 10000 + (left + label_width / 2 - x) ** 2 + (top + label_height / 2 - y) ** 2
-                if best_score is None or score < best_score:
-                    best, best_score = box, score
+                options.append((left, top, left + label_width, top + label_height))
+        # Placed boxes that miss every option contribute exactly zero overlap; skip them.
+        reach = (min(box[0] for box in options) - 3, min(box[1] for box in options) - 3,
+                 max(box[2] for box in options) + 3, max(box[3] for box in options) + 3)
+        near = [old for old in boxes
+                if min(reach[2], old[2]) - max(reach[0], old[0]) > 0
+                and min(reach[3], old[3]) - max(reach[1], old[1]) > 0]
+        best, best_score = None, None
+        for box in options:
+            left, top = box[0], box[1]
+            # Padded overlap area with the placed boxes, summed in placement order;
+            # non-overlapping pairs add exactly zero and are skipped.
+            padded_left, padded_top, padded_right, padded_bottom = box[0] - 3, box[1] - 3, box[2] + 3, box[3] + 3
+            overlap = 0
+            for old_left, old_top, old_right, old_bottom in near:
+                # Inline min()/max() with the same first-argument tie and NaN behaviour.
+                across = ((old_right if old_right < padded_right else padded_right)
+                          - (old_left if old_left > padded_left else padded_left))
+                if across <= 0:
+                    continue
+                down = ((old_bottom if old_bottom < padded_bottom else padded_bottom)
+                        - (old_top if old_top > padded_top else padded_top))
+                if down <= 0:
+                    continue
+                overlap += across * down
+            score = overlap * 10000 + (left + label_width / 2 - x) ** 2 + (top + label_height / 2 - y) ** 2
+            if best_score is None or score < best_score:
+                best, best_score = box, score
         # Non-current labels can wait for a closer view when there is no room.
         if not candidate.get('active') and any(
                 best[0] < b[2] + 3 and best[2] + 3 > b[0]
