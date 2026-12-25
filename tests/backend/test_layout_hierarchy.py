@@ -262,6 +262,73 @@ class LayoutHierarchy(unittest.TestCase):
             self.assertIn("rulez in the profile (did you mean rules?)", output)
             self.assertIn("allowed there: ", output)
 
+    def export(self, *options, **variables):
+        """tools/export_layouts.sh with a stand-in for virtuoso that puts a ready dump in place."""
+        def ordinary_user():
+            if os.geteuid() == 0:
+                os.setgid(65534)
+                os.setuid(65534)
+        environment = {"PATH": "%s:/usr/bin:/bin" % os.path.join(self.work, "bin"), "HOME": self.home, "TMPDIR": self.home, "VL3D_PYTHON_BIN": sys.executable}
+        environment.update(variables)
+        return subprocess.run(["/bin/bash", os.path.join(ROOT, "tools", "export_layouts.sh"), "--lib", "SYNTH", "--cells", "TOP",
+                               "--cds-lib", os.path.join(self.work, "cds.lib")] + list(options),
+                              stdout=subprocess.PIPE, stderr=subprocess.PIPE, universal_newlines=True, env=environment,
+                              cwd=self.home, preexec_fn=ordinary_user)
+
+    def test_export_script(self):
+        os.chmod(self.work, 0o755)
+        self.home = os.path.join(self.work, "home")
+        for name in ("bin", "home"):
+            os.mkdir(os.path.join(self.work, name))
+        os.chmod(self.home, 0o777)
+        write_v5(os.path.join(self.work, "dump.tsv"), masters())
+        with open(os.path.join(self.work, "cds.lib"), "w") as handle:
+            handle.write("DEFINE SYNTH ./SYNTH\n")
+        tool = os.path.join(self.work, "bin", "virtuoso")
+        with open(tool, "w") as handle:
+            handle.write('#!/bin/bash\necho started >> "$HOME/started"\ncp "%s/dump.tsv" "$VL3D_OUT_DIR/SYNTH@TOP@layout.tsv"\n' % self.work)
+        os.chmod(tool, 0o755)
+        if self.export("--help-me").returncode != 2:
+            self.skipTest("the checkout is not readable for another account")
+        started = os.path.join(self.home, "started")
+
+        # A bad profile: nothing is started.
+        bad = os.path.join(self.work, "bad.json")
+        with open(bad, "w") as handle:
+            json.dump({"schemaVersion": 1, "id": "bad", "version": 1, "layers": {}}, handle)
+        result = self.export("--profile", bad, "--data-dir", os.path.join(self.home, "data"))
+        self.assertEqual(result.returncode, 2, result.stderr)
+        self.assertIn("layers in the profile", result.stderr)
+        self.assertIn("Nothing was exported", result.stderr)
+        self.assertFalse(os.path.exists(started))
+
+        # The manifest goes where the layouts go.
+        data = os.path.join(self.home, "data")
+        result = self.export("--data-dir", data)
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertTrue(os.path.exists(started))
+        self.assertFalse(os.path.exists(os.path.join(self.home, ".cache")))
+        with open(os.path.join(data, "manifest.json")) as handle:
+            cells = json.load(handle)["cells"]
+        self.assertEqual([(cell["cell"], cell["shapeCount"], cell["path"]) for cell in cells], [("TOP", 108, "data/SYNTH@TOP@layout.json")])
+
+        # Limits: raised by themselves, but not one the user has set, and not in low mode.
+        low = {"VL3D_RESOURCE_MODE": "low"}
+        for options, variables, shapes in ((["--shape-limit", "80"], {}, 76), (["--max-depth", "1"], {}, 76), ([], {"VL3D_MAX_DEPTH": "0"}, 12), ([], low, 108)):
+            result = self.export("--data-dir", data, *options, **variables)
+            self.assertEqual(result.returncode, 0, result.stderr)
+            with open(os.path.join(data, "manifest.json")) as handle:
+                self.assertEqual(json.load(handle)["cells"][0]["shapeCount"], shapes)
+            self.assertEqual("are not in this export" in result.stdout, shapes < 108, result.stdout)
+
+    @unittest.skipUnless(os.geteuid() == 0, "needs root")
+    def test_export_script_as_root(self):
+        result = subprocess.run(["/bin/bash", os.path.join(ROOT, "tools", "export_layouts.sh"), "--lib", "A", "--cells", "B"],
+                                stdout=subprocess.PIPE, stderr=subprocess.PIPE, universal_newlines=True)
+        self.assertEqual(result.returncode, 2)
+        self.assertIn("VL3D-E3011", result.stderr)
+        self.assertIn("runuser -u LAYOUT_OWNER", result.stderr)
+
     def test_damaged_dumps_are_refused(self):
         def without_master(path, cells):
             write_v5(path, cells)

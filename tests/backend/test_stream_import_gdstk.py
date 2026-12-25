@@ -200,6 +200,26 @@ def main():
         ])
         depth_limited = payload(depth_output)
         assert depth_limited["exportStatus"]["depthLimited"] is True
+        assert "Cells below hierarchy level" in depth_limited["exportStatus"]["message"]
+
+        # A hierarchy deeper than the default limit: raised, and said so; not when the user set the limit.
+        deep = gdstk.Library("DEEP", unit=1e-6, precision=1e-9)
+        below = None
+        for level in range(11, -1, -1):
+            cell = deep.new_cell("LEVEL_%02d" % level)
+            cell.add(gdstk.rectangle((0, 0), (1, 1), layer=1, datatype=0))
+            if below is not None:
+                cell.add(gdstk.Reference(below, origin=(2, 0)))
+            below = cell
+        deep_gds = os.path.join(temporary, "deep.gds")
+        deep.write_gds(deep_gds)
+        for name, options, shapes in (("raised", [], 12), ("asked", ["--max-depth", "8", "--raise-limits", "depth"], 12), ("kept", ["--max-depth", "8"], 9)):
+            deep_output = os.path.join(temporary, "deep-%s.json" % name)
+            run([sys.executable, importer_path, deep_gds, "--output", deep_output, "--parser", "gdstk"] + options)
+            status = payload(deep_output)["exportStatus"]
+            assert payload(deep_output)["shapeCount"] == shapes, (name, status)
+            assert bool(status.get("depthLimited")) == (name == "kept"), status
+            assert ("depth 16 instead of 8" in status.get("note", "")) == (name != "kept"), status
         assert "hierarchy-depth-limit" in depth_limited["exportStatus"]["truncationReasons"]
         assert any(warning["code"] == "stream-depth-limit" for warning in depth_limited["warnings"])
 
