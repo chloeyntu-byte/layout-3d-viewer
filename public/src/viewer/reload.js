@@ -219,7 +219,8 @@ export async function reloadLayout(known = null) {
     // The state asked for before reading: a change while reading is found by the next look.
     const after = state.sourceChanged ? await lookAt(key) : state;
     watched.known = after?.revision || state.revision;
-    watched.failed = '';
+    // An import that leaves the source as changed as it was is not repeated until the files change again.
+    watched.failed = after?.sourceChanged && after.sourceRevision === state.sourceRevision ? stateId(after) : '';
     const cells = changed.cells.length;
     show('reloaded', `reloaded ${clock()}`, `${cells ? `${cells} cell${cells === 1 ? '' : 's'} changed: ${changed.cells.slice(0, 8).join(', ')}${cells > 8 ? ', …' : ''}` : 'No shape changed'}. Click to reload again`);
     return true;

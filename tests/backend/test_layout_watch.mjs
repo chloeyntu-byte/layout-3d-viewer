@@ -16,7 +16,7 @@ try {
   const json = join(work, 'a.json'), gds = join(work, 'a.gds');
   writeFileSync(json, '{}'); writeFileSync(gds, 'x'); old(json, 100); old(gds, 200);
   let now = Date.now();
-  let entry = { source: {} };
+  let entry = { source: { type: 'stream', file: 'a.gds' } };
   const options = { servedFile: (key) => (key === 'L/A/layout' ? json : null), entryOf: () => entry, oaFiles: async () => [gds], stateFile: join(work, 'imports.json'), now: () => now };
   const watch = new LayoutWatch(options);
   assert.equal(await watch.state('L/B/layout'), null);
@@ -119,6 +119,23 @@ try {
     // an export of that name imported from elsewhere: next to it
     writeFileSync(join(work, 'exported.json'), JSON.stringify(exported));
     assert.equal((await call('/api/streams/import', { path: join(work, 'exported.json') })).body.entry.variant, 'exported.json');
+    // An imported cell whose place in the data directory an export takes: the import has nothing to say about
+    // it any more, neither while its file rests nor when it changes, and its file is imported next to it.
+    const replaced = { ...layout, cell: 'REPLACED' }, elsewhere = join(work, 'replaced.json'), replacedKey = `${layout.library}/REPLACED/${layout.view}`;
+    writeFileSync(elsewhere, JSON.stringify(replaced)); await call('/api/streams/import', { path: elsewhere });
+    const look = async () => (await call(`/api/layouts/watch?key=${encodeURIComponent(replacedKey)}`)).body;
+    assert.equal((await look()).kind, 'stream');
+    writeFileSync(join(data, 'replaced.json'), JSON.stringify({ ...replaced, shapes: layout.shapes.slice(3), shapeCount: layout.shapes.length - 3 }));
+    const before = manifest().filter((item) => item.cell !== 'REPLACED');
+    writeFileSync(join(data, 'manifest.json'), JSON.stringify({ schemaVersion: 2, cells: [...before, { library: layout.library, cell: 'REPLACED', view: layout.view, path: 'data/replaced.json', shapeCount: layout.shapes.length - 3 }] }));
+    for (const touch of [() => {}, () => writeFileSync(elsewhere, `${JSON.stringify(replaced)} `)]) {
+      touch();
+      const state = await look(); assert.equal(state.kind, 'file'); assert.equal(state.sourceChanged, false);
+      assert.equal((await call('/api/layouts/reimport', { key: replacedKey })).status, 404);
+    }
+    assert.equal((await call('/api/streams/import', { path: elsewhere })).body.entry.variant, 'replaced.json');
+    assert.equal((await look()).sourceChanged, false);
+
     // the server answers while a layout is imported
     const large = { ...layout, cell: 'LARGE', shapes: Array.from({ length: 60000 }, (_, id) => ({ ...layout.shapes[0], id })), shapeCount: 60000 };
     writeFileSync(join(work, 'large.json'), JSON.stringify(large));

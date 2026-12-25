@@ -3,7 +3,7 @@
 // alone; the option can ask instead, or not look at all.
 import assert from 'node:assert/strict';
 import { spawn } from 'node:child_process';
-import { accessSync, constants, mkdirSync, mkdtempSync, renameSync, rmSync, writeFileSync } from 'node:fs';
+import { accessSync, constants, mkdirSync, mkdtempSync, readFileSync, renameSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { dirname, join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -162,6 +162,27 @@ try {
   assert.deepEqual((await start.locator('#cellSelect option').allTextContents()).slice(1), ['TOP · ready · 4', 'TOP · edited_top.json · ready · 5']);
   assert.equal(await start.evaluate(() => window.VL3D.layout.data().shapes.map((shape) => shape.id).join()), '0,1,2,3,4');
   await start.close();
+
+  // ---- a cell that was imported, then exported into the data directory: nothing is read again while nothing changes ----
+  const imported = join(directory, 'twice.json'), twice = (...change) => JSON.stringify({ ...layoutOf(...change), cell: 'TWICE', shapeCount: layoutOf(...change).shapes.length, instanceCount: 1, pinCount: 1, connectionCount: 0 });
+  writeFileSync(imported, twice());
+  const api = (path, body) => fetch(`http://127.0.0.1:${ready.port}/api/${path}`, { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify(body) }).then((response) => response.json());
+  assert.equal((await api('streams/import', { path: imported })).entry.cell, 'TWICE');
+  const manifestFile = join(directory, 'data', 'manifest.json'), listed = JSON.parse(readFileSync(manifestFile, 'utf8'));
+  writeFileSync(join(directory, 'data', 'twice.json'), twice(2, true));
+  writeFileSync(manifestFile, JSON.stringify({ ...listed, cells: [...listed.cells.filter((cell) => cell.cell !== 'TWICE'), { library: 'SYNTH', cell: 'TWICE', view: 'layout', path: 'data/twice.json', shapeCount: 5 }] }));
+  writeFileSync(imported, twice(1));
+  const rest = await browser.newPage({ viewport: { width: 1280, height: 860 } });
+  rest.on('pageerror', (error) => errors.push(error.message));
+  await rest.goto(`http://127.0.0.1:${ready.port}/public/index.html?library=SYNTH&cell=TWICE&view=layout`);
+  await rest.waitForFunction(() => window.VL3D?.layout.info()?.shapeCount === 5 && document.querySelector('#reloadStatus')?.hidden === false, undefined, { timeout: 60000 });
+  await rest.evaluate(() => { window.reloads = 0; window.VL3D.on('layout:reloaded', () => { window.reloads += 1; }); });
+  await pause(8000);
+  assert.deepEqual(await rest.evaluate(() => [window.reloads, document.querySelector('#reloadStatus').dataset.state, window.VL3D.layout.info().shapeCount]), [0, 'idle', 5]);
+  writeFileSync(join(directory, 'data', 'twice.json'), twice(3));
+  await rest.waitForFunction(() => window.reloads === 1 && window.VL3D.layout.info().shapeCount === 4, undefined, { timeout: 60000 });
+  await pause(3000); assert.equal(await rest.evaluate(() => window.reloads), 1, 'a real change once');
+  await rest.close();
 
   // ---- a file opened in the browser has no path to look at ----
   await page.locator('#fileInput').setInputFiles({ name: 'mine.json', mimeType: 'application/json', buffer: Buffer.from(whole) });

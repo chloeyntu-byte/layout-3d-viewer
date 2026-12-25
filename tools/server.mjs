@@ -69,7 +69,7 @@ import { errorPayload, getErrorDefinition } from './error_catalog.mjs';
 import { TraceService, TRACE_REQUEST_MAX_BYTES } from './trace_service.mjs';
 import { createExtensionRegistry } from './plugins.mjs';
 import { USER_DATA_MAX_BYTES, UserDataStore } from './user_data.mjs';
-import { LayoutWatch, fileState, importStateFile } from './layout_watch.mjs';
+import { LayoutWatch, fileState, importStateFile, pathDigest } from './layout_watch.mjs';
 import { parseJsonBuffer, regularFileBuffer, runStageTask } from './layout_stage.mjs';
 
 const RAW_MAX_BYTES = 256 * 1024 * 1024;
@@ -1397,8 +1397,6 @@ function checkedStreamStage({ layout: payload, files }) {
     throw error;
   }
 }
-
-const pathDigest = (path) => createHash('sha256').update(path).digest('hex').slice(0, 16);
 
 // Two different files can hold the same library/cell/view: a second export, an edited copy, a GDS of an OA
 // cell. Importing one must not take the place of the other (a viewer that has it open would then follow the

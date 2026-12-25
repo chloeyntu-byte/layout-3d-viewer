@@ -12,7 +12,7 @@
 // for every file put in place by a rename (the viewer's own exports).
 import { createHash } from 'node:crypto';
 import { closeSync, openSync, readFileSync, readSync, renameSync, statSync, writeFileSync } from 'node:fs';
-import { join } from 'node:path';
+import { basename, join } from 'node:path';
 
 export const SETTLE_MS = 600;
 export const SETTLE_COMPLETE_MS = 120;
@@ -58,6 +58,18 @@ export function looksComplete(path) {
 const sorted = (value) => (value && typeof value === 'object' && !Array.isArray(value)
   ? Object.fromEntries(Object.keys(value).sort().map((key) => [key, sorted(value[key])])) : value);
 
+/** Which file an imported layout came from, without naming the path in the manifest (entry.origin). */
+export const pathDigest = (path) => createHash('sha256').update(path).digest('hex').slice(0, 16);
+
+// Did the import in `record` make this manifest entry? The key alone does not tell: an export into the data
+// directory may have taken the place of the imported file since.
+function madeBy(entry, record) {
+  const path = record.files?.[0];
+  if (!entry || !path) return false;
+  if (entry.origin) return entry.origin === pathDigest(path);
+  return ['stream', 'vl3d-json'].includes(entry.source?.type) && entry.source.file === basename(path); // imports before 1.3
+}
+
 export class LayoutWatch {
   /**
    * servedFile(key) -> path of the JSON behind a layout key or null; entryOf(key) -> manifest entry or null;
@@ -91,12 +103,16 @@ export class LayoutWatch {
   unchangedImport(body, importer) {
     const wanted = JSON.stringify(sorted(body));
     for (const [key, record] of this.imports) {
-      if (record.importer === importer && JSON.stringify(sorted(record.body)) === wanted && fileState(record.files).signature === record.signature) return key;
+      if (record.importer === importer && this.importOf(key) === record && JSON.stringify(sorted(record.body)) === wanted && fileState(record.files).signature === record.signature) return key;
     }
     return '';
   }
 
-  importOf(key) { return this.imports.get(key) || null; }
+  /** How the layout now listed under `key` was imported; null when it was not, or no longer comes from that import. */
+  importOf(key) {
+    const record = this.imports.get(key);
+    return record && madeBy(this.entryOf(key), record) ? record : null;
+  }
 
   async oaSources(key, entry, sessionId) {
     const cached = this.oaCache.get(key);
@@ -117,7 +133,7 @@ export class LayoutWatch {
     const servedState = fileState([served, `${served}.gz`]);
     const entry = key.startsWith('example/') ? null : this.entryOf(key);
     let kind = 'file', sources = null, sourceChanged = false;
-    const record = this.importOf(key);
+    const record = entry ? this.importOf(key) : null;
     if (entry?.source?.type === 'oa') {
       kind = 'oa';
       const files = await this.oaSources(key, entry, sessionId);
@@ -125,7 +141,7 @@ export class LayoutWatch {
         sources = fileState(files);
         sourceChanged = !sources.missing && sources.newestMs > Date.parse(entry.source.generatedAt);
       }
-    } else if (record && entry) {
+    } else if (record) {
       kind = 'stream';
       sources = fileState(record.files);
       sourceChanged = sources.signature !== record.signature;
