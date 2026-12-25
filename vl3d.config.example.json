@@ -15,6 +15,9 @@
   "extensions": [
     "/optional/path/to/extension-directory"
   ],
+  "plugins": [
+    "/optional/path/to/plugin-directory"
+  ],
   "views": [
     "layout",
     "maskLayout",

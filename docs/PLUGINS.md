@@ -1,0 +1,175 @@
+# Plugins
+
+The viewer itself opens layouts and shows hierarchy, nets, layers and sections. Analysis comes from plugins.
+A plugin is a directory with a manifest, a browser module and, if it needs one, a local backend. This page is
+about installing, managing and packaging plugins; what the browser module can do is in
+[EXTENSION_API.md](EXTENSION_API.md).
+
+- [Install and manage](#install-and-manage)
+- [Write a plugin](#write-a-plugin)
+- [Manifest](#manifest)
+- [Shared backend service](#shared-backend-service)
+- [Server routes](#server-routes)
+- [Security](#security)
+
+## Install and manage
+
+Copy or link the plugin's directory (the one that holds `vl3d-extension.json`) into a plugin directory. Every
+sub-directory with a manifest is a plugin. These directories are searched, in this order:
+
+1. `vl3d web --plugins DIR` (repeatable)
+2. `VL3D_PLUGINS=DIR1:DIR2`
+3. `"plugins": ["DIR", ...]` in the configuration (relative paths resolve against the project root)
+4. `<data dir>/plugins`, by default `~/.cache/vl3d/data/plugins`; `vl3d plugins list` prints the actual path
+
+A `--plugins` directory that holds a manifest itself counts as that one plugin. When two directories hold the same
+id, the first one is used and the other is listed as *not used*. `--extension DIR`, `VL3D_EXTENSIONS` and the
+`extensions` setting still mount single directories, and win over an installed plugin of the same id; that is
+the way to run a development copy.
+
+**In the viewer:** *Analysis ▾ → Manage plugins…* lists each plugin with its version, modes, backend state and
+last error. Switch it on or off, restart its backend, open its settings. *Rescan* finds new, changed and
+removed plugins without restarting the server. Plugins load and unload in the open page.
+
+**On the command line:**
+
+```
+vl3d plugins [list]            installed plugins, their state, and the directories that are searched
+vl3d plugins disable ID        switch a plugin off (enable ID: on again)
+vl3d plugins doctor            check every manifest and start every enabled backend once
+```
+
+All take `--plugins`, `--extension`, `--config` and `--json`. `doctor` exits with 1 when something is wrong and prints the
+output of a backend that did not start. A running viewer follows `enable` / `disable` when its page is reloaded.
+
+New plugins are enabled. The ones you switch off are kept in `plugins.json` in the configuration directory
+(`~/.config/vl3d`). A mount made with `--extension` can be switched off too, but only until the server restarts.
+
+## Write a plugin
+
+[`examples/plugins/`](../examples/plugins) holds two complete plugins that share one Python backend:
+
+```
+examples/plugins/
+  shared-service/serve.py                     the backend (standard library only)
+  net-table/vl3d-extension.json, web/plugin.js    a table served page by page, with a settings page
+  field-points/vl3d-extension.json, web/plugin.js a point cloud, arrows and faded shapes
+```
+
+Try them with `vl3d web --plugins examples/plugins`. The smallest useful plugin is a manifest and one module:
+
+```json
+{
+  "id": "wide-nets", "name": "Wide nets", "version": "0.1.0", "apiVersion": 1,
+  "entry": "web/plugin.js", "activation": "lazy",
+  "modes": [{ "id": "wide-nets", "title": "Wide nets", "requires": { "layout": true } }]
+}
+```
+
+```js
+export function activate(api) {
+  api.modes.register({
+    id: 'wide-nets',
+    activate(ctx) {
+      const { kit } = api.ui;
+      const table = kit.table(ctx.dock({ title: 'Nets' }), {
+        noun: 'net', rowKey: 'key', rows: api.layout.nets(), sort: { key: 'shapeCount', desc: true },
+        columns: [{ key: 'name', title: 'Net', fixed: true, grow: true }, { key: 'shapeCount', title: 'Shapes', kind: 'count' }],
+        onSelect: (row) => api.selection.selectNet(row.key, { fly: true }),
+      });
+      ctx.signal.addEventListener('abort', () => table.destroy());
+    },
+  });
+}
+```
+
+Guidelines:
+
+* Use `"activation": "lazy"`. Nothing of the plugin is imported until one of its modes is switched on.
+* Do the work in a mode, not at start. The host removes whatever the mode created when it ends.
+* Take tables, forms and states from `api.ui.kit`; they follow the theme, work with the keyboard and look like the
+  rest of the viewer.
+* Many users have no GPU. Draw static overlays, change values with `update()`, and do not animate.
+* When data is missing, say so (*assumed*, *not available*) instead of failing.
+* Release timers, workers and `document` listeners on `ctx.signal`. Export `deactivate()` when the module holds something of
+  its own outside a mode; it is called when the plugin is switched off.
+
+## Manifest
+
+`vl3d-extension.json`, at most 64 KiB. Unknown fields are ignored.
+
+| Field | Meaning |
+|---|---|
+| `id` | required; 1–64 characters `[A-Za-z0-9._-]`, starting with a letter or digit |
+| `name`, `version`, `description` | shown in the manager; `description` is one line |
+| `apiVersion` | `1` |
+| `entry` | browser module inside the directory, default `web/plugin.js` |
+| `activation` | `"lazy"` or `"startup"` (default) |
+| `modes` | `[{ id, title, description?, order?, requires?: { layout?, backend? } }]`; listed in the *Analysis* menu under the plugin's name |
+| `provides` | names of services for other plugins |
+| `settings` | `true` when the module registers a page with `api.ui.settings()`; shows *Settings* before the plugin is loaded |
+| `backend` | see below; without it the plugin runs in the browser only |
+
+## Shared backend service
+
+A backend is a program the viewer server starts on a free loopback port when the first request needs it. By
+default each plugin has its own. Plugins that belong together can share one process, and with it one loaded
+layout, one index and one cache, by naming the same `service`:
+
+```json
+"backend": {
+  "service": "my-core",
+  "command": ["{python}", "-m", "mycore.serve", "--port", "{port}"],
+  "cwd": "{extensionDir}/../..",
+  "healthPath": "/health",
+  "env": { "MYCORE_THREADS": "4" }
+}
+```
+
+* **One process per `service` id.** The first request of any enabled plugin starts it; simultaneous requests wait for the
+  same start. It is ready when `healthPath` (default `/health` for a service) answers 2xx, within 30 seconds.
+* **Paths.** A plugin's requests arrive below its id, so plugins cannot collide:
+
+  | In the browser | Server route | The service sees |
+  |---|---|---|
+  | `api.backend.json('/table', body)` | `/api/ext/<plugin>/table` | `/<plugin>/table` |
+  | `api.backend.service.json('/session', body)` | `/api/services/<service>/session` | `/session` |
+
+  Keep what all plugins share (`/health`, `/session`, `/jobs`) at the root.
+* **`cwd`** may point above the plugin directory (`{extensionDir}/../..`), so plugins of one repository can use the same
+  package. Links are resolved first: a linked plugin finds its repository, a copied one does not.
+* **Write the same `backend` block in every manifest.** The plugin that triggers the start decides how the process is
+  started; `vl3d plugins doctor` warns when the blocks differ.
+* **Environment**: `VL3D_SERVICE_ID`, `VL3D_EXTENSION_PORT`, `VL3D_SERVER_URL`, plus `env`. `{python}`, `{port}` and
+  `{extensionDir}` are replaced in `command` and `env`.
+* **Request headers**: `X-Forwarded-Prefix` (the route's prefix above) and, for plugin requests, `X-VL3D-Extension: <plugin>`.
+* **Errors**: answer with a non-2xx status and `{ "error": { "code", "message" } }`; `api.backend.json` throws it.
+* **End of life.** Disabling the last plugin that uses a service stops it, as does the end of the server (SIGTERM, then
+  SIGKILL after 3 seconds). A service that exits is started again by the next request; until then its state is *Failed*
+  with the exit code and the last output. Sessions are lost with the process: on an unknown session, create a new one.
+* `"service"` with `"url": "http://127.0.0.1:PORT"` instead of `command` uses a program you started yourself, for example under a debugger.
+
+Without `service`, `backend.command` and `backend.url` work as described in
+[EXTENSION_API.md](EXTENSION_API.md#extension-module-and-manifest): the path after `/api/ext/<plugin>` is passed on unchanged and `cwd`
+stays inside the plugin.
+
+## Server routes
+
+Loopback and same-origin only, like the rest of the local API.
+
+| Route | Result |
+|---|---|
+| `GET /api/extensions` | what the page loads: every extension with `enabled`, `plugin` (installed in a plugin directory), `settings` and `backend: { service, state, detail?, external? } \| null` |
+| `GET /api/plugins` | the same plus `directory`, `source`, the backend's last output, `directories`, `rejected` and `shadowed` |
+| `POST /api/plugins` | `{ "action": "enable" \| "disable" \| "restart", "id" }` or `{ "action": "rescan" }`; answers with the new list. `restart` answers when the backend is ready, or with `VL3D-E8010` |
+| `GET /api/plugins/doctor` | `{ checks: [{ id, level: "ok" \| "warning" \| "error", message, hint? }] }`; starts nothing |
+| `ANY /api/services/<service>/<path>` | proxy to the root of a shared service, while an enabled plugin uses it |
+
+`state` is `stopped`, `starting`, `ready` or `error`.
+
+## Security
+
+A plugin is a program: its module runs in the viewer's page and its backend runs with your account. Install only what you
+trust. The server helps with the rest: backends listen on loopback, commands come only from manifests in directories you
+chose, plugin files are served only from inside their directory, cross-origin requests are refused, and credentials are not
+forwarded to backends.

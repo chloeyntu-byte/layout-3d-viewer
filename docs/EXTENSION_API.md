@@ -6,7 +6,8 @@ buttons, and talk to their own local backend through the VL3D server. The same o
 kinds of caller:
 
 * **built-in extensions** in `public/src/extensions/`, loaded after the viewer boots;
-* **mounted extensions** in their own directory, served by the local server (`vl3d web --extension DIR`);
+* **mounted extensions** in their own directory, served by the local server (`vl3d web --extension DIR`), and
+  **plugins**, the same thing installed in a plugin directory with a switch in the viewer ([PLUGINS.md](PLUGINS.md));
 * **automation**: the API is also `window.VL3D` (scripts, Playwright, an embedding page).
 
 API version: **1** (`api.version`). Additions keep the version; a breaking change would raise it.
@@ -15,6 +16,8 @@ API version: **1** (`api.version`). Additions keep the version; a breaking chang
 - [Extension module and manifest](#extension-module-and-manifest)
 - [Mounting and server routes](#mounting-and-server-routes)
 - [API reference](#api-reference)
+- [UI kit](#ui-kit)
+- [Plugins](#plugins)
 - [Modes](#modes)
 - [Services](#services)
 - [Excitation](#excitation)
@@ -74,7 +77,7 @@ An extension is an ES module:
 export const id = 'my-ext';             // optional when the manifest or built-in list gives it
 export async function activate(api) {}  // required; may be async; its return value is the extension's handle
 export const handle = {};               // optional alternative to returning a handle from activate()
-export function deactivate() {}         // optional (not called in v1, see deviations)
+export function deactivate() {}         // optional; called when the user switches the plugin off
 ```
 
 Other code reaches the handle with `window.VL3D.extensions.get('my-ext')`.
@@ -98,7 +101,7 @@ export const builtinExtensions = [ './em-field/plugin.js', { id: 'x', url: './x/
 | Field | Meaning |
 |---|---|
 | `id` | 1–64 characters `[A-Za-z0-9._-]`, starting with a letter or digit; unique across mounts |
-| `name`, `version` | display strings |
+| `name`, `version`, `description` | display strings |
 | `apiVersion` | `1` (omitted = 1; a newer value is rejected) |
 | `entry` | module path inside the directory, default `web/plugin.js` (`.js`/`.mjs`) |
 | `backend` | optional, one of the two forms below |
@@ -123,8 +126,10 @@ Placeholders in `command`, `env` values and `cwd`:
   accept a connection), restarts it on the next request after it exits, and stops it when the
   server stops. `cwd` must stay inside the extension directory. The process gets the server's
   environment plus `env`, `VL3D_EXTENSION_ID`, `VL3D_EXTENSION_PORT` and `VL3D_SERVER_URL`.
-* Commands come only from manifests the user mounted explicitly; nothing is discovered or run
-  implicitly.
+* Commands come only from manifests in directories the user mounted or installed plugins in; nothing is
+  run before a request needs it.
+* `"service": "<id>"` shares one process between plugins; paths, `cwd` and the health check differ slightly, see
+  [PLUGINS.md](PLUGINS.md#shared-backend-service).
 
 Analysis-mode fields (optional; unknown fields are ignored):
 
@@ -133,6 +138,7 @@ Analysis-mode fields (optional; unknown fields are ignored):
 | `activation` | `"startup"` (default): import the entry at boot and call `activate(api)`. `"lazy"`: import it only on the first activation of one of its `modes` or the first `api.services.get()` of something it `provides`; until then none of its code runs |
 | `modes` | `[{ id, title, description?, order?, requires?: { layout?, backend? } }]`, listed in the *Analysis* switcher without loading the extension. `id` is `[a-z0-9-]`, unique across all extensions (a duplicate is rejected with `VL3D-E2024`). The module registers the implementation with `api.modes.register({ id, activate, deactivate })` when it is loaded |
 | `provides` | service names (`[A-Za-z0-9._-]`) the extension provides with `api.services.provide()` |
+| `settings` | `true` when the module registers a settings page (`api.ui.settings()`) |
 
 A lazy manifest must declare at least one mode or service. Built-in entries in
 `public/src/extensions/index.js` take the same fields (`{ id, url, activation, modes, provides }`).
@@ -156,8 +162,9 @@ New routes (all loopback-only and same-origin, like the rest of the local API):
 
 | Route | Result |
 |---|---|
-| `GET /api/extensions` | `{ apiVersion: 1, extensions: [{ id, name, version, apiVersion, entry: "/ext/<id>/<entry>", hasBackend }], rejected: [{ code, message, source }] }` |
+| `GET /api/extensions` | `{ apiVersion: 1, extensions: [{ id, name, version, apiVersion, entry: "/ext/<id>/<entry>", hasBackend, activation, modes, provides, enabled, plugin, settings, backend }], rejected: [{ code, message, source }] }` |
 | `GET /ext/<id>/<file>` | a file inside the extension directory; `..`, dot-files and symlinks that leave the directory are refused (403); JS is `text/javascript` |
+| `/api/plugins`, `/api/services/<service>/<rest>` | plugin manager and shared services, see [PLUGINS.md](PLUGINS.md#server-routes) |
 | `ANY /api/ext/<id>/<rest>` | reverse proxy to the backend: method, path, query, JSON and binary bodies (up to 256 MiB), status and headers. `Authorization`, `Cookie`, `Origin` and `Referer` are not forwarded; `X-Forwarded-Prefix: /api/ext/<id>` and `X-VL3D-Extension: <id>` are added. Backend down or not starting: 502/504 with `VL3D-E8010` |
 | `GET /api/profiles/source?id=<profileId>` | `{ id, path }` of the layer profile file with that id among the profiles the server uses, or 404 `VL3D-E5008` |
 | `GET /api/layouts/source?key=<layoutKey>` | `{ key, path }`: absolute path of the JSON file the server serves for that key (manifest entries and the public example), or 404 `VL3D-E8006` |
@@ -196,6 +203,7 @@ is loaded. API objects are frozen; event handlers run inside `try/catch`.
 | `camera:motion` | `{ moving }` | the fast motion preview (orbit, pan, zoom, flight, Z-scale drag, auto-rotate) started (`true`) or ended (`false`); once per transition |
 | `mode:changed` | `{ id, previous }` | the active analysis mode changed (`id: null` = Off) |
 | `excitation:changed` | `{ source }` | the excitation document was set (`source` of the document) or cleared (`null`) |
+| `plugins:changed` | `{ plugins }` | a plugin was switched, found or lost, or a backend state seen by the page changed (`plugins.list()`) |
 
 ### `api.layout`
 
@@ -274,7 +282,10 @@ Picks behind the section plane or inside a hidden module are skipped by the view
 | `remove(name)` | removes the group, label, legend and shape colouring of that name |
 | `shapeScalars(name, { indices, values }, { colormap?, min?, max?, log?, dimOthers?, legend?:{ title, unit } })` | heat-map colours for existing shapes in the viewer's own colour buffers (no extra meshes). One active shape colouring at a time across all extensions; the last call wins. Coloured shapes ignore selection tints; `dimOthers` fades the rest toward the background. Non-finite values (and non-positive ones with `log`) are left uncoloured. Returns `{ applied, min, max }` |
 | `shapeColors(name, { indices, colors }, { dimOthers? })` | explicit colours (`0xRRGGBB`, `'#rrggbb'` or any `THREE.Color` input). Returns `{ applied }` |
-| `clearShapes(name?)` | restores normal colours if the caller owns the active colouring (and the name matches when given) |
+| `clearShapes(name?)` | restores normal colours if the caller owns the active colouring (and the name matches when given), and removes the caller's `shapeOpacity` of that name (all of them without a name) |
+| `shapeOpacity(name, { indices, opacity })` | opacity of existing shapes, 0–1, one number or one per index; `0` hides a shape and takes it out of picking. Independent of the shape colouring. Several names add up: the lowest opacity wins. In-between values are drawn as an ordered pixel pattern (127 steps), so there is no blending order to care about and overlays inside a faded shape stay visible. A merged via cluster is as opaque as its most opaque via. Returns `{ applied }` |
+| `points(name, { positions, values }, opts?)` | one point per `x, y, zUm` triple, coloured and sized by value, one draw call, hidden by metal in front of it. `opts`: `colormap`, `min`, `max`, `log`, `sizePx` (number or `[min, max]` from the lowest to the highest value), `opacity`, `threshold` (points below it are not drawn), `legend: { title, unit }`, `hideWhileMoving`. Returns `{ update(patch), remove(), pick(clientX, clientY, radiusPx?), count, range }`. `update` takes new `positions`, `values` or any option; options alone only change uniforms, so sliders are cheap. `pick` returns `{ index, value, at: { x, y, zUm }, distancePx }` of the nearest drawn point or `null` (metal in front is not considered) |
+| `arrows(name, { at, dir, values? }, opts?)` | one arrow per triple in `at`, one instanced draw call. `dir` is the arrow in µm; with `opts.lengthUm` only its direction counts. `opts`: `lengthUm`, `widthUm` (head width, default a third of the length), `anchor` (`'center'`, `'tail'`, `'tip'`), `color` or with `values` `colormap`, `min`, `max`, `log`, `legend`; `opacity`, `hideWhileMoving`. Returns `{ update(patch), remove(), count, range }`; new `values` only rewrite colours. Without a GPU every arrow costs about as much as a via: keep it to a few thousand |
 | `shapeLayer()` | `{ owner, name, count }` of the active shape colouring, or `null` |
 | `label(name, { at:{x,y,zUm}, text, kind?, anchor?, offsetPx? })` | screen-space HTML label that follows the 3D point; `text` may contain `\n` for several lines; `kind` `info`/`value`/`warn`, `anchor` `top` (above the point, with a pointer) or `center`; `offsetPx: [dx, dy]` shifts it on screen (pixels, +y down). One label per name; returns `{ update(patch), remove() }`. Labels are re-placed only when the camera, viewport or Z mapping changes |
 | `legend(name, { title, unit, min, max, colormap, log? } \| null)` | colour bar in the lower-right corner of the viewport; `null` removes it |
@@ -288,6 +299,8 @@ Picks behind the section plane or inside a hidden module are skipped by the view
 | `toolbarButton({ id, label, title?, toggle?, onClick(active) })` | button in an *Extensions* group of the view toolbar; returns `{ setActive, setDisabled, remove }` |
 | `selectionAction({ id, label, title?, when(selection), run(selection) })` | button in the inspector's selection actions while `when` returns true; returns `{ remove }` |
 | `toast(message, { kind?, ms? })` | `info`, `warn` or `error` |
+| `kit` | tables, forms, tabs and states in the viewer's look, see [UI kit](#ui-kit) |
+| `settings({ title?, render(container) })` | the plugin's page in the plugin manager. `render` builds it each time it is opened and may return a clean-up function. Declare `"settings": true` in the manifest of a lazy plugin |
 | `theme()` | `{ name:'dark'|'light', style:'metal'|'studio', css:{ accent, text, muted, panel, border } }` (current CSS custom properties) |
 
 Use the existing CSS classes for content (`list-note`, `selection-actions`, buttons) and the
@@ -301,13 +314,98 @@ render styles work.
 | `backend.available` | `true` when the manifest declares a backend |
 | `backend.fetch(path, init?)` | `fetch('/api/ext/<id>' + path, init)` |
 | `backend.json(path, body?)` | POST JSON (`GET` when `body` is omitted) and parse the reply; a non-2xx reply throws an `Error` whose `code` is the backend's `error.code` or `VL3D-E8010` |
+| `backend.service` | `{ id, fetch(path, init?), json(path, body?) }` at the root of the shared service named in the manifest, or `null` |
 | `storage.get(key, fallback?)`, `storage.set(key, value)` | JSON in `localStorage` under `vl3d.ext.<id>.<key>`; `set(key, undefined)` deletes. Fails soft (private mode) |
 
 ### Not in v1
 
-* `deactivate()` calls for whole extensions (modes do get `deactivate`), animated `camera.set`.
-* Per-shape opacity for `shapeColors` / `shapeScalars` (colours only).
+* Animated `camera.set`.
 * A scene depth texture or render-pass hook for extensions (use depth-tested overlay materials).
+
+## UI kit
+
+`api.ui.kit` builds the parts most plugins need. The functions make plain DOM, colours come from the viewer's custom
+properties, and nothing exists until you call one. A page of your own (a separate window of the plugin) can use the same
+parts: import `/public/src/kit/index.js` (`createKit()`) and link `/public/kit.css`.
+
+**`kit.table(container, options)`**: a table for ten or a million rows; only the visible ones exist in the DOM.
+
+```js
+const table = kit.table(dock, {
+  id: 'nets', noun: 'net', rowKey: 'net',                    // id: remember columns and grouping
+  rows,                                                       // or source: { page(request) }
+  columns: [
+    { key: 'net', title: 'Net', fixed: true, width: 180, grow: true },
+    { key: 'cTotalFF', title: 'C total', kind: 'cap', sum: true, help: 'to every other net' },
+    { key: 'verdict', title: 'Limit', kind: 'badge', value: (row) => (row.ratio > 1 ? { text: 'over', kind: 'error' } : { text: 'ok', kind: 'ok' }) },
+  ],
+  sort: { key: 'cTotalFF', desc: true }, groupings: [['module', 'Module']],
+  rowActions: [{ title: 'Show in 3D', icon: 'cube', run: (row) => fly(row) }],
+  onSelect: (row) => show(row), onActivate: (row) => open(row),
+});
+```
+
+| Option | Meaning |
+|---|---|
+| `columns` | `{ key, title, kind?, width?, grow?, align?, fixed?, hidden?, sortable?, help?, sum?, value?(row), format?(value, row), render?(row), note?(row), pending?(row), unit?, digits?, extra?, search? }`. Kinds: `text`, `list`, `badge`, `status`, and the numbers `count`, `number`, `percent` (0–1), `cap` (fF), `ohm`, `um`, `amp`, `volt`, `hertz`, `si` (with `unit`). `note` is a tooltip, `pending` shows *computing…* for a missing value, `extra` asks the source again when the column is switched on |
+| `rows` or `source` | rows in memory, or `source.page({ page, pageSize, sort, search, groupBy, columns, locate? })` returning (a promise of) `{ total, rows, groups?: [{ key, count, offset, sums? }], pending?, located?, page? }`. While `pending` is above 0 the visible rows are fetched again every `pollMs` (800) |
+| `groupings`, `groupBy` | `[[key, title]]` for the *Group* menu, and the first choice |
+| `search` | `false`, or `{ placeholder, label, value }`. In memory: every text column, `*` and `?` as wildcards |
+| `rowState(row)` | `done`, `pending` or `error` for a `status` column |
+| `exports` | `false`, or `[{ label, run({ rows, columns, request, name }) }]`; tables in memory export CSV and JSON by themselves |
+| `onSelect`, `onActivate`, `onRowUpdate`, `onStatus` | a row was chosen (arrow keys report once they settle), double-clicked or Enter; the selected row came back with new values; `{ total, pending, meta, error }` changed |
+
+Returns `{ element, setRows, setColumns, reload, refresh, setSearch, setGroup, selectedRow, locate(target, { notify }), clearSelection, focus, destroy }`.
+Keys: arrows, Page Up / Down, Home, End, Enter, ← → on groups, `/` for the search box. Give the container a height; a table that is alone in a dock fills it.
+
+**`kit.form(container, { fields, onChange(values, id) })`**: labelled rows.
+
+```js
+const form = kit.form(ctx.panel, {
+  fields: [
+    { id: 'metric', type: 'segmented', label: 'Metric', options: [['avg', 'Average'], ['rms', 'RMS']], value: 'rms' },
+    { id: 'freq', type: 'number', label: 'Frequency', unit: 'GHz', min: 0.001, value: 5, help: 'Used for the skin depth' },
+    { id: 'log', type: 'checkbox', label: 'Log scale', value: true },
+    { id: 'floor', type: 'range', label: 'Hide below', min: 0, max: 100, unit: '%', visible: (values) => values.log },
+  ],
+  onChange: (values, changed) => redraw(values),
+});
+form.set({ freq: 10 });   // without onChange
+```
+
+Types: `number`, `range`, `select`, `segmented`, `checkbox`, `text`, `note` (`text`), `heading`, `buttons` (`buttons: [{ label, run(values), primary? }]`).
+Returns `{ element, values(), set(patch), setDisabled(id, state), destroy() }`.
+
+**The small ones**
+
+```js
+kit.numberInput(container, { value: 5.8e7, unit: 'S/m', min: 0, label: 'Conductivity', onChange: (value) => save(value) });
+const tabs = kit.tabs(container, { tabs: [{ id: 'nets', title: 'Nets', render: (panel) => fill(panel) }], onChange: (id) => {} });
+tabs.setNote('nets', '3', 'error');
+const progress = kit.progress(container, { label: 'Solving', value: 0, max: 120, onCancel: () => stop() });
+progress.update({ value: 40 });   // leave out value while the length is unknown
+kit.empty(container, { title: 'No waveforms', text: 'Run the testbench first.', actions: [{ label: 'Choose file…', onClick: pick }] });
+heading.append(kit.badge('assumed', { kind: 'warn', title: 'No value in the layer profile' }));
+actions.append(kit.button('Recompute', { icon: 'refresh', onClick: run }));
+kit.format.text(kit.format.amp(1.2e-3));   // "1.200 mA"
+```
+
+`numberInput` accepts `5.8e7` and `1,200`, checks `min`, `max`, `integer`, `required` and `validate(value) → reason`, keeps the old value while the entry is
+wrong and says why; ↑ ↓ step (Shift ×10), Escape restores. Badge kinds: `neutral`, `info`, `ok`, `warn`, `error`. Icons: the keys of `kit.icons`.
+
+## Plugins
+
+```js
+api.plugins.list()                     // [{ id, name, version, description, enabled, builtin, installed, modes: [{ id, title }],
+                                       //    backend: { service, state, detail?, external? } | null, loaded, error, … }]
+await api.plugins.refresh()            // asks the server first (list() is the last known state)
+await api.plugins.setEnabled(id, on)
+await api.plugins.restart(id)          // resolves when the backend is ready
+api.plugins.open({ id, settings })     // the manager, optionally at a plugin's settings page
+```
+
+Switching a plugin off ends its mode, removes its panels, overlays, listeners, modes and services, and calls its module's
+`deactivate()`; switching it on calls `activate(api)` again, without a page reload. See [PLUGINS.md](PLUGINS.md).
 
 ## Modes
 
@@ -334,9 +432,9 @@ handle.remove()
 ```
 
 * **Switcher.** When any mode is registered or declared, the view toolbar shows *Analysis: Off ▾*
-  (`#vl3dModeButton`, a menu of radio items with availability and the reason when unavailable, Off first,
-  arrow keys / Enter / Escape) and *Excitation…* (`#vl3dExcitationButton`). Without modes neither
-  control exists.
+  (`#vl3dModeButton`, a menu of radio items grouped by plugin, with availability and the reason when unavailable,
+  Off first, arrow keys / Enter / Escape) and *Excitation…* (`#vl3dExcitationButton`). With the local server the menu ends
+  with *Manage plugins…* and is there even without modes; in a static deployment without modes neither control exists.
 * **`ctx`.** `panel` is an inspector section (`data-mode="<id>"`); `dock()` creates a dock under or right
   of the 3D view (`.vl3d-dock`, `data-mode`), resizable with the mouse or the arrow keys on its edge; the 3D
   viewport shrinks by the dock size, so the renderer resizes, and returns to full size when the dock
@@ -449,7 +547,7 @@ Details worth knowing when you write an extension:
     and origin headers are not forwarded; static routes refuse dot-files.
 15. The manifest `entry` defaults to `web/plugin.js`; `apiVersion` defaults to 1;
     `backend.healthPath` is optional.
-16. `deactivate()` is not called in v1 (extensions live as long as the page).
+16. A module's `deactivate()` is called when its plugin is switched off; otherwise extensions live as long as the page.
 17. Also available: `camera.ray()`, `camera.object()`,
     the `camera:motion` event, `extensions.list()/get()`, `hierPathExact` (and `hierPath`
     defined as subtree), multi-line labels and `offsetPx`, array input to `fromWorld`, and the
@@ -467,6 +565,9 @@ Details worth knowing when you write an extension:
     excitation error code is `VL3D-E2025` with `error.field`; mode panels live in the inspector; the
     reference lazy example is `examples/extension-hello/lazy-mode/` (a separate mount, so the startup
     example keeps working unchanged).
+22. Added in 1.3.0: `overlay.shapeOpacity`, `overlay.points`, `overlay.arrows`, `ui.kit`, `ui.settings`, `plugins`,
+    `backend.service` and the event `plugins:changed`. `modes.list()` entries carry the plugin's name in `plugin`, and
+    modes of one plugin are listed together.
 
 ## Viewer integration
 
@@ -477,6 +578,7 @@ bridge object (getters and callbacks over its live state) and calls a few hooks,
 | Hook | Where | Purpose |
 |---|---|---|
 | `attachViewer({...})` | after the orbit controls are created | the bridge (layout, layer meta, coordinate helpers, selection, camera, colour override) |
+| `setShapeTransparency(levels, indices)` (bridge) | `viewer/colors.js` | per-shape opacity in the byte the selection outline's mask uses; the surface shader drops that share of the pixels |
 | `shapeColorOverride(record, base, target, fill)` | top of `styledRecordColor` | heat-map / explicit shape colours in the normal record colour pass |
 | `hooks.layoutCleared()` / `hooks.layoutLoaded()` | `activateLayout`, before `clearLayoutScene` / before returning | `layout:cleared` / `layout:loaded` |
 | `hooks.inspectorUpdated()` | `updateAllColors`, after `updateInspector` | `selection:changed`, extension selection actions |

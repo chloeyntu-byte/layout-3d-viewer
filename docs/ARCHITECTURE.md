@@ -36,7 +36,7 @@ else lives in small modules with explicit imports and exports.
 | `controls.js` / `motion.js` | Orbit/pan/zoom controller and navigation presets; motion preview ("fast mode") |
 | `overlays-2d.js` | Scale bar and attitude gizmo |
 | `shader-state.js`, `materials.js` | Uniforms/planes shared with the surface shader patch; materials and disposal |
-| `colors.js` | Emphasis masks, typed-array colour slots, dirty-range uploads, `updateAllColors()` |
+| `colors.js` | Emphasis masks, per-shape transparency, typed-array colour slots, dirty-range uploads, `updateAllColors()` |
 | `render-loop.js` | On-demand rendering, pixel ratio, viewport size, the frame callback |
 | `scene-build.js` | Records and batches: build plans, sliced preparation, commit, via LOD, layer transforms |
 | `picking.js`, `camera.js`, `pins.js` | Grid picking; framing, flights, presets; pin records and markers |
@@ -48,6 +48,19 @@ else lives in small modules with explicit imports and exports.
 | `ux-reset.js`, `appearance.js`, `events.js` | Per-layout reset; theme/palette/style; toolbar, keyboard and pointer bindings |
 | `options/*.js` | One module per view option (below) |
 | `host-bridge.js` | The `attachViewer({...})` bridge to `extension-host.js` |
+
+## Extension host and plugins
+
+| Module (`public/src/`) | Responsibility |
+|---|---|
+| `extension-host.js` | The API objects, overlays, modes, services; loads and unloads extensions as the server's list says |
+| `extension-primitives.js` | GL objects behind `overlay.points` / `overlay.arrows`, combination of `overlay.shapeOpacity` layers |
+| `extension-modes-ui.js` | Analysis switcher, docks, excitation dialog |
+| `extension-plugins-ui.js` | The plugin manager dialog; imported when it is opened |
+| `kit/*.js`, `public/kit.css` | `api.ui.kit`; no imports from the viewer, so a plugin's own page can use it |
+
+On the server `tools/extensions.mjs` mounts directories, serves their files, starts backends (one per shared service)
+and proxies to them; `tools/plugins.mjs` finds plugin directories, stores which plugins are off and implements `vl3d plugins`.
 
 ## View options
 

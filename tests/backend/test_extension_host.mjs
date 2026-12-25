@@ -102,6 +102,7 @@ let selectionReads = 0;
 let override = null;
 let refreshes = 0;
 const calls = [];
+let transparency = null;
 const layerBaseY = (name) => layerMeta.get(name).base * zScale * 10 + layerMeta.get(name).position * spreadGap;
 const layerVisualHeight = (name) => layerMeta.get(name).thickness * zScale * 10;
 const scene = new THREE.Scene();
@@ -114,6 +115,7 @@ const hooks = attachViewer({
   isAuxiliaryLayer: () => false, isConnectorLayer: (name) => ['CT', 'V1'].includes(name),
   worldX: (x) => x - bounds.centerX, worldZ: (y) => -(y - bounds.centerY), layerBaseY, layerVisualHeight,
   connectorSpan: (name) => ({ bottom: layerBaseY(name) - 0.1, top: layerBaseY(name) + layerVisualHeight(name) + 0.1 }),
+  setShapeTransparency: (levels, indices) => { transparency = levels && { levels: [...levels], indices }; },
   worldUnitsPerUm: () => zScale * 10, style: () => 'metal', theme: () => 'dark', themeBackground: () => 0x0c0f0d,
   selection: () => { selectionReads += 1; return selection; },
   selectNet: (key, additive) => calls.push(['selectNet', key, additive]), selectPin: (pin) => calls.push(['selectPin', pin.terminal]),
@@ -519,4 +521,59 @@ function stackCacheBust() {
   hooks.viewChanged();
 }
 
-console.log('Extension host tests passed: colormaps, stack mapping, events, readers, overlays, heat-map override');
+// ---- shape opacity, points and arrows, plugins (docs/PLUGINS.md) ------------------------------------------
+if (!api.layout.info()) hooks.layoutLoaded();
+api.overlay.shapeOpacity('fade', { indices: [0, 2], opacity: 0.5 });
+api.overlay.shapeOpacity('hide', { indices: [2], opacity: 0 });
+assert.deepEqual([transparency.levels.slice(0, 3), [...transparency.indices]], [[128, 0, 255], [0, 2]]);
+api.overlay.clearShapes('hide');
+assert.deepEqual(transparency.levels.slice(0, 3), [128, 0, 128]);
+api.overlay.remove('fade');
+assert.equal(transparency, null, 'no opacity layer left: buffers restored');
+assert.throws(() => api.overlay.shapeOpacity('x', { indices: [0], opacity: [1, 0] }), /one per index/);
+const points = api.overlay.points('cloud', { positions: [12, 7, 0], values: [3] }, {});
+assert.equal(points.count, 1);
+const pointsObject = internals.primitives.values().next().value.object;
+const before = pointsObject.geometry.getAttribute('position').array[1];
+points.update({ positions: [12, 7, 1, 12, 7, 0], values: [3, 4] });
+assert.equal(points.count, 2);
+assert.throws(() => points.update({ positions: [1, 2] }), /triples/);
+assert.throws(() => points.update({ positions: [1, 2, 3] }), /values needs 1/);
+zScale = 2;
+hooks.viewChanged();
+assert.notEqual(pointsObject.geometry.getAttribute('position').array[1], before, 'heights follow the Z scale');
+zScale = 1;
+hooks.viewChanged();
+const arrows = api.overlay.arrows('flow', { at: [1, 1, 0], dir: [1, 0, 0] }, { color: '#ff0000' });
+arrows.update({ dir: [0, 1, 0] });
+assert.throws(() => arrows.update({ at: [0, 0, 0, 1, 1, 1] }), /together/);
+points.remove();
+points.update({ values: [1, 2] });
+api.overlay.remove('flow');
+assert.equal(internals.primitives.size, 0);
+assert.ok(api.ui.kit && Object.isFrozen(api.ui.kit) && api.backend.service === null);
+
+const payload = (enabled) => ({ extensions: [
+  { id: 'p-one', name: 'One', version: '1.0', entry: '/ext/p-one/web/plugin.js', activation: 'lazy', enabled, hasBackend: true, provides: ['p.svc'],
+    modes: [{ id: 'p-late', title: 'Late', order: 90 }, { id: 'p-early', title: 'Early', order: 1 }], backend: { service: 'core', state: 'stopped' } },
+  { id: 'p-two', name: 'Two', entry: '/ext/p-two/web/plugin.js', activation: 'lazy', enabled: true, hasBackend: false, modes: [{ id: 'p-mid', title: 'Mid', order: 50 }], backend: null },
+] });
+const pluginEvents = [];
+api.on('plugins:changed', ({ plugins }) => pluginEvents.push(plugins.filter((entry) => entry.enabled).map((entry) => entry.id)));
+internals.setServerReachable(true);
+await internals.applyPluginPayload(payload(true));
+const ours = () => api.modes.list().filter((entry) => entry.id.startsWith('p-')).map((entry) => `${entry.plugin}/${entry.id}`);
+assert.deepEqual(ours(), ['One/p-early', 'One/p-late', 'Two/p-mid'], 'modes stay with their plugin, plugins in the order of their first mode');
+assert.equal(api.services.has('p.svc'), true);
+assert.deepEqual(api.plugins.list().map((entry) => [entry.id, entry.enabled, entry.modes.map((mode) => mode.id), entry.backend]), [
+  ['p-one', true, ['p-early', 'p-late'].reverse(), { service: 'core', state: 'stopped' }], ['p-two', true, ['p-mid'], null]]);
+await internals.applyPluginPayload(payload(true));
+await internals.applyPluginPayload(payload(false));
+assert.deepEqual(ours(), ['Two/p-mid'], 'a disabled plugin leaves the switcher');
+assert.equal(api.services.has('p.svc'), false);
+assert.equal(api.plugins.list()[0].enabled, false, 'but stays in the list');
+assert.deepEqual(pluginEvents, [['p-one', 'p-two'], ['p-two']], 'one event per real change');
+await internals.applyPluginPayload(payload(true));
+assert.equal(ours().length, 3, 'and comes back without a reload');
+
+console.log('Extension host tests passed: colormaps, stack mapping, events, readers, overlays, heat-map override, primitives, plugins');

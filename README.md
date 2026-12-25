@@ -24,6 +24,7 @@ Hierarchy-aware 3D viewer for IC layouts: open JSON, GDSII or OASIS files (and, 
 - Native Tk/OpenGL desktop client and a browser client (`public/`) that share the same colour palette; screenshots of the 3D view can be saved as PNG or copied to the clipboard (Linux: needs `wl-copy` or `xclip`).
 - Embeddable 3D preview for other Tk programs (polygons, vias and pins in; 3D with pin labels out): see [docs/EMBEDDING.md](docs/EMBEDDING.md).
 - Extension API for the browser client: other tools read the layout and layer stack, colour shapes by a value with a legend, add 3D overlays, labels, panels, buttons and analysis modes, and reach their own local backend through the server (`vl3d web --extension DIR`); see [docs/EXTENSION_API.md](docs/EXTENSION_API.md).
+- Plugins: install analysis plugins in a directory, switch them on and off in the viewer, and let several share one local backend; see [docs/PLUGINS.md](docs/PLUGINS.md).
 - *Analysis ▾ → Skin depth & magnetic field* (browser): finds inductors and transformers by name, or takes the ones you select; lists skin depth, t/δ and R_ac/R_dc per metal layer at a chosen frequency; shows a magnetostatic estimate of the field around the coils as 3D shells, a volume or a contour slice; and lists the modules, devices or nets inside a |B| keep-out threshold (CSV/JSON export). Currents can come from an excitation file. See [docs/EM_OVERLAY.md](docs/EM_OVERLAY.md) and [docs/EXCITATION.md](docs/EXCITATION.md).
 - Optional OA workflow: choose an OA library and open a cell directly (needs your own Cadence environment, see below).
 
@@ -93,6 +94,7 @@ OA libraries are opened read-only; results are cached under `$XDG_CACHE_HOME/vl3
 ./bin/vl3d gui [--no-oa] [--root PATH] [--config FILE]     # native client
 ./bin/vl3d web [--no-oa] [--host HOST] [--port PORT]        # browser client
 ./bin/vl3d web --extension examples/extension-hello          # browser client with an extension mounted
+./bin/vl3d web --plugins examples/plugins                    # with every plugin in a directory (docs/PLUGINS.md)
 python3 tools/import_stream_layout.py chip.gds --output chip.json --library STREAM --top TOP
 python3 tools/make_example_inductor.py [output.json]
 npm test                                                     # unit and integration tests (no EDA tools)

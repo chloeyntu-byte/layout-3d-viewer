@@ -1,5 +1,25 @@
 # Changelog
 
+## 1.3.0 (unreleased)
+
+### Added
+
+Plugins (`docs/PLUGINS.md`)
+- Plugin directories: `vl3d web --plugins DIR`, `VL3D_PLUGINS`, config `plugins` and `<data dir>/plugins`; every sub-directory with a `vl3d-extension.json` is a plugin. `--extension` works as before.
+- *Analysis ▾ → Manage plugins…*: switch plugins on and off without a reload, backend state with a restart button, settings pages, last errors, installation check, rescan. The *Analysis* menu groups modes by plugin.
+- `vl3d plugins list | enable | disable | doctor`.
+- `backend.service`: plugins that name the same service share one backend process, with `/api/services/<service>/…` for its root. New routes `/api/plugins` and `/api/plugins/doctor`; `/api/extensions` entries carry `enabled` and `backend`.
+- `examples/plugins/`: two plugins on one Python backend.
+
+Extension API (`docs/EXTENSION_API.md`)
+- `api.ui.kit`: virtual-scrolling table, form, tabs, progress, empty state, badge, number input, and `kit.css` for a plugin's own windows.
+- `api.overlay.shapeOpacity`, `api.overlay.points` (point clouds, linear or log) and `api.overlay.arrows`.
+- `api.plugins`, `api.ui.settings`, `api.backend.service` and the `plugins:changed` event.
+
+### Changed
+
+- An extension module's `deactivate()` is called when its plugin is switched off.
+
 ## 1.2.0 (2026-12-24)
 
 Mostly a browser-client release. Performance figures were measured with software rendering (no GPU) on synthetic
