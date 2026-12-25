@@ -19,6 +19,13 @@ function safeBBox(value) {
   };
 }
 
+// Boxes of a layout file are nearly always in order already: keeping them saves three objects per shape.
+function isBBox(value) {
+  const min = value?.min, max = value?.max;
+  return Array.isArray(min) && Array.isArray(max) && Number.isFinite(min[0]) && Number.isFinite(min[1])
+    && Number.isFinite(max[0]) && Number.isFinite(max[1]) && min[0] <= max[0] && min[1] <= max[1];
+}
+
 function bboxesTouch(first, second, tolerance = 0.002) {
   return first.min[0] <= second.max[0] + tolerance
     && first.max[0] >= second.min[0] - tolerance
@@ -200,7 +207,7 @@ function normalizeShape(shape, shapeIndex) {
   shape.hierPath = normalizedText(shape.hierPath);
   shape.layer = normalizedLayer(shape.layer);
   shape.net = normalizedText(shape.net);
-  shape.bbox = safeBBox(shape.bbox);
+  if (!isBBox(shape.bbox)) shape.bbox = safeBBox(shape.bbox);
   shape.netKey = scopedNetKey(shape.hierPath, shape.net);
 }
 
