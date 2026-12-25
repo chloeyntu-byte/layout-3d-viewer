@@ -15,17 +15,17 @@ const ORIGIN = {
   derived: ['derived', 'neutral', 'Computed from other values of the layer'],
   layout: ['drawn', 'neutral', 'Measured on the drawn cuts'],
 };
-const limit = (key, title, unit, help) => ({ key, title, unit, help, limit: true, scale: 1, width: 124 });
-const MATERIAL = { key: 'material', title: 'Material', width: 112, options: [['Cu', 'Copper'], ['Al', 'Aluminium'], ['Au', 'Gold'], ['W', 'Tungsten']] };
-const SHEET = { key: 'sheetResistanceOhmSq', title: 'Sheet R', unit: 'mΩ/□', scale: 1e-3, width: 136 };
-const THICKNESS = { key: 'thicknessUm', title: 'Thickness', unit: 'µm', scale: 1, width: 92, fixed: true };
+const limit = (key, title, unit, help) => ({ key, title, unit, help, limit: true, scale: 1, width: title === 'Average' ? 126 : 114 });
+const MATERIAL = { key: 'material', title: 'Material', width: 96, options: [['Cu', 'Copper'], ['Al', 'Aluminium'], ['Au', 'Gold'], ['W', 'Tungsten']] };
+const SHEET = { key: 'sheetResistanceOhmSq', title: 'Sheet R', unit: 'mΩ/□', scale: 1e-3, width: 124 };
+const THICKNESS = { key: 'thicknessUm', title: 't', unit: 'µm', scale: 1, width: 66, fixed: true, help: 'thickness; ≈ when the profile marks the stack as not calibrated' };
 const VIEWS = {
   metal: {
     title: 'Metals', roles: ['metal'], groupTitle: 'Thickness and material',
     fields: [
       THICKNESS, MATERIAL,
       { key: 'thickClass', title: 'Class', options: [['thick', 'Thick'], ['thin', 'Thin']], editorOnly: true },
-      { key: 'conductivitySPerM', title: 'Conductivity', unit: 'MS/m', scale: 1e6, width: 134 },
+      { key: 'conductivitySPerM', title: 'Conductivity', short: 'σ', unit: 'MS/m', scale: 1e6, width: 112, help: 'conductivity' },
       SHEET,
       limit('jAvgMaPerUm2', 'Average', 'mA/µm²', 'average (DC) current density limit, electromigration'),
       limit('jRmsMaPerUm2', 'RMS', 'mA/µm²', 'RMS current density limit, self-heating'),
@@ -36,7 +36,7 @@ const VIEWS = {
   cut: {
     title: 'Vias and contacts', roles: ['via', 'contact'], groupTitle: 'Kind',
     fields: [
-      { key: 'cutSizeUm', title: 'Cut size', unit: 'µm', width: 128, fixed: true },
+      { key: 'cutSizeUm', title: 'Cut size', unit: 'µm', width: 142, fixed: true },
       { ...MATERIAL, title: 'Fill' },
       { key: 'resistancePerCutOhm', title: 'R per cut', unit: 'Ω', scale: 1, width: 124 },
       limit('iAvgMaPerCut', 'Average', 'mA', 'average (DC) current limit of one cut'),
@@ -151,9 +151,9 @@ function createPanel(tech, subscribe) {
     const table = kit.table(container, {
       id: `technology-${id}`, label: `${spec.title} of the technology`, noun: 'layer', rowKey: 'name', search: false, exports: false, columnMenu: false,
       groupings: id === 'metal' || id === 'cut' ? [['group', spec.groupTitle]] : [], groupBy: id === 'metal' ? 'group' : '',
-      columns: [{ key: 'name', title: 'Layer', width: 104, grow: true, fixed: true },
+      columns: [{ key: 'name', title: 'Layer', width: 84, grow: true, fixed: true },
         ...spec.fields.filter((field) => !field.editorOnly).map((field) => ({
-          key: field.key, title: field.unit ? `${field.title}, ${field.unit}` : field.title, width: field.width, align: 'left', numeric: !field.options, help: field.help,
+          key: field.key, title: field.unit ? `${field.short || field.title}, ${field.unit}` : field.title, width: field.width, align: 'left', numeric: !field.options, help: field.help,
           render: (row) => cell(row, field), note: (row) => ORIGIN[row.layer.sources[field.key]]?.[2] || '',
         }))],
       rows: rowsOf(id),
@@ -206,7 +206,10 @@ function createPanel(tech, subscribe) {
       for (const field of fields) {
         const box = el('div', `tech-field${field.limit ? ' is-limit' : ''}`);
         box.dataset.field = field.key;
-        box.append(el('span', 'tech-field-label', field.title));
+        const origin = el('span', 'tech-origin');
+        const caption = el('div', 'tech-field-head', el('span', '', field.limit ? `${field.title} limit` : field.title));
+        caption.append(origin);
+        box.append(caption);
         let control;
         if (field.options) {
           control = el('select');
@@ -218,8 +221,6 @@ function createPanel(tech, subscribe) {
           control = kit.numberInput(box, { value: null, unit: field.unit, label: `${label} ${field.title}`, required: false, validate: aboveZero,
             onChange: (value) => setValue(field, value == null ? null : value * field.scale) });
         }
-        const origin = el('span', 'tech-origin');
-        box.append(origin);
         holder.append(box);
         updates.push(() => {
           const now = layers();
@@ -244,8 +245,8 @@ function createPanel(tech, subscribe) {
     };
     const editable = spec.fields.filter((field) => !field.fixed);
     const limits = editable.filter((field) => field.limit);
-    if (limits.length) form.append(el('h4', '', view === 'cut' ? 'Current limits of one cut' : 'Current density limits'), grid(limits, 'is-limits'));
-    form.append(el('h4', '', 'Electrical data'), grid(editable.filter((field) => !field.limit), ''));
+    if (limits.length) form.append(grid(limits, 'is-limits'));
+    form.append(grid(editable.filter((field) => !field.limit), ''));
     editor = { key, update: () => updates.forEach((update) => update()) };
     if (focused) form.querySelector(`[data-field="${focused}"] :is(input, select)`)?.focus();
   }

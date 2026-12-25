@@ -1865,12 +1865,12 @@ body[data-vl3d-style="studio"] .vl3d-dock, body[data-vl3d-style="studio"] .vl3d-
 .tech-editor-head { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 4px 20px; }
 .tech-editor-head h3 { margin: 0; font-size: 13px; }
 .tech-editor-head .vl3d-kit-form { flex: 0 1 420px; min-width: 260px; }
-.tech-editor h4 { margin: 8px 0 3px; color: var(--muted); font-size: 11px; font-weight: 650; }
-.tech-fields { display: grid; grid-template-columns: repeat(auto-fit, minmax(150px, 1fr)); gap: 6px 14px; }
+.tech-fields { margin-top: 6px; display: grid; grid-template-columns: repeat(auto-fit, minmax(150px, 1fr)); gap: 6px 14px; }
 .tech-field { display: grid; align-content: start; gap: 3px; min-width: 0; }
-.tech-field-label { color: var(--text); }
+.tech-field-head { display: flex; align-items: center; justify-content: space-between; gap: 6px; }
+.tech-field-head > span:first-child { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .tech-field input[type="text"], .tech-field select { width: 100%; min-width: 0; background: var(--surface); }
-.tech-origin { display: flex; flex-wrap: wrap; align-items: center; gap: 4px; min-height: 22px; }
+.tech-origin { display: flex; flex: none; align-items: center; gap: 4px; min-height: 22px; }
 .tech-origin .vl3d-kit-btn { min-width: 0; min-height: 20px; padding: 0 6px; font-size: 11px; }
 .tech-foot { display: flex; flex-wrap: wrap; align-items: center; justify-content: flex-end; gap: 6px; padding: 8px 14px; border-top: 1px solid var(--line); }
 .tech-status { flex: 1 1 200px; min-width: 0; margin: 0; color: var(--muted); line-height: 1.4; }
@@ -1885,6 +1885,7 @@ body[data-vl3d-style="studio"] .tech-panel { box-shadow: none; }
 .passives-status:empty, .passives-detail:empty, .passives-hidden:empty { display: none; }
 .passives-table .vl3d-kit-table { min-height: 0; }
 .passives-detail { display: grid; gap: 6px; }
+.passives-detail .vl3d-kit-field { grid-template-columns: 48px minmax(0, 1fr); }
 .passives-hidden p { display: flex; align-items: center; justify-content: space-between; gap: 8px; }
 .passives-actions { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; }
 .passives-actions .passives-target { flex: 1 1 100%; color: var(--text); }

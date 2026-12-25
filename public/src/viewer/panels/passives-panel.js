@@ -99,8 +99,8 @@ export function bindPassivesPanel() {
     const table = kit.table(list, {
       label: 'Inductors and transformers', noun: 'passive', rowKey: 'id', search: false, exports: false, columnMenu: false,
       columns: [
-        { key: 'label', title: 'Name', width: 96, grow: true, note: (passive) => passive.hierPath },
-        { key: 'kind', title: 'Kind', width: 84, format: (kind) => KINDS.find(([value]) => value === kind)[1] },
+        { key: 'label', title: 'Name', width: 76, grow: true, note: (passive) => passive.hierPath },
+        { key: 'kind', title: 'Kind', width: 100, format: (kind) => KINDS.find(([value]) => value === kind)[1] },
         { key: 'source', title: 'Found by', width: 76, note: (passive) => (passive.source === 'user' ? SOURCE.user[2] : `${SOURCE[passive.source][2]}: ${passive.matched}`),
           render: (passive) => kit.badge(SOURCE[passive.source][0], { kind: SOURCE[passive.source][1] }) },
       ],
@@ -153,7 +153,7 @@ export function bindPassivesPanel() {
   function showDetail(passive) {
     parts.selected = passive?.id ?? null;
     parts.detail.replaceChildren();
-    if (!passive) return;
+    if (!passive) { parts.table.clearSelection(); return; }
     parts.detail.append(el('strong', '', passive.label), el('p', '', describe(passive)));
     kit.form(parts.detail, { fields: [{ id: 'kind', type: 'segmented', label: 'Kind', value: passive.kind, options: KINDS }], onChange: ({ kind }) => setKind(passive, kind) });
     const row = el('div', 'passives-actions');
