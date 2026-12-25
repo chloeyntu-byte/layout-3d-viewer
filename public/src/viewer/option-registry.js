@@ -18,13 +18,17 @@ const NOTICE_KEY = 'vl3d.viewOptions.lowResourceNotice.v1';
 export const on = {};
 // Work owned by enabled features, run by the render loop only while registered (sorted by order):
 //   preHooks     right before the main scene render, colours not yet uploaded (software geometry);
-//   sceneHooks   after the main scene render (extra passes: section ghost, selection outline);
+//   sceneHooks   after the main scene render (extra passes: section ghost, selection outline). A hook
+//                with a `cached` function can repeat its pass on a cached still frame (options/base-cache.js);
+//                one without makes every frame a full one while it is registered;
 //   overlayHooks after the 2D overlays, with `cameraMoved` (minimap);
 //   prepareHooks  after a load and after every resize (idle-time preparation, e.g. the outline target).
 export const preHooks = [];
 export const sceneHooks = [];
 export const overlayHooks = [];
 export const prepareHooks = [];
+// Replaces the main scene render, its preHooks and sceneHooks when it returns true (options/base-cache.js).
+export const mainPass = { run: null };
 // Plain-key handlers owned by enabled features (KeyboardEvent.code -> handler(event) returning true
 // when handled); the viewer's single window keydown listener consults this table.
 export const keyHandlers = new Map();
@@ -229,9 +233,9 @@ export const viewOptionsApi = Object.freeze({
 });
 
 // ---- hooks and keys --------------------------------------------------------------------------------
-export function addHook(list, id, order, run) {
+export function addHook(list, id, order, run, cached = null) {
   removeHook(list, id);
-  list.push({ id, order, run });
+  list.push({ id, order, run, cached });
   list.sort((first, second) => first.order - second.order);
 }
 export function removeHook(list, id) {

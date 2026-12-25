@@ -17,3 +17,4 @@ import './explode.js';
 import './bookmarks.js';
 import './rendering.js';
 import './screen-lod.js';
+import './base-cache.js';

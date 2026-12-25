@@ -18,6 +18,7 @@ import { updateAllColors } from '../colors.js';
 let enabled = false;
 let outlineTarget = null;
 let outlineQuad = null;
+let maskReady = ''; // what outlineTarget holds: '' unknown, 'drawn' the current mask, 'empty' nothing was flagged
 const outlineSize = new THREE.Vector2();
 const outlineClear = new THREE.Color();
 
@@ -79,10 +80,10 @@ function renderSelectionOutline() {
     if (!batch.mesh) continue;
     if (!batch.outlineCount) { if (batch.mesh.visible) { batch.mesh.visible = false; hidden.push(batch.mesh); } } else flagged += 1;
   }
+  maskReady = flagged ? 'drawn' : 'empty';
   if (!flagged) { for (const object of hidden) object.visible = true; return; }
   renderer.getClearColor(outlineClear);
   const clearAlpha = renderer.getClearAlpha();
-  const autoClear = renderer.autoClear;
   outlineUniforms.maskPass.value = 1;
   try {
     renderer.setRenderTarget(outlineTarget);
@@ -96,6 +97,20 @@ function renderSelectionOutline() {
     renderer.setClearColor(outlineClear, clearAlpha);
     for (const object of hidden) object.visible = true;
   }
+  drawOutline(width, height);
+  S.lastOutlineMs = performance.now() - startedAt;
+}
+
+// The mask only depends on the camera and the flags, which a cached still frame (base-cache.js) has
+// checked: such a frame draws the outline from the mask of the frame before.
+function repeatOutline() {
+  if (!outlineWanted() || maskReady === 'empty') return;
+  if (maskReady !== 'drawn') { renderSelectionOutline(); return; }
+  drawOutline(outlineTarget.width, outlineTarget.height);
+}
+
+function drawOutline(width, height) {
+  const autoClear = renderer.autoClear;
   const quad = outlineMaterial();
   const ratio = renderer.getPixelRatio();
   quad.material.uniforms.tMask.value = outlineTarget.texture;
@@ -103,7 +118,6 @@ function renderSelectionOutline() {
   quad.material.uniforms.lineColor.value.set(themeSelect?.value === 'light' ? 0x1b2430 : 0xfff6d5);
   renderer.autoClear = false;
   try { renderer.render(quad.scene, quad.camera); } finally { renderer.autoClear = autoClear; }
-  S.lastOutlineMs = performance.now() - startedAt;
 }
 
 // Compiles the outline shader and allocates its target in idle time after a load, so the first
@@ -133,6 +147,7 @@ function scheduleOutlineWarmup() {
     const width = Math.max(1, Math.round(outlineSize.x)), height = Math.max(1, Math.round(outlineSize.y));
     const fresh = !outlineTarget || outlineTarget.width !== width || outlineTarget.height !== height || !outlineQuad.warmed;
     if (!fresh) return;
+    maskReady = '';
     if (!outlineTarget) outlineTarget = new THREE.WebGLRenderTarget(width, height, { depthBuffer: true });
     else if (outlineTarget.width !== width || outlineTarget.height !== height) outlineTarget.setSize(width, height);
     quad.material.uniforms.tMask.value = outlineTarget.texture;
@@ -166,6 +181,7 @@ function scheduleOutlineWarmup() {
 
 function disposeOutline() {
   cancelWarmup();
+  maskReady = '';
   outlineTarget?.dispose();
   outlineTarget = null;
   if (outlineQuad) {
@@ -185,7 +201,7 @@ defineOption({
   presets: { low: false },
   enable() {
     enabled = true;
-    addHook(sceneHooks, 'outline', 20, renderSelectionOutline);
+    addHook(sceneHooks, 'outline', 20, renderSelectionOutline, repeatOutline);
     addHook(prepareHooks, 'outline', 20, scheduleOutlineWarmup);
     if (S.currentData) { S.forceFullColorRefresh = true; updateAllColors(); scheduleOutlineWarmup(); }
   },

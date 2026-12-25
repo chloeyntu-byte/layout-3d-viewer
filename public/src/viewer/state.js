@@ -82,6 +82,11 @@ export const S = {
   lastPerformanceUiAt: 0,
   lastAutoRotateAt: 0,
   renderSerial: 0,
+  // What the requested frame changes (requestRender's scope) and how the last one was drawn
+  // (options/base-cache.js: { path: 'direct'|'base'|'cached', reason, focus, ms }; null without the option).
+  frameBase: true,
+  frameColors: false,
+  lastFrame: null,
   fastDraftLayerCount: 0,
   lastHierarchyRows: [],
   layerTransformFrame: null,
@@ -154,6 +159,9 @@ export const S = {
   // api.overlay.shapeOpacity: Uint8Array of transparency per shape (0 = opaque … 255 = hidden) or null, and the shapes in it.
   shapeTransparency: null,
   transparentShapeIndices: null,
+  // extension-host hook: shape indices declared by api.overlay.focus(), by owner and name.
+  focusShapes: new Map(),
+  focusSerial: 0,
   extensionHooks: undefined,
 };
 

@@ -8,7 +8,7 @@ import { controls } from './controls.js';
 import { beginFastMode, endFastModeSoon } from './motion.js';
 import { attitudeContext, axisContext, drawAttitudeOverlay, drawScaleOverlay } from './overlays-2d.js';
 import { uploadPendingColors } from './colors.js';
-import { overlayHooks, preHooks, prepareHooks, sceneHooks } from './option-registry.js';
+import { mainPass, overlayHooks, preHooks, prepareHooks, sceneHooks } from './option-registry.js';
 
 // While moving: at most 1x. At rest: supersample a little (also on 1x screens) within a pixel
 // budget, which is the cheapest anti-aliasing for thin edges because it costs one frame, not every frame.
@@ -45,11 +45,25 @@ export function updateCameraClipping() {
   }
 }
 
-export function requestRender() {
+// `scope` says what changed when it is less than everything: 'overlay' = only objects of extension
+// overlay groups or screen labels, 'colors' = only record colours. Any other call may have changed the
+// whole picture, so a cached still frame (options/base-cache.js) is not reused.
+export function requestRender(scope) {
+  if (scope === 'colors') S.frameColors = true; else if (scope !== 'overlay') S.frameBase = true;
   S.pickCache = null; // anything that re-renders may change what is under the cursor
   if (S.renderPending) return;
   S.renderPending = true;
   requestAnimationFrame(renderFrame);
+}
+
+function drawScene() {
+  for (let index = 0; index < preHooks.length; index += 1) preHooks[index].run();
+  uploadPendingColors();
+  renderer.render(scene, camera);
+  S.lastRenderCalls = renderer.info.render.calls;
+  S.lastRenderTriangles = renderer.info.render.triangles;
+  // Extra passes of enabled view options (section ghost, selection outline); none when they are off.
+  for (let index = 0; index < sceneHooks.length; index += 1) sceneHooks[index].run();
 }
 
 function renderFrame() {
@@ -68,13 +82,9 @@ function renderFrame() {
     if (S.fastMode) endFastModeSoon(180);
   }
   S.extensionHooks.beforeRender(S.fastMode); // extension-host hook: hides opted-in overlay groups in fast mode
-  for (let index = 0; index < preHooks.length; index += 1) preHooks[index].run();
-  uploadPendingColors();
-  renderer.render(scene, camera);
-  S.lastRenderCalls = renderer.info.render.calls;
-  S.lastRenderTriangles = renderer.info.render.triangles;
-  // Extra passes of enabled view options (section ghost, selection outline); none when they are off.
-  for (let index = 0; index < sceneHooks.length; index += 1) sceneHooks[index].run();
+  const baseDirty = S.frameBase, colorsTouched = S.frameColors;
+  S.frameBase = S.frameColors = false;
+  if (!mainPass.run || !mainPass.run(baseDirty, colorsTouched)) drawScene();
   // The 2D overlays depend only on the camera, the viewport and the theme: skip them on frames that
   // re-render for other reasons (selection, colours, visibility).
   const cameraMoved = overlayNeedsRedraw();

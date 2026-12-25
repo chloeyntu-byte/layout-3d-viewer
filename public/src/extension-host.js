@@ -24,6 +24,7 @@ const EVENT_TYPES = new Set([
   'layers:changed', 'view:changed', 'camera:changed', 'camera:motion',
   'mode:changed', 'excitation:changed', 'view:option',
   'plugins:changed', // engine-platform
+  'layout:reloaded', // [engine-render]
 ]);
 // Overlays draw after the layout (three.js sorts by the nearest Group's renderOrder first), so
 // transparent extension materials with depthTest:true / depthWrite:false are occluded by metal.
@@ -545,7 +546,9 @@ function cameraFlyTo(target = {}, options = {}) {
   if (!bridge || !viewData()) return;
   const bounds = bridge.bounds();
   const bbox = target.bbox || { min: [bounds.minX, bounds.minY], max: [bounds.maxX, bounds.maxY] };
-  bridge.focusBBox(paddedBBox(bbox, options.padding), { animate: options.animate !== false });
+  // [engine-render] with zUm the view turns around that height; without it around the middle of the stack.
+  const targetY = target.zUm != null && Number.isFinite(Number(target.zUm)) ? toWorld(0, 0, Number(target.zUm)).y : undefined;
+  bridge.focusBBox(paddedBBox(bbox, options.padding), { animate: options.animate !== false, targetY });
 }
 
 // ---- overlays ------------------------------------------------------------------------------------
@@ -908,6 +911,26 @@ function arrowField(owner, name, data = {}, initial = {}) {
     remove() { if (live()) { removeGroup(key); setLegend(owner, name, null); requestRender(); } },
   });
 }
+
+// ---- [engine-render] focused shapes --------------------------------------------------------------
+// overlay.focus(): the shapes an analysis is about to recolour again and again (time scrub, metric
+// switch). The viewer keeps the rest of the layout as a finished picture and redraws only these.
+function setFocus(owner, name, input) {
+  const key = scopedKey(owner, name);
+  if (!input) { bridge?.setFocusShapes?.(key, null); return null; }
+  const count = shapeCount();
+  const apply = (indices) => bridge?.setFocusShapes?.(key, [...(indices || [])].filter((index) => Number.isInteger(index) && index >= 0 && index < count));
+  if (!count) return null;
+  apply(input.indices);
+  let live = true;
+  const remove = () => { if (live) { live = false; bridge?.setFocusShapes?.(key, null); } };
+  focusRemovers.add(remove);
+  trackForMode(owner, 'unsubscribe', remove); // the host forgets it when the mode ends
+  return Object.freeze({ update(patch = {}) { if (live && patch.indices) apply(patch.indices); }, remove });
+}
+const focusRemovers = new Set();
+function clearFocus() { for (const remove of focusRemovers) remove(); focusRemovers.clear(); }
+// ---- [/engine-render] ------------------------------------------------------------------------------
 
 // ---- screen-space labels -----------------------------------------------------------------------
 
@@ -1416,6 +1439,7 @@ function createApi(owner, descriptor = {}) {
       points: (name, data, options) => pointCloud(owner, name, data, options),
       arrows: (name, data, options) => arrowField(owner, name, data, options),
       // ---- /engine-platform ----
+      focus: (name, input) => setFocus(owner, name, input), // [engine-render]
       shapeLayer: () => (shapeLayer ? { owner: shapeLayer.owner, name: shapeLayer.name, count: shapeLayer.count } : null),
       label: (name, options) => setLabel(owner, name, options),
       legend: (name, spec) => { setLegend(owner, name, spec || null); },
@@ -1810,6 +1834,7 @@ function registerMode(owner, spec = {}) {
     description: spec.description ? entry.description : existing.description, order: spec.order != null ? entry.order : existing.order,
     requires: spec.requires ? entry.requires : existing.requires, declared: true } : entry;
   merged.impl = { activate: spec.activate, deactivate: typeof spec.deactivate === 'function' ? spec.deactivate : () => {} };
+  if (typeof spec.capture === 'function') merged.impl.capture = spec.capture; // [engine-render]
   merged.failed = '';
   modeEntries.set(entry.id, merged);
   renderModeSwitcher();
@@ -2028,7 +2053,7 @@ function onLayoutCleared() {
   if (!layoutPresent) return;
   // An active mode is stopped for the old layout and re-activated with the same params for the new one.
   if (activeMode) {
-    const params = activeMode.params;
+    const params = modeParamsNow(activeMode); // [engine-render]
     const id = deactivateModeNow();
     pendingReactivate = { id, params };
     emit('mode:changed', { id: null, previous: id });
@@ -2038,6 +2063,7 @@ function onLayoutCleared() {
   lastSelection = null;
   clearShapeLayer(false);
   if (opacityLayers.size) { opacityLayers.clear(); bridge?.setShapeTransparency?.(null, null); }
+  clearFocus(); // [engine-render]
   for (const [key, entry] of [...overlayGroups]) if (!entry.persist) removeGroup(key);
   for (const key of [...labels.keys()]) removeLabel(key);
   for (const legend of [...legends.values()]) setLegend(legend.owner, legend.name, null);
@@ -2061,6 +2087,20 @@ function onLayoutLoaded() {
     if (entry && modeAvailability(entry).available) activateMode(id, params).catch((error) => warn(`mode ${id} could not be re-activated`, error));
   }
   maybeDeepLink();
+}
+
+// [engine-render] The file of the opened layout changed and its new content is on screen, with view and
+// selection as before. Follows 'layout:loaded', after the active mode was activated again.
+function onLayoutReloaded(details) {
+  enqueueMode(async () => {
+    const changed = details?.changed || {};
+    emit('layout:reloaded', () => ({ info: layoutInfo(), changed: { cells: [...(changed.cells || [])], layers: [...(changed.layers || [])] } }));
+  });
+}
+// [engine-render] A mode may say with which parameters it wants to be activated again after a reload.
+function modeParamsNow(activation) {
+  const current = safely(`mode ${activation.id} capture()`, () => activation.entry.impl?.capture?.());
+  return current && typeof current === 'object' ? { ...activation.params, ...current } : activation.params;
 }
 
 function onInspector() {
@@ -2217,6 +2257,7 @@ function onMotion(isMoving) {
 const hooks = Object.freeze({
   layoutCleared: onLayoutCleared,
   layoutLoaded: onLayoutLoaded,
+  layoutReloaded: onLayoutReloaded, // [engine-render]
   inspectorUpdated: onInspector,
   layersChanged: () => emitCoalesced('layers:changed'),
   viewChanged: onViewChanged,

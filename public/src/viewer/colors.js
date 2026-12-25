@@ -181,7 +181,7 @@ function markColorDirty(batch, which, start, end) {
   S.pendingColorUploads.add(batch);
 }
 
-function writeBatchSlot(batch, slot, fill, edge, flag = -1) {
+export function writeBatchSlot(batch, slot, fill, edge, flag = -1) {
   const fillArray = batch.fill?.array;
   const edgeArray = batch.edge?.array;
   if (flag >= 0 && batch.flagArray) {
@@ -358,7 +358,8 @@ function collectEmphasizedRecords() {
   return records;
 }
 
-export function updateAllColors() {
+// `scope` = 'colors' when the caller changed nothing but record colours (see requestRender).
+export function updateAllColors(scope) {
   const startedAt = performance.now();
   recordColorMemo.batch = null; // theme, palette and selection colours may have changed
   // Base mode (plain / x-ray / focus fade) decides the colour of everything not emphasised. When it
@@ -397,7 +398,7 @@ export function updateAllColors() {
   const sectionAuto = byId('sectionAutoBtn');
   if (sectionAuto) sectionAuto.disabled = !(S.selectedNetKeys.size || S.selectedPhysicalShapeIndices.size || S.selectedRenderRecord || S.selectedHierarchyPaths.size);
   S.lastColorUpdateMs = performance.now() - startedAt;
-  app.requestRender();
+  app.requestRender(scope);
 }
 
 export function updateMaterialState() {

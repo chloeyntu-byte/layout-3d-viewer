@@ -28,7 +28,7 @@ function usage() {
   --screenshots <dir>  Save a fitted-view and a net-selected screenshot per run
   --viewport WxH       Browser viewport (default 1280x800)
   --load-timeout <s>   Per-layout load timeout (default 900)
-  --skip <list>        Comma list of phases to skip: motion,net,module,xray,layer,zscale,pick
+  --skip <list>        Comma list of phases to skip: motion,net,module,xray,layer,zscale,pick,focus
   --query <params>     Extra URL query for the following --root (e.g. viewOptions=off), repeatable per root
   --quality <value>    Set the viewer's #qualitySelect after loading (e.g. performance: no idle
                        supersampling; keeps software-rendered runs short without changing CPU work)
@@ -394,6 +394,32 @@ async function measure(entry, layoutKey, options, browserPath, run) {
         return 0;
       }));
     }
+    if (!options.skip.has('focus')) {
+      // Recolouring a few hundred shapes in the middle of the view on a resting camera: wall clock
+      // including the rasteriser (a read-back waits for it), and the same change as a full frame.
+      Object.assign(result, await page.evaluate(async () => {
+        const api = window.VL3D, views = window.__VL3D_VIEW_OPTIONS;
+        if (!api?.overlay?.shapeScalars) return {};
+        const gl = document.querySelector('#scene').getContext('webgl2'), pixel = new Uint8Array(4);
+        const shapes = api.layout.viewData().shapes, { minX, minY, maxX, maxY } = api.layout.info().bounds;
+        const distance = (shape) => Math.hypot(shape.bbox.min[0] - (minX + maxX) / 2, shape.bbox.min[1] - (minY + maxY) / 2);
+        const indices = shapes.map((shape, index) => [index, distance(shape)]).sort((a, b) => a[1] - b[1]).slice(0, 500).map((item) => item[0]);
+        const update = (phase) => new Promise((done) => {
+          const started = performance.now();
+          api.overlay.shapeScalars('bench', { indices, values: indices.map((_, i) => Math.sin(i + phase)) }, { min: -1, max: 1 });
+          requestAnimationFrame(() => { gl.readPixels(0, 0, 1, 1, gl.RGBA, gl.UNSIGNED_BYTE, pixel); done(performance.now() - started); });
+        });
+        const middle = (list) => list.sort((a, b) => a - b)[list.length >> 1];
+        const series = async () => { await update(0); const times = []; for (let i = 1; i <= 5; i += 1) times.push(await update(i)); return middle(times); };
+        const out = { focusShapes: indices.length, focusUpdateMs: await series(), focusPath: window.__VL3D_PERF?.frame?.path || 'direct' };
+        const option = views?.list?.().find((entry) => entry.id === 'render.base-cache');
+        if (option) { views.set(option.id, 'off'); out.focusFullFrameMs = await series(); views.set(option.id, option.value); } else out.focusFullFrameMs = out.focusUpdateMs;
+        api.overlay.clearShapes('bench');
+        for (const key of ['focusUpdateMs', 'focusFullFrameMs']) out[key] = Math.round(out[key] * 10) / 10;
+        return out;
+      }));
+      await waitIdle(page, 0);
+    }
     if (!options.skip.has('pick')) {
       const pick = await page.evaluate(({ width, height, left, top }) => {
         if (typeof window.__VL3D_PICK !== 'function') return null;
@@ -482,7 +508,7 @@ async function measure(entry, layoutKey, options, browserPath, run) {
 
 const SUMMARY_KEYS = ['loadMs', 'readMs', 'fetchMs', 'jsonParseMs', 'buildMs', 'longestTaskMs', 'firstFrameMs', 'drawCalls', 'triangles', 'glBuffers',
   'glBufferMB', 'jsHeapMB', 'stillFrameMs', 'motionFrameMs', 'motionFirstFrameMs', 'motionDrawCalls', 'motionRestoreMs',
-  'netSelectMs', 'xrayOnMs', 'clearSelectionMs', 'moduleSelectMs', 'pickMs', 'hoverMs', 'layerToggleMs', 'zScaleInputMs',
+  'netSelectMs', 'xrayOnMs', 'clearSelectionMs', 'moduleSelectMs', 'focusUpdateMs', 'focusFullFrameMs', 'pickMs', 'hoverMs', 'layerToggleMs', 'zScaleInputMs',
   'zScaleFrameMs', 'zScaleCommitMs', 'listenersAfterLoad', 'listenersEnd'];
 
 function summarize(results) {

@@ -190,7 +190,9 @@ function detach(batch) {
   batch.mesh.material.vertexColors = false;
   batch.mesh.material.needsUpdate = true;
   // The originals were not uploaded while they were not drawn: send their arrays once.
-  for (const attribute of [batch.fill, batch.edge, batch.flag]) if (attribute) { attribute.clearUpdateRanges(); attribute.needsUpdate = true; }
+  // (Through the pending list: a partial range waiting there would otherwise replace the full one.)
+  for (const [attribute, range] of [[batch.fill, batch.fillDirty], [batch.edge, batch.edgeDirty], [batch.flag, batch.flagDirty]]) if (attribute) { range[0] = 0; range[1] = attribute.array.length; }
+  S.pendingColorUploads.add(batch);
 }
 
 function ensureLines(batch, tile) {

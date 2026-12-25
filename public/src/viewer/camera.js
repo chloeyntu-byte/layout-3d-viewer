@@ -44,7 +44,7 @@ export function focusLayoutBBox(bbox, options = {}) {
   const center = boxCenter(bbox), size = boxSize(bbox);
   const localHeight = options.pinLayer ? layerVisualHeight(options.pinLayer) : stackHeight();
   const radius = Math.max(Math.hypot(size.x, size.y, localHeight) / 2, S.currentBounds.radius * (options.pinLayer ? 0.07 : 0.001), 0.001);
-  const targetY = options.pinLayer ? layerBaseY(options.pinLayer) + localHeight * 0.5 : stackHeight() * 0.5;
+  const targetY = Number.isFinite(options.targetY) ? options.targetY : options.pinLayer ? layerBaseY(options.pinLayer) + localHeight * 0.5 : stackHeight() * 0.5;
   const target = new THREE.Vector3(worldX(center.x), targetY, worldZ(center.y));
   const halfVertical = THREE.MathUtils.degToRad(camera.fov / 2);
   const halfHorizontal = Math.atan(Math.tan(halfVertical) * Math.max(camera.aspect, 0.01));

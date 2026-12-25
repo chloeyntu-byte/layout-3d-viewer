@@ -17,6 +17,8 @@ import { physicalMode } from './selection.js';
 window.__VL3D_PERF = {
   get load() { return { ...loadPhases }; },
   get find() { return { lastSearchMs: S.lastFindMs, lastOutlineMs: S.lastOutlineMs, ...S.frameTail }; },
+  // How the last frame was drawn (view option render.base-cache); null while that option is off.
+  get frame() { return S.lastFrame ? { ...S.lastFrame } : null; },
   renderer() {
     return { calls: renderer.info.render.calls, triangles: renderer.info.render.triangles, geometries: renderer.info.memory.geometries,
       textures: renderer.info.memory.textures, programs: renderer.info.programs?.length || 0,

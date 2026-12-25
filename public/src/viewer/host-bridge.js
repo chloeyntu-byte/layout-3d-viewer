@@ -67,14 +67,21 @@ S.extensionHooks = attachViewer({
     S.shapeColorOverride = override;
     S.shapeOverrideIndices = override && indices ? indices : null;
     S.forceFullColorRefresh = true;
-    if (refresh && S.currentData) updateAllColors();
+    if (refresh && S.currentData) updateAllColors('colors');
   },
   // engine-platform: transparency per shape (0 opaque … 255 hidden) and the shapes it touches; null restores.
   setShapeTransparency: (levels, indices) => setShapeTransparency(levels, indices),
   // Grid-indexed nearest visible shape under a client position (see pickRecordAt), with the world
   // hit point so the host can convert it with its own fromWorld().
   pickAt: (clientX, clientY) => pickRecordAt(clientX, clientY),
-  requestRender: () => requestRender(),
+  // Overlay groups, labels and legends are all the host draws itself (see requestRender's scope).
+  requestRender: () => requestRender('overlay'),
+  // api.overlay.focus: shapes about to be recoloured repeatedly (options/base-cache.js); null forgets them.
+  setFocusShapes: (key, indices) => {
+    if (indices) S.focusShapes.set(key, Uint32Array.from(indices)); else if (!S.focusShapes.delete(key)) return;
+    S.focusSerial += 1;
+    requestRender('overlay');
+  },
   // Re-size the renderer and camera to #viewport now (the host calls it when a dock opens or is dragged).
   resize: () => resizeRenderer(),
   // Where the host puts the "Analysis" mode switcher: the view toolbar.
