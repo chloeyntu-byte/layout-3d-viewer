@@ -265,6 +265,7 @@ try {
   await bare.route('**/api/extensions', (route) => route.fulfill({ json: { apiVersion: 1, extensions: [], rejected: [] } }));
   await bare.route('**/api/plugins', (route) => route.fulfill({ json: { apiVersion: 1, extensions: [], rejected: [], shadowed: [], directories: [{ path: '/data/plugins', source: 'default', default: true, exists: false }] } }));
   await bare.goto(`http://127.0.0.1:${port}/public/?theme=dark&style=studio`);
+  await bare.waitForFunction(() => window.VL3D);
   await bare.evaluate(() => window.VL3D.ready);
   await bare.evaluate(() => window.VL3D.plugins.open());
   assert.match(await bare.locator('#vl3dPluginsDialog').textContent(), /No plugins installed[\s\S]*Copy or link[\s\S]*\/data\/plugins/);
