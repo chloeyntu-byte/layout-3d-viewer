@@ -1,0 +1,470 @@
+// Engine service `api.passives` (docs/EXTENSION_API.md, "Passives"): which modules of the layout are
+// inductors or transformers, their windings, ports, taps and shields. Recognition is by name and by the
+// user's list, never by geometry. Nothing runs until somebody asks: no listener, worker or index exists
+// before the first call, and containing() answers a miss from the shape's own hierarchy path.
+// No DOM and no viewer imports: everything comes in through `host`, so it is testable in node.
+import { shapeFootprints } from '../geometry.js';
+import { createShapePacker, isMetalLayer, isViaLayer, pinsForShapes, unionBBox } from '../passives-geometry.js';
+import {
+  DEFAULT_PATTERNS, PASSIVE_KINDS, moduleIndexOf, normalizePatterns, parsePatterns, passiveModuleOf,
+  passiveModules, unpackShields, windingOf, windingsFromPacked,
+} from '../passives-model.js';
+
+const SLICE_MS = 12;             // main-thread work between two yields
+const INLINE_INSTANCES = 2000;   // instance lists up to this size are matched in the page
+const WORKER_IDLE_MS = 10000;
+const abortError = () => Object.assign(new Error('aborted'), { name: 'AbortError', cancelled: true });
+const usageError = (message) => Object.assign(new Error(message), { code: 'VL3D-E9003' });
+const upper = (value) => String(value || '').trim().toUpperCase();
+
+// Yields to the event loop with a message task (timers are clamped to 4 ms).
+function nextTask() {
+  return new Promise((resolve) => {
+    if (typeof MessageChannel === 'undefined') { setTimeout(resolve, 0); return; }
+    const { port1, port2 } = new MessageChannel();
+    port1.onmessage = () => { port1.close(); resolve(); };
+    port2.postMessage(0);
+  });
+}
+
+function slicer(signal) {
+  let start = performance.now();
+  return async () => {
+    if (performance.now() - start < SLICE_MS) return;
+    await nextTask();
+    if (signal.aborted) throw abortError();
+    start = performance.now();
+  };
+}
+
+function abortable(promise, signal) {
+  if (!signal) return promise;
+  if (signal.aborted) return Promise.reject(abortError());
+  return new Promise((resolve, reject) => {
+    const stop = () => reject(abortError());
+    signal.addEventListener('abort', stop, { once: true });
+    promise.then(resolve, reject).finally(() => signal.removeEventListener('abort', stop));
+  });
+}
+
+// Work several callers wait for. It is cancelled when every caller that joined has aborted.
+class SharedJob {
+  constructor(run) {
+    this.controller = new AbortController();
+    this.waiters = 0;
+    this.listeners = new Set();
+    this.promise = Promise.resolve().then(() => run(this.controller.signal, (progress) => {
+      for (const listener of this.listeners) { try { listener(progress); } catch { /* the caller's problem */ } }
+    }));
+    this.promise.catch(() => {});
+  }
+
+  async join({ signal, onProgress } = {}) {
+    this.waiters += 1;
+    if (onProgress) this.listeners.add(onProgress);
+    try {
+      return await abortable(this.promise, signal);
+    } finally {
+      this.waiters -= 1;
+      if (onProgress) this.listeners.delete(onProgress);
+      if (!this.waiters && signal?.aborted) this.controller.abort();
+    }
+  }
+}
+
+// The worker, with an in-page fallback (no Worker, blocked module workers, file:// pages).
+class Client {
+  constructor() { this.worker = null; this.pending = new Map(); this.job = 0; this.usable = typeof Worker !== 'undefined'; this.idle = null; }
+
+  start() {
+    if (!this.usable) return null;
+    if (!this.worker) {
+      try {
+        this.worker = new Worker(new URL('../passives-worker.js', import.meta.url), { type: 'module' });
+        this.worker.onmessage = ({ data }) => this.receive(data);
+        this.worker.onerror = () => { this.usable = false; this.stop(new Error('the passives worker could not be started')); };
+      } catch { this.usable = false; this.worker = null; }
+    }
+    return this.worker;
+  }
+
+  receive(message) {
+    const entry = this.pending.get(message.job);
+    if (!entry) return;
+    if (message.type === 'progress') { entry.onProgress?.(message.fraction); return; }
+    this.pending.delete(message.job);
+    if (message.type === 'error') entry.reject(new Error(message.message)); else entry.resolve(message.result);
+    if (!this.pending.size) this.idle = setTimeout(() => { if (!this.pending.size) this.stop(); }, WORKER_IDLE_MS);
+  }
+
+  stop(error = abortError()) {
+    clearTimeout(this.idle);
+    this.worker?.terminate();
+    this.worker = null;
+    for (const entry of this.pending.values()) entry.reject(error);
+    this.pending.clear();
+  }
+
+  // makeInput() (may be async) is called once per attempt: its buffers are transferred to the worker.
+  async run(type, makeInput, { signal, transfer = () => [], onProgress } = {}) {
+    clearTimeout(this.idle);
+    if (this.start()) {
+      const input = await makeInput();
+      const worker = this.start(); // may have been stopped meanwhile
+      if (signal?.aborted) throw abortError();
+      const job = ++this.job;
+      const answer = new Promise((resolve, reject) => { this.pending.set(job, { resolve, reject, onProgress }); });
+      worker?.postMessage({ type, job, input }, transfer(input));
+      if (!worker) this.receive({ job, type: 'error', message: 'no worker' });
+      try {
+        return await abortable(answer, signal);
+      } catch (error) {
+        this.pending.delete(job);
+        if (signal?.aborted && !this.pending.size) this.stop();
+        if (signal?.aborted || error.cancelled || this.usable) throw error;
+      }
+    }
+    await nextTask();
+    if (signal?.aborted) throw abortError();
+    const input = await makeInput();
+    return type === 'match' ? passiveModules(input) : windingsFromPacked(input, onProgress);
+  }
+}
+
+// Fingerprint of the marked shapes: a stored conductor is ignored (and reported as
+// stale) when its shape numbers now mean other shapes, because the layout file was regenerated.
+function shapesCheck(shapes) {
+  let hash = 5381;
+  for (const shape of shapes) {
+    const box = shape.bbox;
+    const text = `${upper(shape.layer)}|${[...(box?.min || []), ...(box?.max || [])].map((v) => Math.round(v * 1000)).join()}`;
+    for (let i = 0; i < text.length; i += 1) hash = (Math.imul(hash, 33) ^ text.charCodeAt(i)) >>> 0;
+  }
+  return `${shapes.length}:${hash.toString(36)}`;
+}
+
+// host: { layoutKey(), data(), index(), layers(), pins(), extras(), storage: { get(key), set(key, value) }, emit(type, payload) }
+//   data()   viewer layout ({ cell, shapes, instances, deviceScopes }) or null      index()  public/src/model.js index
+//   layers() api.stack.layers()                                                     pins()   api.layout.pins()
+export function createPassivesService(host) {
+  const client = new Client();
+  let state = null; // everything cached for one loaded layout
+
+  function current() {
+    const data = host.data();
+    if (!data) { clear(); return null; }
+    if (state?.data !== data) { clear(); state = { data, jobs: new Map(), list: null, scopes: null, stack: null }; }
+    return state;
+  }
+
+  function clear() {
+    if (!state) return;
+    const { list, jobs } = state;
+    state = null;
+    list?.controller.abort();
+    for (const job of jobs.values()) job.controller.abort();
+    client.stop();
+  }
+
+  // ---- settings: words (all layouts) and the user's list (per layout key) -------------------------------
+
+  const userKey = () => `user:${host.layoutKey()}`;
+  const storedList = () => { const list = host.storage.get(userKey()); return Array.isArray(list) ? list : []; };
+  const itemId = (item) => (item.type === 'shapes' ? `shapes:${item.shapeIndices[0]}:${item.shapeIndices.length}`
+    : `${item.type === 'exclude' ? 'exclude:' : ''}${item.hierPath || rootPath()}`);
+  const rootPath = () => host.index()?.rootPath || String(current()?.data.cell || '');
+  const canonical = (path) => { const p = String(path ?? ''); return p === rootPath() ? '' : p; };
+
+  function patternsInfo() {
+    const own = host.storage.get('patterns');
+    if (own && typeof own === 'object') return { ...normalizePatterns(own), source: 'user' };
+    const profile = host.extras()?.passivePatterns;
+    if (typeof profile === 'string' && profile.trim()) return { ...parsePatterns(profile), source: 'profile' };
+    if (profile && typeof profile === 'object') return { ...normalizePatterns(profile), source: 'profile' };
+    return { ...normalizePatterns(DEFAULT_PATTERNS), source: 'default' };
+  }
+
+  function changed(reason) {
+    if (state) { state.list?.controller.abort(); state.list = null; } // windings per module stay valid
+    host.emit('passives:changed', { reason, layout: host.layoutKey() });
+  }
+
+  function save(list, reason = 'user') {
+    host.storage.set(userKey(), list.length ? list : undefined);
+    changed(reason);
+  }
+
+  // ---- layout access --------------------------------------------------------------------------------------
+
+  function stackOf(s) {
+    if (!s.stack) {
+      const layers = host.layers();
+      s.stack = {
+        layers: layers.map(({ name, semantic, kind, zBottomUm, zTopUm, thicknessUm, lowerLayer, upperLayer }) => (
+          { name, semantic, kind, zBottomUm, zTopUm, thicknessUm, lowerLayer, upperLayer })),
+        byName: new Map(layers.map((layer) => [upper(layer.name), layer])),
+        conductors: new Set(layers.filter((layer) => isMetalLayer(layer) || isViaLayer(layer)).map((layer) => upper(layer.name))),
+      };
+    }
+    return s.stack;
+  }
+
+  function instanceAt(s) {
+    const map = host.index()?.instancesByPath;
+    if (map) return (path) => (canonical(path) ? map.get(path) : null) || null;
+    s.instances ||= new Map((s.data.instances || []).map((instance) => [String(instance.hierPath || ''), instance]));
+    return (path) => s.instances.get(path) || null;
+  }
+
+  // The passive module around a hierarchy path (cost: the hierarchy depth).
+  function moduleAt(s, path) {
+    return passiveModuleOf(canonical(path), {
+      instanceAt: instanceAt(s), deviceScopes: s.data.deviceScopes || {}, topCell: s.data.cell || '', patterns: patternsInfo(), user: storedList(),
+    });
+  }
+
+  async function matchModules(s, signal) {
+    const source = (s.data.instances || []).filter((instance) => canonical(instance.hierPath));
+    const input = () => ({
+      instances: source.map((i) => ({ hierPath: i.hierPath, name: i.name, master: { cell: i.master?.cell || i.masterCell || '' } })),
+      deviceScopes: s.data.deviceScopes || {}, topCell: s.data.cell || '', patterns: patternsInfo(), user: storedList(),
+    });
+    return source.length <= INLINE_INSTANCES ? passiveModules(input()) : client.run('match', input, { signal });
+  }
+
+  // Conductor shapes grouped by (hierarchy path, layer), from the layout index; built once per layout.
+  async function conductorScopes(s, pause) {
+    if (s.scopes) return s.scopes;
+    const { conductors } = stackOf(s);
+    const list = [];
+    let k = 0;
+    const byScope = host.index()?.shapesByScopeLayer;
+    if (byScope) {
+      for (const [key, shapes] of byScope) {
+        const cut = key.lastIndexOf('|');
+        if (conductors.has(upper(key.slice(cut + 1)))) list.push({ path: key.slice(0, cut), shapes });
+        if ((++k & 255) === 0) await pause();
+      }
+    } else {
+      const byKey = new Map();
+      for (const shape of s.data.shapes || []) {
+        if (conductors.has(upper(shape.layer))) {
+          const path = String(shape.hierPath || '');
+          if (!byKey.has(path)) { const scope = { path, shapes: [] }; byKey.set(path, scope); list.push(scope); }
+          byKey.get(path).shapes.push(shape);
+        }
+        if ((++k & 1023) === 0) await pause();
+      }
+    }
+    s.scopes = list;
+    return list;
+  }
+
+  // Windings and shields of `modules` (module paths): only their own shapes are read, in short slices.
+  async function recognise(s, paths, signal, emit) {
+    const pause = slicer(signal);
+    const byPath = new Map(paths.map((path, m) => [path, m]));
+    const { layers } = stackOf(s);
+    const picked = []; let total = 0;
+    for (const scope of await conductorScopes(s, pause)) {
+      const m = moduleIndexOf(canonical(scope.path), byPath);
+      if (m >= 0) { picked.push([scope, m]); total += scope.shapes.length; }
+    }
+    await pause();
+    const pack = async () => {
+      const packer = createShapePacker();
+      let done = 0;
+      for (const [scope, m] of picked) for (const shape of scope.shapes) {
+        let footprints = null;
+        try { footprints = shapeFootprints(shape); } catch { /* not drawable: not a conductor either */ }
+        if (footprints?.length) packer.add({ index: shape.shapeIndex, layer: shape.layer, footprints, holes: shape.holes, group: String(m) });
+        if ((++done & 63) === 0) { emit({ stage: 'collect', fraction: 0.6 * (done / total) }); await pause(); }
+      }
+      return packer.finish();
+    };
+    const pins = paths.map(() => []);
+    for (const pin of host.pins()) {
+      const m = moduleIndexOf(canonical(pin.hierPath), byPath);
+      if (m >= 0 && pin.bbox) pins[m].push({ name: pin.name, layer: pin.layer, bbox: pin.bbox, netKey: pin.netKey, hierPath: pin.hierPath });
+    }
+    const results = await client.run('modules', async () => ({ packed: await pack(), layers, pins }), {
+      signal, transfer: (input) => [input.packed.meta.buffer, input.packed.coords.buffer],
+      onProgress: (fraction) => emit({ stage: 'recognise', fraction: 0.6 + 0.4 * fraction }),
+    });
+    return results.map(({ windings, shields }) => ({ windings, shields: Array.isArray(shields) ? shields : unpackShields(shields) }));
+  }
+
+  // One result per module path, shared between callers and cached for the layout.
+  async function modulesResults(s, paths, options) {
+    const missing = paths.filter((path) => !s.jobs.has(path));
+    if (missing.length) {
+      const job = new SharedJob((signal, emit) => recognise(s, missing, signal, emit).then((list) => new Map(missing.map((path, k) => [path, list[k]]))));
+      for (const path of missing) s.jobs.set(path, job);
+      job.promise.catch(() => { for (const path of missing) if (s.jobs.get(path) === job) s.jobs.delete(path); });
+    }
+    const jobs = [...new Set(paths.map((path) => s.jobs.get(path)))];
+    const maps = await Promise.all(jobs.map((job) => job.join(options)));
+    return paths.map((path) => maps.find((map) => map.has(path)).get(path));
+  }
+
+  // ---- records --------------------------------------------------------------------------------------------
+
+  function zRange(s, windings) {
+    let z0 = Infinity; let z1 = -Infinity;
+    for (const winding of windings) for (const name of winding.layers) {
+      const layer = stackOf(s).byName.get(upper(name));
+      if (Number.isFinite(layer?.zBottomUm)) z0 = Math.min(z0, layer.zBottomUm);
+      if (Number.isFinite(layer?.zTopUm)) z1 = Math.max(z1, layer.zTopUm);
+    }
+    return z1 >= z0 ? [z0, z1] : null;
+  }
+
+  function moduleRecord(s, module, { windings, shields }) {
+    const hierPath = module.hierPath || rootPath();
+    const box = windings.length ? unionBBox(windings) : instanceAt(s)(module.hierPath)?.bbox || null;
+    return {
+      id: hierPath, label: hierPath.slice(hierPath.lastIndexOf('/') + 1),
+      // Several windings in one module are a transformer unless the user said otherwise.
+      kind: module.source !== 'user' && windings.length > 1 ? 'transformer' : module.kind,
+      source: module.source, matched: module.matched, hierPath,
+      bbox: box ? { min: [...box.min], max: [...box.max] } : null, zUm: zRange(s, windings),
+      shapeIndices: [...windings, ...shields].flatMap((conductor) => conductor.shapeIndices),
+      windings, shields,
+    };
+  }
+
+  function shapesRecord(s, item) {
+    const all = s.data.shapes || [];
+    const shapes = item.shapeIndices.map((index) => all[index]);
+    if (shapes.some((shape) => !shape) || shapesCheck(shapes) !== item.check) return null;
+    const plain = shapes.map((shape, k) => ({ index: item.shapeIndices[k], layer: shape.layer, footprints: shapeFootprints(shape), holes: shape.holes, bbox: shape.bbox }));
+    const { layers } = stackOf(s);
+    const winding = windingOf(plain, layers, pinsForShapes(plain, host.pins()));
+    if (!winding) return null;
+    return {
+      id: itemId(item), label: item.label || `${shapes.length} shapes`, kind: item.kind, source: 'user', matched: 'user list',
+      hierPath: String(shapes[0].hierPath || ''), bbox: winding.bbox, zUm: zRange(s, [winding]),
+      shapeIndices: [...winding.shapeIndices], windings: [winding], shields: [],
+    };
+  }
+
+  async function recogniseAll(s, signal, emit) {
+    emit({ stage: 'match', fraction: 0 });
+    const modules = await matchModules(s, signal);
+    if (signal.aborted) throw abortError();
+    const results = modules.length ? await modulesResults(s, modules.map((module) => module.hierPath), { signal, onProgress: emit }) : [];
+    const records = modules.map((module, k) => moduleRecord(s, module, results[k]))
+      // A name match without any metal of its own is no device; a module the user marked stays visible.
+      .filter((record) => record.windings.length || record.source === 'user');
+    for (const item of storedList()) {
+      const record = item.type === 'shapes' ? shapesRecord(s, item) : null;
+      if (record) records.push(record);
+    }
+    emit({ stage: 'recognise', fraction: 1 });
+    return records;
+  }
+
+  // ---- api.passives -----------------------------------------------------------------------------------------
+
+  const api = Object.freeze({
+    async list(options = {}) {
+      const s = current();
+      if (options.signal?.aborted) throw abortError();
+      if (!s) return [];
+      for (;;) {
+        if (!s.list) {
+          const job = new SharedJob((signal, emit) => recogniseAll(s, signal, emit));
+          s.list = job;
+          job.promise.catch(() => { if (s.list === job) s.list = null; });
+        }
+        try {
+          return [...await s.list.join(options)];
+        } catch (error) {
+          // The word table or the user's list changed meanwhile: recognise again with the new one.
+          if (error.name !== 'AbortError' || options.signal?.aborted || state !== s) throw error;
+          await nextTask();
+        }
+      }
+    },
+
+    async containing(shapeIndex, options = {}) {
+      const s = current();
+      if (options.signal?.aborted) throw abortError();
+      const shape = Number.isInteger(shapeIndex) ? s?.data.shapes?.[shapeIndex] : null;
+      if (!shape || !stackOf(s).conductors.has(upper(shape.layer))) return null;
+      const module = moduleAt(s, shape.hierPath);
+      if (module) {
+        const [result] = await modulesResults(s, [module.hierPath], options);
+        const record = moduleRecord(s, module, result);
+        if (record.windings.length && record.shapeIndices.includes(shapeIndex)) return record;
+      }
+      const item = storedList().find((entry) => entry.type === 'shapes' && entry.shapeIndices.includes(shapeIndex));
+      return item ? shapesRecord(s, item) : null;
+    },
+
+    // The passive module around a hierarchy path, by name only: synchronous, no geometry.
+    moduleOf(hierPath) {
+      const s = current();
+      const module = s ? moduleAt(s, hierPath) : null;
+      return module ? { id: module.hierPath || rootPath(), hierPath: module.hierPath || rootPath(), kind: module.kind, source: module.source, matched: module.matched } : null;
+    },
+
+    patterns: patternsInfo,
+
+    setPatterns(patterns) {
+      if (patterns == null) host.storage.set('patterns', undefined);
+      else host.storage.set('patterns', { ...normalizePatterns({ ...patternsInfo(), ...patterns }) });
+      changed('patterns');
+      return patternsInfo();
+    },
+
+    user() {
+      const s = current();
+      if (!s) return [];
+      const all = s.data.shapes || [];
+      return storedList().map((item) => ({
+        ...item, id: itemId(item), ...(item.type === 'shapes' ? {} : { hierPath: item.hierPath || rootPath() }),
+        ...(item.type === 'shapes' && shapesCheck(item.shapeIndices.map((i) => all[i] || {})) !== item.check ? { stale: true } : {}),
+      }));
+    },
+
+    add(target, kind = 'inductor', options = {}) {
+      const s = current();
+      if (!s) throw usageError('passives.add needs an open layout');
+      if (!PASSIVE_KINDS.includes(kind)) throw usageError(`passives.add: kind must be ${PASSIVE_KINDS.join(' or ')}`);
+      let item;
+      if (typeof target === 'string') {
+        const path = canonical(target);
+        if (path && !instanceAt(s)(path)) throw usageError(`passives.add: no module "${target}" in this layout`);
+        item = { type: 'module', hierPath: path, kind };
+        save([...storedList().filter((entry) => entry.type === 'shapes' || entry.hierPath !== path), item]);
+      } else {
+        const { conductors } = stackOf(s);
+        const indices = [...new Set([...(target || [])].map(Number))].filter((i) => conductors.has(upper(s.data.shapes?.[i]?.layer))).sort((a, b) => a - b);
+        if (!indices.some((i) => isMetalLayer(stackOf(s).byName.get(upper(s.data.shapes[i].layer))))) throw usageError('passives.add: none of these shapes is on a metal layer');
+        item = { type: 'shapes', shapeIndices: indices, kind, check: shapesCheck(indices.map((i) => s.data.shapes[i])), ...(options.label ? { label: String(options.label) } : {}) };
+        const id = itemId(item);
+        save([...storedList().filter((entry) => itemId(entry) !== id), item]);
+      }
+      return itemId(item);
+    },
+
+    // Not a passive any more: drops the user's entry and, when a name rule still matches, excludes the module.
+    // remove('exclude:<path>') lifts such an exclusion.
+    remove(id) {
+      const s = current();
+      const list = storedList();
+      const kept = list.filter((item) => itemId(item) !== String(id));
+      const path = canonical(id);
+      if (s && !/^(shapes|exclude):/.test(String(id)) && (!path || instanceAt(s)(path) || s.data.deviceScopes?.[path])) {
+        const still = passiveModuleOf(path, { instanceAt: instanceAt(s), deviceScopes: s.data.deviceScopes || {}, topCell: s.data.cell || '', patterns: patternsInfo(), user: kept });
+        if (still?.hierPath === path) kept.push({ type: 'exclude', hierPath: path });
+      }
+      if (kept.length === list.length && kept.every((item, k) => item === list[k])) return false;
+      save(kept);
+      return true;
+    },
+  });
+
+  return { api, clear, get active() { return Boolean(state) || Boolean(client.worker); } };
+}
