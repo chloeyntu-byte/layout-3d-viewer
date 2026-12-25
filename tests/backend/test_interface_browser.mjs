@@ -144,6 +144,8 @@ try {
   assert.deepEqual((await state()).view, off.view, 'the picture keeps its size');
   const floating = await page.locator('.appearance-controls').boundingBox();
   assert.ok(floating.x >= 0 && floating.x + floating.width <= 1600 && floating.y + floating.height <= 960);
+  const bar = await page.locator('.view-toolbar').boundingBox();
+  assert.ok(floating.y >= bar.y + bar.height, 'the toolbar stays usable');
   await shot(page, 'appearance-1600x960');
   await page.keyboard.press('Escape');
   assert.equal(await page.locator('.appearance-controls').isVisible(), false);

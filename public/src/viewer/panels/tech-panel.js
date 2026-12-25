@@ -15,9 +15,9 @@ const ORIGIN = {
   derived: ['derived', 'neutral', 'Computed from other values of the layer'],
   layout: ['drawn', 'neutral', 'Measured on the drawn cuts'],
 };
-const limit = (key, title, unit, help) => ({ key, title, unit, help, limit: true, scale: 1, width: 114 });
-const MATERIAL = { key: 'material', title: 'Material', width: 112, options: [['Cu', 'Copper'], ['Al', 'Aluminium'], ['Au', 'Gold'], ['W', 'Tungsten']] };
-const SHEET = { key: 'sheetResistanceOhmSq', title: 'Sheet R', unit: 'mΩ/□', scale: 1e-3, width: 112 };
+const limit = (key, title, unit, help) => ({ key, title, unit, help, limit: true, scale: 1, width: title === 'Average' ? 122 : 112 });
+const MATERIAL = { key: 'material', title: 'Material', width: 110, options: [['Cu', 'Copper'], ['Al', 'Aluminium'], ['Au', 'Gold'], ['W', 'Tungsten']] };
+const SHEET = { key: 'sheetResistanceOhmSq', title: 'Sheet R', unit: 'mΩ/□', scale: 1e-3, width: 120 };
 const THICKNESS = { key: 'thicknessUm', title: 'Thickness', short: 't', unit: 'µm', scale: 1, width: 128, thickness: true, help: 'thickness; sets sheet resistance, skin depth share and current density' };
 // A thickness nobody measured: the drawing's placeholder height.
 const PLACEHOLDER = ['placeholder', 'warn', 'The layout has no real layer data: a drawing height, not your process'];
@@ -27,7 +27,7 @@ const VIEWS = {
     fields: [
       THICKNESS, MATERIAL,
       { key: 'thickClass', title: 'Class', options: [['thick', 'Thick'], ['thin', 'Thin']], editorOnly: true },
-      { key: 'conductivitySPerM', title: 'Conductivity', short: 'σ', unit: 'MS/m', scale: 1e6, width: 112, help: 'conductivity' },
+      { key: 'conductivitySPerM', title: 'Conductivity', short: 'σ', unit: 'MS/m', scale: 1e6, width: 108, help: 'conductivity' },
       SHEET,
       limit('jAvgMaPerUm2', 'Average', 'mA/µm²', 'average (DC) current density limit, electromigration'),
       limit('jRmsMaPerUm2', 'RMS', 'mA/µm²', 'RMS current density limit, self-heating'),
@@ -159,7 +159,7 @@ function createPanel(tech, subscribe) {
     const table = kit.table(container, {
       id: `technology-${id}`, label: `${spec.title} of the technology`, noun: 'layer', rowKey: 'name', search: false, exports: false, columnMenu: false,
       groupings: id === 'metal' || id === 'cut' ? [['group', spec.groupTitle]] : [], groupBy: id === 'metal' ? 'group' : '',
-      columns: [{ key: 'name', title: 'Layer', width: 84, grow: true, fixed: true },
+      columns: [{ key: 'name', title: 'Layer', width: 70, grow: true, fixed: true },
         ...spec.fields.filter((field) => !field.editorOnly).map((field) => ({
           key: field.key, title: field.unit ? `${field.short || field.title}, ${field.unit}` : field.title, width: field.width, align: 'left', numeric: !field.options, help: field.help,
           render: (row) => cell(row, field), note: (row) => (field.thickness && row.layer.sources.thicknessUm === 'assumed' ? PLACEHOLDER : ORIGIN[row.layer.sources[field.key]])?.[2] || '',
