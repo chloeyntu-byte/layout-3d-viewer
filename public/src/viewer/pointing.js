@@ -153,8 +153,39 @@ export function handleCanvasDoubleClick(event) {
 
 
 export function closeContextMenu() {
-  const menu = byId('contextMenu');
-  if (menu && !menu.hidden) { menu.hidden = true; menu.textContent = ''; }
+  for (const menu of [byId('contextMenu'), byId('hierarchyMenu')]) {
+    if (menu && !menu.hidden) { menu.hidden = true; menu.textContent = ''; }
+  }
+}
+
+// Fills and places a menu ([{ label, run, disabled? }]) at a client position inside `rect`.
+function showMenu(menu, items, clientX, clientY, rect) {
+  menu.textContent = '';
+  for (const item of items) {
+    const button = document.createElement('button');
+    button.type = 'button';
+    button.setAttribute('role', 'menuitem');
+    button.textContent = item.label;
+    button.disabled = item.disabled === true;
+    button.addEventListener('click', () => { closeContextMenu(); item.run(); });
+    menu.append(button);
+  }
+  menu.hidden = false;
+  const width = menu.offsetWidth || 220;
+  const height = menu.offsetHeight || 240;
+  menu.style.left = `${clamp(clientX - rect.left, 4, Math.max(4, rect.width - width - 4))}px`;
+  menu.style.top = `${clamp(clientY - rect.top, 4, Math.max(4, rect.height - height - 4))}px`;
+  menu.querySelector('button:not(:disabled)')?.focus();
+}
+
+// Menu of a hierarchy row (a separate element: the row lies outside the viewport).
+export function openHierarchyMenu(menu, clientX, clientY, path) {
+  const name = path.split('/').pop();
+  const isRoot = path === S.currentIndex?.rootPath;
+  const items = [{ label: `Select module ${name}`, run: () => selectInstance(path, true) }];
+  if (!isRoot) items.push({ label: `Show only ${name}`, run: () => app.setIsolation({ mode: 'only', path, paths: new Set([path]) }) });
+  items.push(...app.passiveMenuItems(path), { label: 'Copy path', run: () => copyText(path) });
+  showMenu(menu, items, clientX, clientY, { left: 0, top: 0, width: window.innerWidth, height: window.innerHeight });
 }
 
 export function openContextMenu(clientX, clientY, hit) {
@@ -170,26 +201,11 @@ export function openContextMenu(clientX, clientY, hit) {
     { label: 'Add net to selection', disabled: !record.netKey, run: () => traceNet(record.netKey, true, record) },
     { label: 'Trace from this shape', disabled: !Number.isInteger(shape?.shapeIndex), run: () => traceFromShape(shape.shapeIndex) },
     { label: module && module !== S.currentIndex.rootPath ? `Select module ${module.split('/').pop()}` : 'Select module (top level)', disabled: !module, run: () => selectInstance(module, true) },
+    ...app.passiveMenuItems(module, record.netKey),
     { label: `Show only ${displayLayerName({ name: layer })}`, run: () => soloLayer(layer) },
     { label: `Hide ${displayLayerName({ name: layer })}`, run: () => { updateLayerVisibility(layer, false); app.updateLayerPanel(); } },
     { label: 'Section here', run: () => placeSectionAt(hit.point || null, record) },
     { label: `Copy name${net ? ` (${net})` : ''}`, disabled: !net && !module, run: () => copyText(net || module) },
   ];
-  menu.textContent = '';
-  for (const item of items) {
-    const button = document.createElement('button');
-    button.type = 'button';
-    button.setAttribute('role', 'menuitem');
-    button.textContent = item.label;
-    button.disabled = item.disabled === true;
-    button.addEventListener('click', () => { closeContextMenu(); item.run(); });
-    menu.append(button);
-  }
-  const rect = viewport.getBoundingClientRect();
-  menu.hidden = false;
-  const width = menu.offsetWidth || 220;
-  const height = menu.offsetHeight || 240;
-  menu.style.left = `${clamp(clientX - rect.left, 4, Math.max(4, rect.width - width - 4))}px`;
-  menu.style.top = `${clamp(clientY - rect.top, 4, Math.max(4, rect.height - height - 4))}px`;
-  menu.querySelector('button:not(:disabled)')?.focus();
+  showMenu(menu, items, clientX, clientY, viewport.getBoundingClientRect());
 }

@@ -510,6 +510,34 @@ assert.ok(!api.extensions.list().some((entry) => entry.id === 'reg-c'), 'failed 
   if (m1Shape >= 0) assert.ok(api.excitation.forNet([m1Shape]).some((terminal) => terminal.id === 'P2' && terminal.locatedBy === 'at'));
   assert.deepEqual(terminalsForConductor(null, 'x', {}), []);
   assert.equal(validateExcitation({ schema: 'vl3d.excitation.v1', terminals: [] }).source, 'user');
+  // v2: waveform statistics and references; v1 documents keep their schema and their rules.
+  assert.equal(api.excitation.get().schema, 'vl3d.excitation.v1');
+  const v2 = { schema: 'vl3d.excitation.v2', source: 'simulation', waveforms: { schema: 'vl3d.waveforms.v1', path: 'tran.npz', note: 'kept' }, terminals: [
+    { id: 'P1', pin: { name: 'IN', hierPath: 'DEMO' }, currentAvgA: -1e-3, currentRmsA: 0, currentPeakA: 6e-3, waveform: { index: 0 } },
+    { id: 'P2', net: 'OUT', currentA: 1e-3, waveform: { file: 'other.npz', index: 7 }, extra: 1 }] };
+  const checked = validateExcitation(v2);
+  assert.deepEqual(checked, v2, 'statistics, references and unknown fields survive');
+  assert.equal(terminalsForConductor(checked, 'DEMO::IN', { shapes: data.shapes, pins: index.pins })[0].currentPeakA, 6e-3);
+  for (const [mutate, field] of [
+    [(d) => { d.terminals[0].currentRmsA = -1; }, 'terminals[0].currentRmsA'],
+    [(d) => { d.terminals[0].currentPeakA = -1; }, 'terminals[0].currentPeakA'],
+    [(d) => { d.terminals[0].currentAvgA = '1'; }, 'terminals[0].currentAvgA'],
+    [(d) => { d.terminals[1].waveform.index = 1.5; }, 'terminals[1].waveform.index'],
+    [(d) => { delete d.waveforms; }, 'terminals[0].waveform.file'],
+    [(d) => { d.waveforms.schema = 'x'; }, 'waveforms.schema'],
+    [(d) => { delete d.waveforms.path; }, 'waveforms.path'],
+  ]) {
+    const bad = JSON.parse(JSON.stringify(v2));
+    mutate(bad);
+    assert.throws(() => validateExcitation(bad), (error) => error.code === 'VL3D-E2025' && error.field === field, field);
+  }
+  assert.throws(() => validateExcitation({ schema: 'vl3d.excitation.v1', terminals: [{ id: 'A', net: 'N', currentRmsA: 0 }] }), /positive/);
+  assert.deepEqual(validateExcitation({ schema: 'vl3d.excitation.v1', terminals: [{ id: 'A', net: 'N', currentAvgA: 1 }] }).terminals[0].currentAvgA, 1, 'v1 keeps unknown fields unchanged');
+  validateExcitation(JSON.parse(readFileSync(join(root, 'examples/excitation-statistics.json'), 'utf8')));
+  // Engine services are on every API object; both are inert until called.
+  assert.equal(internals.createApi('other', {}).passives, api.passives);
+  assert.equal(api.tech.get().layers.find((layer) => layer.name === 'M1').conductivitySPerM, 5.8e7);
+  assert.deepEqual(await api.passives.list(), []);
   api.excitation.clear();
   assert.equal(api.excitation.get(), null);
   assert.deepEqual(excitationEvents.at(-1), { source: null });

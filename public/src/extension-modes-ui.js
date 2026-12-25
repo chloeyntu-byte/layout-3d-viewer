@@ -226,26 +226,61 @@ export function openExcitationDialog({ current, onLoad, onClear }) {
   const done = element('button', 'button accent-button', 'Close');
   done.type = 'button';
   actions.append(input, load, clear, done);
-  dialog.append(heading, note, table, message, actions);
+  const scroll = element('div', 'vl3d-excitation-scroll');
+  scroll.append(table);
+  dialog.append(heading, note, scroll, message, actions);
   const render = (document) => {
     table.textContent = '';
     clear.disabled = !document;
     if (!document) {
-      note.textContent = 'No excitation is set. Each analysis mode uses its own default (for an inductor or transformer: 1 A in at one end and out at the other). Load a vl3d.excitation.v1 JSON file, for example one exported from a simulation.';
+      note.textContent = 'No excitation is set. Each analysis mode uses its own default (for an inductor or transformer: 1 A in at one end and out at the other). Load a vl3d.excitation.v1 or .v2 JSON file, for example one exported from a simulation.';
       return;
     }
-    note.textContent = `${document.label ? `${document.label} · ` : ''}source: ${document.source}${document.frequencyHz ? ` · ${document.frequencyHz} Hz` : ''} · ${document.terminals.length} terminal(s)`;
-    const head = element('tr');
-    for (const name of ['Terminal', 'Located by', 'Current (A)', 'Voltage (V)', 'Phase (°)']) head.append(element('th', '', name));
-    table.append(head);
-    for (const terminal of document.terminals) {
-      const row = element('tr');
-      const where = terminal.pin ? `pin ${terminal.pin.hierPath ? `${terminal.pin.hierPath}::` : ''}${terminal.pin.name}`
-        : terminal.net != null ? `net ${terminal.net}` : terminal.at ? `at (${terminal.at.x}, ${terminal.at.y})${terminal.at.layer ? ` ${terminal.at.layer}` : ''}`
-          : `shape ${terminal.shapeIndex}`;
-      for (const value of [terminal.id, where, terminal.currentA ?? '—', terminal.voltageV ?? '—', terminal.phaseDeg ?? '—']) row.append(element('td', '', String(value)));
-      table.append(row);
+    const { terminals } = document;
+    const has = (key) => terminals.some((terminal) => terminal[key] != null);
+    const waves = terminals.filter((terminal) => terminal.waveform).length;
+    note.textContent = `${document.label ? `${document.label} · ` : ''}source: ${document.source}${document.frequencyHz ? ` · ${document.frequencyHz} Hz` : ''} · ${terminals.length} terminal(s)`;
+    if (document.waveforms || waves) {
+      const file = document.waveforms?.path || terminals.find((terminal) => terminal.waveform).waveform.file;
+      const badge = element('span', 'vl3d-kit-badge is-info', `waveforms: ${String(file).split(/[\\/]/).pop()}`);
+      badge.title = `${file} · ${waves} of ${terminals.length} terminals refer to it. The file is read by the analysis plugin, not here.`;
+      note.append(' ', badge);
     }
+    // Statistics columns only when some terminal carries them.
+    const columns = [
+      ['Terminal', (terminal) => terminal.id],
+      ['Located by', (terminal) => (terminal.pin ? `pin ${terminal.pin.hierPath ? `${terminal.pin.hierPath}::` : ''}${terminal.pin.name}`
+        : terminal.net != null ? `net ${terminal.net}` : terminal.at ? `at (${terminal.at.x}, ${terminal.at.y})${terminal.at.layer ? ` ${terminal.at.layer}` : ''}`
+          : `shape ${terminal.shapeIndex}`)],
+      ['Current (A)', (terminal) => terminal.currentA],
+      ...[['currentAvgA', 'Avg (A)'], ['currentRmsA', 'RMS (A)'], ['currentPeakA', 'Peak (A)']].filter(([key]) => has(key)).map(([key, title]) => [title, (terminal) => terminal[key]]),
+      ['Voltage (V)', (terminal) => terminal.voltageV],
+      ['Phase (°)', (terminal) => terminal.phaseDeg],
+      ...(waves ? [['Waveform', (terminal) => (terminal.waveform ? `row ${terminal.waveform.index}` : null)]] : []),
+    ];
+    const head = element('tr');
+    for (const [title] of columns) head.append(element('th', '', title));
+    table.append(head);
+    let shown = 0;
+    const more = element('button', '', '');
+    more.type = 'button';
+    const page = () => {
+      for (const terminal of terminals.slice(shown, shown + 200)) {
+        const row = element('tr');
+        for (const [, read] of columns) { const value = read(terminal); row.append(element('td', '', typeof value === 'number' ? String(Number(value.toPrecision(5))) : value ?? '—')); }
+        table.append(row);
+      }
+      shown = Math.min(terminals.length, shown + 200);
+      more.textContent = `Show more (${shown} of ${terminals.length})`;
+      if (shown >= terminals.length) moreRow.remove(); else table.append(moreRow);
+    };
+    const moreRow = element('tr');
+    const moreCell = element('td');
+    moreCell.colSpan = columns.length;
+    moreCell.append(more);
+    moreRow.append(moreCell);
+    more.addEventListener('click', page);
+    page();
   };
   render(current);
   load.addEventListener('click', () => input.click());

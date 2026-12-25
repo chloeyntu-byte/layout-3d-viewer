@@ -1858,3 +1858,47 @@ body[data-vl3d-style="studio"] .vl3d-dock, body[data-vl3d-style="studio"] .vl3d-
 .reload-status[data-state="failed"] { border-color: var(--danger, #e5484d); color: var(--danger, #e5484d); }
 .reload-status[data-state="loading"] { cursor: progress; opacity: 0.75; }
 .reload-status[hidden] { display: none; }
+/* ---- engine-services: Technology window and Passives section (components: public/kit.css) ---- */
+.tech-panel { position: fixed; right: 344px; bottom: 60px; z-index: 35; display: flex; flex-direction: column; width: min(900px, calc(100vw - 24px)); min-width: 340px; max-width: calc(100vw - 16px); height: min(600px, calc(100vh - 76px)); min-height: 320px; border: 1px solid var(--line-strong); border-radius: 8px; background: var(--surface); color: var(--text); box-shadow: var(--shadow); overflow: hidden; resize: both; }
+.tech-panel > * { flex: none; }
+.tech-head { display: flex; align-items: center; gap: 10px; padding: 8px 8px 8px 14px; border-bottom: 1px solid var(--line); cursor: move; touch-action: none; user-select: none; }
+.tech-head h2 { margin: 0; font-size: 15px; }
+.tech-identity { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; color: var(--muted); }
+.tech-notice { margin: 0; padding: 7px 14px; border-bottom: 1px solid var(--line); background: color-mix(in srgb, var(--warn) 13%, transparent); line-height: 1.45; }
+.tech-body { flex: 1 1 0; min-height: 120px; padding: 6px 14px 10px; }
+.tech-cell { display: inline-flex; align-items: center; gap: 6px; }
+.tech-threshold { display: inline-flex; align-items: center; gap: 6px; color: var(--muted); }
+.tech-threshold .vl3d-kit-number { width: 92px; }
+.tech-editor { max-height: 50%; overflow: auto; padding: 8px 14px 10px; border-top: 1px solid var(--line-strong); background: var(--surface-raised); }
+.tech-editor-head { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 4px 20px; }
+.tech-editor-head h3 { margin: 0; font-size: 13px; }
+.tech-editor-head .vl3d-kit-form { flex: 0 1 420px; min-width: 260px; }
+.tech-fields { margin-top: 6px; display: grid; grid-template-columns: repeat(auto-fit, minmax(150px, 1fr)); gap: 6px 14px; }
+.tech-field { display: grid; align-content: start; gap: 3px; min-width: 0; }
+.tech-field-head { display: flex; align-items: center; justify-content: space-between; gap: 6px; }
+.tech-field-head > span:first-child { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.tech-field input[type="text"], .tech-field select { width: 100%; min-width: 0; background: var(--surface); }
+.tech-origin { display: flex; flex: none; align-items: center; gap: 4px; min-height: 22px; }
+.tech-origin .vl3d-kit-btn { min-width: 0; min-height: 20px; padding: 0 6px; font-size: 11px; }
+.tech-foot { display: flex; flex-wrap: wrap; align-items: center; justify-content: flex-end; gap: 6px; padding: 8px 14px; border-top: 1px solid var(--line); }
+.tech-status { flex: 1 1 200px; min-width: 0; margin: 0; color: var(--muted); line-height: 1.4; }
+.tech-status.is-error { color: var(--danger); font-weight: 600; }
+body[data-vl3d-style="studio"] .tech-panel { box-shadow: none; }
+@media (max-width: 900px) { .tech-panel { left: 8px; right: 8px; bottom: 56px; width: auto; } }
+
+.hierarchy-menu { position: fixed; z-index: 45; }
+.secondary-inspector > summary > .section-meta { margin-left: 4px; font-size: 11px; color: var(--accent-2); font-weight: 700; }
+.passives-body { display: grid; gap: 10px; min-width: 0; }
+.passives-body p { margin: 0; color: var(--muted); line-height: 1.45; overflow-wrap: anywhere; }
+.passives-status:empty, .passives-detail:empty, .passives-hidden:empty { display: none; }
+.passives-table .vl3d-kit-table { min-height: 0; }
+.passives-detail { display: grid; gap: 6px; }
+.passives-detail .vl3d-kit-field { grid-template-columns: 48px minmax(0, 1fr); }
+.passives-hidden p { display: flex; align-items: center; justify-content: space-between; gap: 8px; }
+.passives-actions { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; }
+.passives-actions .passives-target { flex: 1 1 100%; color: var(--text); }
+.passives-words > summary { padding: 2px 0; color: var(--muted); cursor: pointer; }
+.passives-words[open] > summary { margin-bottom: 8px; }
+.vl3d-excitation-dialog:has(th:nth-child(6)) { width: min(860px, calc(100vw - 32px)); }
+.vl3d-excitation-scroll { max-height: min(52vh, 420px); overflow: auto; }
+.vl3d-excitation-scroll th { position: sticky; top: 0; background: var(--surface); }

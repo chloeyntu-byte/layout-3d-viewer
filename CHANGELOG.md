@@ -20,6 +20,12 @@ Performance and reload (browser)
 - *Fast analysis updates* (view option `render.base-cache`, automatic without a GPU): on a resting camera, heat maps and overlay objects are redrawn over a stored picture of the layout instead of redrawing everything. `api.overlay.focus()` declares the shapes an analysis will recolour.
 - Reload when the file changes (view option `reload.auto`): layouts opened through the local server are read again when their file, or the stream file and profile they were imported from, changes. Camera, layers, selection, section and analysis mode stay; a file that cannot be read leaves the scene alone. Status-bar button, event `layout:reloaded`, optional `capture()` of analysis modes. Routes `GET /api/layouts/watch` and `POST /api/layouts/reimport`.
 - `tools/bench_viewer.mjs`: time of a focused recolour against a full frame.
+Engine services (browser client)
+- `api.passives`: inductors and transformers of a layout with their windings, ports, taps and shields, found by name, device data or marked by the user. *Inspector → Passives* lists them; the right-click menus of the 3D view and of the hierarchy rows mark and unmark modules, and the marks can be exported and imported as JSON. Nothing runs before the first use.
+- `api.tech` and the *Technology* window (*Layers → Technology…*): one table of material, thick/thin class, conductivity, sheet resistance, resistance per cut and current limits, editable per layer or per class, stored per technology, with JSON import/export. Every value shows whether it comes from the profile, from you or is a generic default. **The default current limits are placeholders, not a process's rules.**
+- `vl3d.excitation.v2`: average, rms and peak current per terminal and references to a waveform file. Version 1 documents stay valid.
+- Layer profiles: `electrical.material` and `electrical.limits` (optional; the schema version is unchanged).
+- Error codes `VL3D-E2026` (invalid technology data) and `VL3D-E2027` (invalid passives list).
 
 ### Changed
 

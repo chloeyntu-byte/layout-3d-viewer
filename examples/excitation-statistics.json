@@ -1,0 +1,11 @@
+{
+  "schema": "vl3d.excitation.v2",
+  "source": "simulation",
+  "label": "fictional testbench, transient",
+  "frequencyHz": 5000000000.0,
+  "waveforms": { "schema": "vl3d.waveforms.v1", "path": "octagon-tran.npz" },
+  "terminals": [
+    { "id": "P1", "pin": { "name": "P1", "hierPath": "OCT_IND/SPIRAL" }, "currentA": 0.012, "currentAvgA": 0.001, "currentRmsA": 0.0085, "currentPeakA": 0.0131, "waveform": { "index": 0 } },
+    { "id": "P2", "pin": { "name": "P2", "hierPath": "OCT_IND/UNDERPASS" }, "currentA": -0.012, "currentAvgA": -0.001, "currentRmsA": 0.0085, "currentPeakA": 0.0131, "waveform": { "index": 1 } }
+  ]
+}

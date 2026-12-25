@@ -1,0 +1,124 @@
+// api.tech (public/src/tech-model.js, viewer/tech.js) in node: the generated table and the origin of each value,
+// edits and their persistence per technology, import/export, defaults, validation.
+import assert from 'node:assert/strict';
+import { DEFAULT_LIMITS, J_LIMITS, buildTechnology, editsFromDocument, mergeEdits } from '../../public/src/tech-model.js';
+import { createTechService } from '../../public/src/viewer/tech.js';
+
+const layer = (name, semantic, zBottomUm, thicknessUm, electrical = {}, extra = {}) => ({ name, semantic, zBottomUm, zTopUm: zBottomUm + thicknessUm, thicknessUm, approximate: false, visible: true, electrical, ...extra });
+const STACK = [
+  layer('WELL', 'other', 0, 0.1),
+  layer('GP', 'poly', 0, 0.2),
+  layer('CT', 'contact', 0.2, 0.3),
+  layer('MA', 'metal', 0.5, 0.2),
+  layer('VA', 'via', 0.7, 0.4, { cutSizeUm: [0.2, 0.2] }, { lowerLayer: 'MA', upperLayer: 'MB' }),
+  layer('MB', 'metal', 1.1, 2, { material: 'aluminum', limits: { jAvgMaPerUm2: 4, jRmsMaPerUm2: -1 } }),
+  layer('VB', 'via', 3.1, 0.5, { resistancePerCutOhm: 0.7, iMaxMaPerCut: 0.4 }, { upperLayer: 'RDL1' }),
+  layer('RDL1', 'metal', 3.6, 1.5, { sheetResistanceOhmSq: 0.02, jMaxMaPerUm: 9 }),
+];
+const by = (table, name) => table.layers.find((entry) => entry.name === name);
+
+// ---- generated table --------------------------------------------------------------------------------------
+{
+  const table = buildTechnology({ layers: STACK, drawnCutUm: (name) => (name === 'CT' ? [0.1, 0.1] : null) });
+  assert.equal(table.schema, 'vl3d.tech.v1');
+  assert.equal(table.source, 'profile');
+  assert.equal(table.thickThresholdUm, 1);
+  assert.deepEqual(table.layers.map((entry) => entry.name), STACK.map((entry) => entry.name), 'stack order is kept');
+  const ma = by(table, 'MA');
+  assert.deepEqual([ma.role, ma.material, ma.materialSource, ma.thickClass, ma.conductivitySPerM, ma.sources.conductivitySPerM], ['metal', 'Cu', 'assumed', 'thin', 5.8e7, 'assumed']);
+  assert.deepEqual(ma.limits, DEFAULT_LIMITS.thin.Cu);
+  assert.equal(ma.limitsSource, 'default');
+  assert.ok(Math.abs(ma.sheetResistanceOhmSq - 1 / (5.8e7 * 0.2e-6)) < 1e-6);
+  const mb = by(table, 'MB');
+  assert.deepEqual([mb.material, mb.materialSource, mb.thickClass], ['Al', 'profile', 'thick']);
+  assert.deepEqual([mb.limits.jAvgMaPerUm2, mb.sources.jAvgMaPerUm2], [4, 'profile']);
+  assert.deepEqual([mb.limits.jRmsMaPerUm2, mb.sources.jRmsMaPerUm2], [DEFAULT_LIMITS.thick.Al.jRmsMaPerUm2, 'default'], 'an invalid profile value falls back, field by field');
+  assert.equal(mb.limitsSource, 'profile');
+  const rdl = by(table, 'RDL1');
+  assert.deepEqual([rdl.material, rdl.materialSource], ['Al', 'assumed'], 'aluminium-looking name, still only assumed');
+  assert.deepEqual([rdl.sheetResistanceOhmSq, rdl.sources.sheetResistanceOhmSq, rdl.sources.conductivitySPerM], [0.02, 'profile', 'derived']);
+  assert.ok(Math.abs(rdl.conductivitySPerM - 1 / (0.02 * 1.5e-6)) / rdl.conductivitySPerM < 1e-5);
+  assert.equal(rdl.limits.jAvgMaPerUm2, 6, 'the older per-width limit is divided by the thickness');
+  const va = by(table, 'VA');
+  assert.deepEqual([va.material, va.resistancePerCutOhm, va.sources.resistancePerCutOhm, va.thickClass], ['W', 2, 'default', null]);
+  assert.deepEqual(va.limits, { iAvgMaPerCut: 0.2, iRmsMaPerCut: 0.4, iPeakMaPerCut: 2 }, 'average density of the aluminium above x cut area');
+  const vb = by(table, 'VB');
+  assert.deepEqual([vb.resistancePerCutOhm, vb.limits], [0.7, { iAvgMaPerCut: 0.4 }], 'no cut size: only what the profile gives');
+  const ct = by(table, 'CT');
+  assert.deepEqual([ct.cutSizeUm, ct.sources.cutSizeUm, ct.limits.iAvgMaPerCut, ct.resistancePerCutOhm], [[0.1, 0.1], 'layout', 0.1, 20]);
+  const gp = by(table, 'GP');
+  assert.deepEqual([gp.material, gp.sheetResistanceOhmSq, gp.sources.sheetResistanceOhmSq, gp.limits], ['poly', 10, 'assumed', {}]);
+  assert.deepEqual([by(table, 'WELL').role, by(table, 'WELL').material], ['other', null]);
+  assert.equal(buildTechnology({ layers: [STACK[3]] }).source, 'default');
+}
+
+// ---- edits --------------------------------------------------------------------------------------------------
+{
+  let edits = mergeEdits({}, { layers: { ma: { material: 'aluminium', limits: { jAvgMaPerUm2: 3 } }, MB: { thickClass: 'thin', conductivitySPerM: 3e7 } } });
+  let table = buildTechnology({ layers: STACK, edits });
+  assert.equal(table.source, 'mixed');
+  assert.deepEqual([by(table, 'MA').material, by(table, 'MA').materialSource, by(table, 'MA').conductivitySPerM], ['Al', 'user', 3.5e7]);
+  assert.deepEqual([by(table, 'MA').limits.jAvgMaPerUm2, by(table, 'MA').limitsSource, by(table, 'MA').sources.jRmsMaPerUm2], [3, 'user', 'default']);
+  assert.equal(by(table, 'MA').limits.jRmsMaPerUm2, DEFAULT_LIMITS.thin.Al.jRmsMaPerUm2, 'defaults follow the material');
+  assert.deepEqual([by(table, 'MB').thickClass, by(table, 'MB').sources.thickClass, by(table, 'MB').sources.sheetResistanceOhmSq], ['thin', 'user', 'derived']);
+  assert.equal(buildTechnology({ layers: [STACK[3]], edits }).source, 'user');
+  edits = mergeEdits(edits, { layers: [{ name: 'MB', sheetResistanceOhmSq: 0.05 }] });
+  assert.deepEqual(edits.layers.MB, { thickClass: 'thin', sheetResistanceOhmSq: 0.05 }, 'sheet resistance replaces an earlier conductivity');
+  edits = mergeEdits(edits, { layers: { MA: { material: null, limits: { jAvgMaPerUm2: null } }, MB: null }, thickThresholdUm: 0.15 });
+  assert.deepEqual(edits, { thickThresholdUm: 0.15 }, 'null undoes an edit');
+  table = buildTechnology({ layers: STACK, edits });
+  assert.equal(by(table, 'MA').thickClass, 'thick');
+  for (const [patch, field] of [
+    [{ layers: { MA: { limits: { jAvgMaPerUm2: -2 } } } }, 'layers.MA.limits.jAvgMaPerUm2'],
+    [{ layers: { MA: { limits: { jMax: 2 } } } }, 'layers.MA.limits.jMax'],
+    [{ layers: { MA: { material: 'unobtainium' } } }, 'layers.MA.material'],
+    [{ layers: { MA: { thickClass: 'medium' } } }, 'layers.MA.thickClass'],
+    [{ layers: { MA: { zTopUm: 3 } } }, 'layers.MA.zTopUm'],
+    [{ layers: { MA: { conductivitySPerM: 'high' } } }, 'layers.MA.conductivitySPerM'],
+    [{ thickThresholdUm: 0 }, 'thickThresholdUm'], [{ colour: 1 }, 'colour'], [{ layers: [{ material: 'Cu' }] }, 'layers[0].name'],
+  ]) assert.throws(() => mergeEdits({}, patch), (error) => error.code === 'VL3D-E2026' && error.field === field, field);
+}
+
+// ---- service: persistence per technology, events, import/export -----------------------------------------------
+{
+  const store = new Map();
+  const events = [];
+  const make = (data, layers = STACK) => createTechService({
+    data: () => data, index: () => null, layers: () => layers, dielectrics: () => [], substrate: () => null, subscribe: () => () => {},
+    storage: { get: (key) => (store.has(key) ? JSON.parse(store.get(key)) : null), set: (key, value) => (value === undefined ? store.delete(key) : store.set(key, JSON.stringify(value))) },
+    emit: (type, payload) => events.push([type, payload]),
+  }).api;
+  assert.equal(make(null).get(), null);
+  assert.equal(make(null).export(), null);
+  assert.throws(() => make(null).set({}), /Open a layout/);
+  const first = make({ library: 'LIB', cell: 'A', technology: { profile: 'proc-x' } });
+  assert.ok(first.get() === first.get() && Object.isFrozen(first.get().layers[0]), 'cached and read-only');
+  assert.equal(first.get().technologyId, 'profile:proc-x');
+  const after = first.set({ layers: { MA: { limits: { jAvgMaPerUm2: 2.5 } } } });
+  assert.equal(by(after, 'MA').limits.jAvgMaPerUm2, 2.5);
+  assert.deepEqual(events, [['tech:changed', { technologyId: 'profile:proc-x', source: 'user' }]]);
+  assert.throws(() => first.set({ layers: { MA: { limits: { jAvgMaPerUm2: 0 } } } }), /positive/);
+  assert.equal(events.length, 1, 'a rejected patch changes nothing');
+  assert.equal(by(make({ library: 'OTHER', cell: 'B', technology: { profile: 'proc-x' } }).get(), 'MA').limits.jAvgMaPerUm2, 2.5, 'same technology, other cell');
+  const generic = make({ library: 'LIB', cell: 'A', technology: { profileId: 'generic' } });
+  assert.equal(generic.get().technologyId, 'library:LIB');
+  assert.equal(by(generic.get(), 'MA').limitsSource, 'default');
+  // Export is what a backend gets; importing it elsewhere reproduces the edits, not the placeholders.
+  const exported = first.export();
+  assert.equal(exported.schema, 'vl3d.tech.v1');
+  assert.deepEqual(exported.edits, { layers: { MA: { limits: { jAvgMaPerUm2: 2.5 } } } });
+  generic.import(JSON.parse(JSON.stringify(exported)));
+  assert.deepEqual(generic.edits(), exported.edits);
+  const { edits: omitted, ...withoutEdits } = exported;
+  assert.deepEqual(editsFromDocument(withoutEdits).layers.MA, omitted.layers.MA, 'without edits: only values that are not generic');
+  assert.deepEqual(editsFromDocument({ schema: 'vl3d.tech.v1', layers: [{ name: 'M9', material: 'Al', limits: { jAvgMaPerUm2: 1 } }] }),
+    { layers: { M9: { material: 'Al', limits: { jAvgMaPerUm2: 1 } } } }, 'a hand-written table');
+  assert.throws(() => generic.import({ layers: [] }), (error) => error.field === 'schema');
+  assert.equal(by(first.reset('MA'), 'MA').limitsSource, 'default');
+  generic.reset();
+  assert.equal(store.size, 0, 'nothing stays stored after a reset');
+  const defaults = first.defaults();
+  assert.match(defaults.note, /placeholder/i);
+  for (const cls of ['thick', 'thin']) for (const material of ['Cu', 'Al']) for (const key of J_LIMITS) assert.ok(defaults.limits[cls][material][key] > 0);
+}
+console.log('Technology tests passed: generated table, origins, edits, persistence, import/export, validation');

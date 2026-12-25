@@ -17,6 +17,8 @@ import { terminalsForConductor, validateExcitation } from './extension-excitatio
 import { createDock, createModeSwitcher, openExcitationDialog } from './extension-modes-ui.js';
 import { combineOpacity, createArrows, createPointCloud } from './extension-primitives.js';
 import { createKit } from './kit/index.js';
+import { createPassivesService } from './viewer/passives.js'; // engine-services
+import { createTechService } from './viewer/tech.js'; // engine-services
 
 export const EXTENSION_API_VERSION = 1;
 const EVENT_TYPES = new Set([
@@ -25,6 +27,7 @@ const EVENT_TYPES = new Set([
   'mode:changed', 'excitation:changed', 'view:option',
   'plugins:changed', // engine-platform
   'layout:reloaded', // [engine-render]
+  'passives:changed', 'tech:changed', // engine-services
 ]);
 // Overlays draw after the layout (three.js sorts by the nearest Group's renderOrder first), so
 // transparent extension materials with depthTest:true / depthWrite:false are occluded by metal.
@@ -1480,6 +1483,9 @@ function createApi(owner, descriptor = {}) {
       open: openPluginManager,
     }),
     // ---- /engine-platform ----
+    // engine-services: passives and the technology table (docs/EXTENSION_API.md, Passives / Technology).
+    passives: passivesService.api,
+    tech: techService.api,
   };
   return Object.freeze(api);
 }
@@ -2059,6 +2065,7 @@ function onLayoutCleared() {
     emit('mode:changed', { id: null, previous: id });
   }
   layoutPresent = false;
+  passivesService.clear(); techService.clear(); // engine-services
   stackCache = null;
   lastSelection = null;
   clearShapeLayer(false);
@@ -2289,6 +2296,38 @@ export const internals = Object.freeze({
   get bridge() { return bridge; }, get activeMode() { return activeMode; }, lazyExtensions, modeEntries,
   setServerReachable(value) { serverReachable = Boolean(value); },
   applyPluginPayload, unloadExtension, opacityLayers, primitives,
+});
+
+// ---- engine-services: api.passives and api.tech -----------------------------------------------------------
+// Shared by every extension (not namespaced by owner). Both are inert until their first call. Settings live in
+// localStorage under vl3d.<service>.<key>, with an in-memory copy when the browser refuses to store them.
+function serviceStorage(service) {
+  const memory = new Map();
+  const name = (key) => `vl3d.${service}.${key}`;
+  return {
+    get(key) {
+      if (memory.has(key)) return memory.get(key);
+      try { return JSON.parse(globalScope.localStorage?.getItem(name(key)) ?? 'null'); } catch { return null; }
+    },
+    set(key, value) {
+      memory.delete(key);
+      try {
+        if (value === undefined) globalScope.localStorage.removeItem(name(key));
+        else globalScope.localStorage.setItem(name(key), JSON.stringify(value));
+      } catch { memory.set(key, value ?? null); }
+    },
+  };
+}
+
+const passivesService = createPassivesService({
+  layoutKey: () => layoutInfo()?.key || '', data: viewData, index: layoutIndex, layers: stackLayers,
+  pins: () => (layoutIndex()?.pins || []).map(pinRecord), extras: () => viewData()?.technology?.electricalExtras || null,
+  storage: serviceStorage('passives'), emit,
+});
+const techService = createTechService({
+  data: viewData, index: layoutIndex, layers: stackLayers, dielectrics: () => normalizedDielectrics(viewData()?.technology),
+  substrate: () => normalizedSubstrate(viewData()?.technology), storage: serviceStorage('tech'), emit,
+  subscribe: (type, handler) => subscribe('', type, handler),
 });
 
 const globalApi = createApi('', {});

@@ -20,6 +20,8 @@ API version: **1** (`api.version`). Additions keep the version; a breaking chang
 - [Plugins](#plugins)
 - [Modes](#modes)
 - [Services](#services)
+- [Passives](#passives)
+- [Technology](#technology)
 - [Excitation](#excitation)
 - [Deep links](#deep-links)
 - [Coordinates](#coordinates)
@@ -205,6 +207,8 @@ is loaded. API objects are frozen; event handlers run inside `try/catch`.
 | `mode:changed` | `{ id, previous }` | the active analysis mode changed (`id: null` = Off) |
 | `excitation:changed` | `{ source }` | the excitation document was set (`source` of the document) or cleared (`null`) |
 | `plugins:changed` | `{ plugins }` | a plugin was switched, found or lost, or a backend state seen by the page changed (`plugins.list()`) |
+| `passives:changed` | `{ reason, layout }` | the user's list (`reason: 'user'` or `'import'`) or the word table (`'patterns'`) of `api.passives` changed; call `list()` again |
+| `tech:changed` | `{ technologyId, source }` | a technology value was edited (`source: 'user'`), imported (`'import'`) or reset (`'reset'`). Not sent when a layout loads: use `layout:loaded` |
 
 ### `api.layout`
 
@@ -470,9 +474,148 @@ api.services.has('passives')             // provided now, or declared by a lazy 
 Failures return `null` and log a console warning; nothing throws. Service contracts are documented by
 their providers (for example `passives` in [EM_OVERLAY.md](EM_OVERLAY.md)).
 
+## Passives
+
+`api.passives` tells every extension which modules are inductors or transformers, with their windings, ports,
+taps and shields. Recognition is by name (device kinds, instance, cell and top-cell names against a word
+table) plus the user's own list; it never guesses a coil from geometry, and it computes nothing
+electromagnetic. The service is part of the engine and needs no extension.
+
+```js
+const controller = new AbortController();
+for (const passive of await api.passives.list({ signal: controller.signal, onProgress: ({ stage, fraction }) => {} })) {
+  for (const winding of passive.windings) {
+    const [a, b] = winding.ports;                 // drive 1 A from a.at to b.at when nothing better is known
+    if (winding.portsGuessed) say('ports guessed at the conductor ends');
+  }
+}
+const passive = await api.passives.containing(shapeIndex);   // null for a shape outside every passive
+```
+
+| Member | Notes |
+|---|---|
+| `list({ signal?, onProgress? })` | all passives of the layout, computed once and shared by all callers. `progress.stage` is `'match'`, `'collect'` or `'recognise'`. Aborting one caller does not stop the others; a rejected promise is an `AbortError` |
+| `containing(shapeIndex, { signal? })` | the passive whose windings or shields include the shape, or `null`. A miss costs the shape's hierarchy depth (microseconds on any layout); a hit groups that one module's conductors and is cached |
+| `moduleOf(hierPath)` | synchronous, name rules only: `{ id, hierPath, kind, source, matched }` or `null` |
+| `add(hierPath \| shapeIndices, kind, { label? })` | marks a module, or a set of shapes (a net, a trace result), as `'inductor'` or `'transformer'`; returns its id. Overrides the name rules |
+| `remove(id)` | not a passive any more. A module that still matches by name is excluded; `remove('exclude:<path>')` lifts that. Returns whether anything changed |
+| `user()` | the user's entries for this layout: `{ id, type: 'module'\|'exclude'\|'shapes', kind?, hierPath?, shapeIndices?, stale? }`. `stale` is a reason (`'the marked shapes changed'` or `'not in this layout'`) and means that the entry has no effect |
+| `export()` | the user's entries as JSON: `{ schema: 'vl3d.passives.v1', layout, items, patterns? }`; `patterns` only when the user changed the words |
+| `import(document)` | replaces the user's entries for this layout (and the words, when the file has them); all or nothing, an invalid file throws `VL3D-E2027` with `error.field`. Returns `{ items, stale }`: how many entries, and how many have no effect on this layout |
+| `patterns()` / `setPatterns(p)` | the word table `{ words, exclude, transformer, source }`. A plain word matches a whole part of a name (`ind` matches `IND_2`, not `INDEX`); `*` and `?` make a pattern over the whole name. `setPatterns` takes any subset; `null` goes back to the profile's `electricalExtras.passivePatterns` or the built-in words |
+
+A passive:
+
+```ts
+{ id, label, kind: 'inductor'|'transformer', source: 'device'|'name'|'user', matched,   // matched: the word that decided
+  hierPath, bbox: { min, max }, zUm: [z0, z1],          // of the windings; bbox/zUm may be null without any metal
+  shapeIndices: number[],                               // every conductor below: windings and shields
+  windings: [{ shapeIndices, ports: [port, port], taps: port[], portsGuessed, layers, bbox }],
+  shields:  [{ shapeIndices, role: 'shield'|'single-pin', bbox }] }
+port = { name, layer, at: { x, y }, bbox, pin?: { name, hierPath } }                     // pin: only for real pins
+```
+
+* `hierPath` is what `selection.selectInstance()` takes; for a layout that is one device as a whole it is the
+  top cell.
+* A conductor with two or more pins is a winding: the two pins farthest apart along it are the ports, the rest
+  are taps. When no conductor of the module carries two pins, the large conductors on its thickest metal are the
+  windings and their ports are guessed at the two ends (`portsGuessed`).
+* Everything else in the module is in `shields`: no pin (`'shield'`: guard rings, patterned ground) or one pin
+  (`'single-pin'`).
+* Several windings make a transformer unless the user set the kind.
+* A module the user marked is listed even when it holds no metal; `windings` is then empty.
+* Records are shared between callers: do not modify them.
+
+In the viewer: *Inspector → Passives* (list, kind, unmark, mark the selection, word table) and the right-click
+menus of the 3D view and of the hierarchy rows. The list is stored per layout key, the word table per browser;
+*Import…* and *Export* move both to another browser or machine.
+
+## Technology
+
+`api.tech` is the one table of electrical layer data for all extensions: material, thick/thin class,
+conductivity, sheet resistance, resistance per cut and current limits. It merges, field by field, **the user's
+edits > the layer profile > generic defaults**, and says for every value where it came from.
+
+```js
+const tech = api.tech.get();                       // read-only, cached; null without a layout
+const layer = tech.layers.find((entry) => entry.name === 'M6');
+if (layer.thickClass === 'thick') …
+const limit = layer.limits.jRmsMaPerUm2;           // undefined: no limit known
+if (layer.sources.jRmsMaPerUm2 === 'default') say('generic placeholder limit');
+await api.backend.json('/session', { …, tech: api.tech.export() });
+api.on('tech:changed', recompute);
+```
+
+| Member | Notes |
+|---|---|
+| `get()` | the table (`vl3d.tech.v1`, below), frozen |
+| `set(patch)` | user edits: `{ thickThresholdUm?, layers?: { M6: { material?, thickClass?, conductivitySPerM?, sheetResistanceOhmSq?, resistancePerCutOhm?, cutSizeUm?, limits?: { … } } } }` (or `layers` as an array with `name`). `null` for a field, or for a layer, undoes the edit. All or nothing: an invalid value throws `VL3D-E2026` with `error.field`. Returns the new table |
+| `reset(layerName?)` | drops all edits, or those of one layer |
+| `edits()` | the user's edits only |
+| `export()` | plain JSON for a backend or a file: the table plus `edits` |
+| `import(document)` | replaces the edits by those of an exported file, or by the non-generic values of a hand-written `vl3d.tech.v1` table |
+| `defaults()` | the generic values, with a `note` that says what they are |
+| `openPanel({ role?, layer? })` | opens the *Technology* window, optionally at a layer: use it where a result depends on a placeholder |
+
+```ts
+{ schema: 'vl3d.tech.v1', technologyId, source: 'profile'|'user'|'mixed'|'default', thickThresholdUm,
+  layers: [{ name, role: 'metal'|'via'|'contact'|'poly'|…, zBottomUm, zTopUm, thicknessUm, approximate,
+    material: 'Cu'|'Al'|'Au'|'W'|'poly'|null, materialSource: 'profile'|'user'|'assumed',
+    conductivitySPerM, sheetResistanceOhmSq, resistancePerCutOhm, cutSizeUm: [w, h],       // null when not applicable
+    thickClass: 'thick'|'thin'|null,                                                       // metals only
+    limits: { jAvgMaPerUm2?, jRmsMaPerUm2?, jPeakMaPerUm2?, iAvgMaPerCut?, iRmsMaPerCut?, iPeakMaPerCut? },
+    limitsSource: 'profile'|'user'|'default',                                              // best source among the limits
+    sources: { <field or limit>: 'profile'|'user'|'default'|'assumed'|'derived'|'layout' } }],
+  dielectrics: […], substrate: {…}|null }
+```
+
+* **Material**: user, `electrical.material` of the profile, else assumed: aluminium for names starting with
+  `AL`/`AP` or containing `RDL`, copper for other metals, tungsten for contacts and for vias under a metal that is
+  not copper.
+* **Conductivity and sheet resistance** describe the same thing. The best source that gives one also gives the
+  other through the thickness (`derived`). Changing the material drops the profile's conductivity for that layer.
+* **Thick or thin**: thick from `thickThresholdUm` (1 µm unless changed), or as the user says.
+* **Cut size**: the profile's, else the smallest drawn cut of the layer (`layout`).
+* **Persistence**: per technology, that is the layout's `technology.profile` id, or the layout library when the
+  layout has no profile of its own. All cells of a technology share the edits.
+
+In the viewer: *Layers → Technology…*. The table shows every value with its origin; the editor below changes the
+chosen layer or, with *Apply to*, its whole class (thick/thin × material).
+
+### Default limits
+
+**These are generic placeholders, not a process's rules. Replace them with your PDK's values before judging
+reliability.** They exist so that a current-density map shows something sensible before any data is entered.
+
+| mA/µm² | average | rms | peak |
+|---|---|---|---|
+| Thick Cu | 10 | 10 | 100 |
+| Thin Cu | 10 | 30 | 100 |
+| Thick Al | 5 | 8 | 50 |
+| Thin Al | 5 | 20 | 50 |
+
+(1 MA/cm² = 10 mA/µm².) Where the numbers come from:
+
+* *average* (electromigration): MIL-PRF-38535F (1 December 2002), appendix A, paragraph A.3.5.5 "Internal
+  conductors", table "Maximum allowable current density": copper 1×10⁶ A/cm², aluminium glassivated 5×10⁵,
+  refractory metals (Mo, W, Ti-W, Ti-N) glassivated 5×10⁵, gold 6×10⁵; aluminium without glassivation and all
+  other materials 2×10⁵ A/cm². It is a general limit for qualified microcircuits at worst-case operating
+  conditions; later revisions of the specification were not checked. Real process limits differ with temperature, lifetime, width and layer.
+* *rms* (self-heating): our own estimate, J = √(ΔT·k / (ρ·t·h)) for a line of thickness t on oxide of height h with
+  ΔT = 10 K, k = 1.1 W/(m·K) and the resistivity near 100 °C, rounded. A thick line heats more per area and sits
+  higher, so its limit is lower.
+* *peak*: ten times the average. Published short-pulse experiments open AlCu lines at about 6×10⁷ A/cm²
+  (600 mA/µm²).
+* *per cut*: the average density of the metal above, times the area of the cut; twice that for rms and ten times
+  for peak. Without a known cut size there is no default.
+
+Resistance defaults are 2 Ω per via cut, 20 Ω per contact cut and 10 Ω/□ for poly. A bulk conductivity is a
+textbook value; thin damascene lines conduct less.
+
 ## Excitation
 
-One shared description of terminal currents and voltages for all modes, schema `vl3d.excitation.v1`,
+One shared description of terminal currents and voltages for all modes, schema `vl3d.excitation.v1` or
+`vl3d.excitation.v2` (v1 plus average/rms/peak currents per terminal and references to a waveform file),
 documented in [EXCITATION.md](EXCITATION.md): `api.excitation.get() / set(doc, { source }) / clear() /
 forNet(netKeyOrShapeIndices)` and the `excitation:changed` event. Nothing may block on it: without a
 document every mode uses its own default. The *Excitation…* dialog loads a JSON file, shows the terminal
@@ -573,6 +716,9 @@ Details worth knowing when you write an extension:
 22. Added in 1.3.0: `overlay.shapeOpacity`, `overlay.points`, `overlay.arrows`, `ui.kit`, `ui.settings`, `plugins`,
     `backend.service` and the event `plugins:changed`. `modes.list()` entries carry the plugin's name in `plugin`, and
     modes of one plugin are listed together.
+22. Engine services: `api.passives` and `api.tech` are the same objects for every extension and for
+    `window.VL3D` (their data is not namespaced by extension). `api.passives` is independent of the older
+    `passives` *service* of the built-in EM extension, whose records are one per winding.
 
 ## Viewer integration
 
