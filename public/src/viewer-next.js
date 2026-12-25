@@ -33,7 +33,7 @@ import { layerExplodeOffset, layerSideLabelCandidates } from './viewer/explode.j
 import { updateLayerPanel } from './viewer/panels/layers.js';
 import { bindHierarchyPreview, refreshSelectionPanelState } from './viewer/panels/hierarchy.js';
 import { revealInspector, showWorkspacePanel, updateInspector, updatePinAndConnectionLists, updateSelectionLegend } from './viewer/panels/inspector.js';
-import { exactCachedRecord, hideLoading, loadManifest, renderCatalogOptions, requestedLayoutKey, restoreLibrarySession, restoreRememberedSettings, showError, showLoading, syncLoadSourceFields } from './viewer/load-ui.js';
+import { exactCachedRecord, hideLoading, listCachedCells, loadManifest, renderCatalogOptions, requestedLayoutKey, restoreLibrarySession, restoreRememberedSettings, showError, showLoading, syncLoadSourceFields } from './viewer/load-ui.js';
 import { activateLayout, fetchLayout, loadSelectedCell } from './viewer/loader.js';
 import { applyRequestedViewState, bindViewTools, loadExample } from './viewer/examples.js';
 import { bindFindBox, closeFindResults, searchExtras } from './viewer/find.js';
@@ -77,6 +77,7 @@ Object.assign(app, {
   updatePublicState,
   fetchLayout,
   activateLayout,
+  loadSelectedCell,
   setNetRoots,
   rebuildNetGroups,
   labelWorldPosition,
@@ -151,7 +152,7 @@ async function main() {
   if (!session && requestedKey) {
     const cached = exactCachedRecord(requestedKey);
     if (cached) {
-      S.layoutCatalog = new Map([[cached.key, cached]]);
+      listCachedCells(requestedKey);
       if (libraryLabel) {
         libraryLabel.textContent = `${cached.library} · cached`;
         libraryLabel.title = 'Cached layout selected from the URL';
@@ -171,7 +172,7 @@ async function main() {
     applyRequestedViewState();
     return;
   }
-  if (!session) renderCatalogOptions('', '');
+  if (!session) listCachedCells('');
   hideLoading();
   window.__VL3D_APP_BOOTING = false;
   if (S.libraryRecoveryError) {

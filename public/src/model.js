@@ -174,20 +174,87 @@ export function buildLayoutIndex(data) {
   return step.value;
 }
 
+function extendBox(box, bbox) {
+  if (!bbox) return box;
+  if (!box) return { min: [...bbox.min], max: [...bbox.max] };
+  box.min[0] = Math.min(box.min[0], bbox.min[0]);
+  box.min[1] = Math.min(box.min[1], bbox.min[1]);
+  box.max[0] = Math.max(box.max[0], bbox.max[0]);
+  box.max[1] = Math.max(box.max[1], bbox.max[1]);
+  return box;
+}
+
+function netRecordOf(shapes) {
+  const [first] = shapes;
+  const record = { key: first.netKey, path: first.hierPath, net: first.net, shapeCount: 0, layers: new Set(), bbox: null };
+  for (const shape of shapes) {
+    record.shapeCount += 1;
+    record.layers.add(shape.layer);
+    record.bbox = extendBox(record.bbox, shape.bbox);
+  }
+  return record;
+}
+
+function normalizeShape(shape, shapeIndex) {
+  shape.shapeIndex = shapeIndex;
+  shape.hierPath = normalizedText(shape.hierPath);
+  shape.layer = normalizedLayer(shape.layer);
+  shape.net = normalizedText(shape.net);
+  shape.bbox = safeBBox(shape.bbox);
+  shape.netKey = scopedNetKey(shape.hierPath, shape.net);
+}
+
+const scopeLayerKey = (shape) => `${shape.hierPath}|${shape.layer}`;
+
+// The lists of shapes by net and by path|layer of a layout that differs from an indexed one in a few
+// shapes: only the lists those are in are made again, everything else is shared with the former index.
+function patchedShapeLists(shapes, former) {
+  const { index, added, removedShapes } = former;
+  const lists = (map, keyOf) => {
+    const result = new Map(map);
+    const touched = new Map(); // key -> [gone, new]
+    const touch = (shape, side) => {
+      const key = keyOf(shape);
+      if (!key) return;
+      let entry = touched.get(key);
+      if (!entry) { entry = [new Set(), []]; touched.set(key, entry); }
+      if (side) entry[1].push(shape); else entry[0].add(shape);
+    };
+    for (const shape of removedShapes) touch(shape, 0);
+    for (const shapeIndex of added) touch(shapes[shapeIndex], 1);
+    for (const [key, [gone, fresh]] of touched) {
+      const list = (map.get(key) || []).filter((shape) => !gone.has(shape)).concat(fresh);
+      list.sort((first, second) => first.shapeIndex - second.shapeIndex);
+      if (list.length) result.set(key, list); else result.delete(key);
+    }
+    return { result, keys: [...touched.keys()] };
+  };
+  const byNet = lists(index.shapesByNet, (shape) => shape.netKey);
+  const nets = new Map(index.netRecords);
+  for (const key of byNet.keys) {
+    const list = byNet.result.get(key);
+    if (list) nets.set(key, netRecordOf(list)); else nets.delete(key);
+  }
+  return { shapesByNet: byNet.result, shapesByScopeLayer: lists(index.shapesByScopeLayer, scopeLayerKey).result, nets };
+}
+
 // Same index, built as a generator that yields progress every few thousand shapes so a caller can
 // spread a large layout over several event-loop turns. The generator's return value is the index.
-export function* buildLayoutIndexSteps(data) {
+// `former` (a reload, viewer/loader.js): { index, added, removedShapes, inPlace } of the layout this one was
+// read again from. All shapes but data.shapes[added] are indexed records of it, and with `inPlace` they
+// also kept their numbers.
+export function* buildLayoutIndexSteps(data, former = null) {
   const startedAt = performance.now();
   const instances = Array.isArray(data.instances) ? data.instances : [];
   const shapes = Array.isArray(data.shapes) ? data.shapes : [];
   const instancesByPath = new Map();
   const childrenByPath = new Map();
-  const shapesByNet = new Map();
-  const shapesByScopeLayer = new Map();
+  let shapesByNet = new Map();
+  let shapesByScopeLayer = new Map();
   const pinsByPath = new Map();
   const connectionsByOccurrence = new Map();
   const netGraph = new Map();
-  const nets = new Map();
+  let nets = new Map();
 
   for (const instance of instances) {
     instance.hierPath = normalizedText(instance.hierPath || instance.path);
@@ -197,45 +264,19 @@ export function* buildLayoutIndexSteps(data) {
     addMapList(childrenByPath, instance.parentPath, instance);
   }
 
-  for (let shapeIndex = 0; shapeIndex < shapes.length; shapeIndex += 1) {
-    if ((shapeIndex & 8191) === 0) yield { label: 'Indexing nets and hierarchy', done: shapeIndex, total: shapes.length };
-    const shape = shapes[shapeIndex];
-    shape.shapeIndex = shapeIndex;
-    shape.hierPath = normalizedText(shape.hierPath);
-    shape.layer = normalizedLayer(shape.layer);
-    shape.net = normalizedText(shape.net);
-    shape.bbox = safeBBox(shape.bbox);
-    shape.netKey = scopedNetKey(shape.hierPath, shape.net);
-    addMapList(shapesByScopeLayer, `${shape.hierPath}|${shape.layer}`, shape);
-    if (!shape.netKey) continue;
-    addMapList(shapesByNet, shape.netKey, shape);
-    let netRecord = nets.get(shape.netKey);
-    if (!netRecord) {
-      netRecord = {
-        key: shape.netKey,
-        path: shape.hierPath,
-        net: shape.net,
-        shapeCount: 0,
-        layers: new Set(),
-        bbox: null,
-      };
-      nets.set(shape.netKey, netRecord);
+  if (former?.inPlace) {
+    for (const shapeIndex of former.added) normalizeShape(shapes[shapeIndex], shapeIndex);
+    ({ shapesByNet, shapesByScopeLayer, nets } = patchedShapeLists(shapes, former));
+  } else {
+    const fresh = former ? new Set(former.added) : null;
+    for (let shapeIndex = 0; shapeIndex < shapes.length; shapeIndex += 1) {
+      if ((shapeIndex & 8191) === 0) yield { label: 'Indexing nets and hierarchy', done: shapeIndex, total: shapes.length };
+      const shape = shapes[shapeIndex];
+      if (!fresh || fresh.has(shapeIndex)) normalizeShape(shape, shapeIndex);
+      addMapList(shapesByScopeLayer, scopeLayerKey(shape), shape);
+      if (shape.netKey) addMapList(shapesByNet, shape.netKey, shape);
     }
-    netRecord.shapeCount += 1;
-    netRecord.layers.add(shape.layer);
-    if (shape.bbox) {
-      if (!netRecord.bbox) {
-        netRecord.bbox = {
-          min: [...shape.bbox.min],
-          max: [...shape.bbox.max],
-        };
-      } else {
-        netRecord.bbox.min[0] = Math.min(netRecord.bbox.min[0], shape.bbox.min[0]);
-        netRecord.bbox.min[1] = Math.min(netRecord.bbox.min[1], shape.bbox.min[1]);
-        netRecord.bbox.max[0] = Math.max(netRecord.bbox.max[0], shape.bbox.max[0]);
-        netRecord.bbox.max[1] = Math.max(netRecord.bbox.max[1], shape.bbox.max[1]);
-      }
-    }
+    for (const [key, list] of shapesByNet) nets.set(key, netRecordOf(list));
   }
 
   const explicitPins = (Array.isArray(data.pins) ? data.pins : [])
@@ -288,6 +329,7 @@ export function* buildLayoutIndexSteps(data) {
     connections,
     connectionsByOccurrence,
     netGraph,
+    netRecords: nets,
     netRows,
     maxDepth,
     rootPath: normalizedText(data.cell),

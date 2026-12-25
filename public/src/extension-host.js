@@ -2167,14 +2167,24 @@ function onLayoutCleared() {
   emit('layout:cleared', {});
 }
 
-function onLayoutLoaded() {
+// What the file of a reloaded layout has that is new; extensions get their own object, the arrays are shared.
+function changeDetails(changed) {
+  if (!changed) return null;
+  return {
+    cells: [...(changed.cells || [])], layers: [...(changed.layers || [])],
+    shapes: changed.shapes ? { added: changed.shapes.added, removed: changed.shapes.removed } : null,
+    idMap: changed.idMap || null, runs: changed.runs || null, parts: changed.parts ? { ...changed.parts } : null, recentred: changed.recentred !== false,
+  };
+}
+
+function onLayoutLoaded(changed = null) {
   layoutPresent = true;
   loadedKey = bridge.loadKey() || bridge.layoutKey();
   stackCache = null;
   lastSelection = null;
   labelsDirty = true;
   syncUserData();
-  emit('layout:loaded', () => ({ info: layoutInfo() }));
+  emit('layout:loaded', () => ({ info: layoutInfo(), changed: changeDetails(changed) }));
   if (listenerCount('selection:changed')) selectionChanged();
   renderSelectionActions();
   if (modeEntries.size) renderModeSwitcher();
@@ -2191,8 +2201,7 @@ function onLayoutLoaded() {
 // selection as before. Follows 'layout:loaded', after the active mode was activated again.
 function onLayoutReloaded(details) {
   enqueueMode(async () => {
-    const changed = details?.changed || {};
-    emit('layout:reloaded', () => ({ info: layoutInfo(), changed: { cells: [...(changed.cells || [])], layers: [...(changed.layers || [])] } }));
+    emit('layout:reloaded', () => ({ info: layoutInfo(), changed: changeDetails(details?.changed || {}) }));
   });
 }
 // [engine-render] A mode may say with which parameters it wants to be activated again after a reload.

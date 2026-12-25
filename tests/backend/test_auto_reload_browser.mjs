@@ -41,7 +41,8 @@ export function activate(api) {
   const log = window.probeLog = [];
   let metric = '';
   api.modes.register({ id: 'probe', title: 'Probe', activate(ctx) { metric = ctx.params.metric || 'rms'; log.push(['activate', metric, api.selection.get().netKeys.length]); window.setMetric = (value) => { metric = value; }; }, deactivate() { log.push(['deactivate']); }, capture: () => ({ metric }) });
-  api.on('layout:reloaded', (event) => log.push(['reloaded', api.modes.active(), event.changed]));
+  api.on('layout:loaded', (event) => { window.loadedWith = event.changed; });
+  api.on('layout:reloaded', (event) => { window.change = event.changed; log.push(['reloaded', api.modes.active(), { cells: event.changed.cells, layers: event.changed.layers }]); });
 }
 `);
 
@@ -104,6 +105,15 @@ try {
   assert.equal(await page.locator('#loadingOverlay').isHidden(), true);
   assert.deepEqual(await page.evaluate(() => window.probeLog), [['activate', 'avg', 1], ['deactivate'], ['activate', 'peak', 1], ['reloaded', 'probe', { cells: ['TOP', 'UNIT'], layers: ['M1', 'M2', 'M3'] }]]);
 
+  // what changed, in numbers: both shapes of I1 moved, one came
+  const changeNow = () => page.evaluate(() => { const { shapes, idMap, runs, parts, recentred } = window.change; return { added: [...shapes.added], removed: [...shapes.removed], idMap: [...idMap], runs, parts, recentred, early: window.loadedWith?.idMap === idMap }; });
+  assert.deepEqual(await changeNow(), { added: [2, 3, 4], removed: [2, 3], idMap: [0, 1, -1, -1], runs: [[0, 0, 2]], parts: { stack: true, instances: true, pins: false, connections: false }, recentred: true, early: true });
+  assert.equal(await page.evaluate(() => window.__VL3D_PERF.load.reader), 'worker-delta');
+  const contentOf = (view) => view.evaluate(() => JSON.stringify([window.VL3D.layout.nets().map((net) => [net.key, net.shapeCount, net.bbox]), window.VL3D.layout.shapes().map(({ index, layer, netKey, bbox }) => [index, layer, netKey, bbox]), window.VL3D.layout.data().shapes.map((shape) => shape.shapeIndex)]));
+  const second = await browser.newPage({ viewport: { width: 800, height: 600 } });
+  await second.goto(page.url()); await second.waitForFunction(() => window.VL3D?.layout.info()?.shapeCount === 5, undefined, { timeout: 60000 });
+  assert.equal(await contentOf(page), await contentOf(second), 'a reloaded layout is the layout a fresh page reads'); await second.close();
+
   // ---- a pin and a module, found again by name ----
   await page.evaluate(() => window.VL3D.selection.selectPin({ name: 'P' })); await idle();
   write(JSON.stringify(layoutOf(1, true))); await page.waitForFunction(() => window.probeLog.filter((entry) => entry[0] === 'reloaded').length === 2, undefined, { timeout: 60000 }); await idle();
@@ -136,6 +146,22 @@ try {
   write(JSON.stringify(layoutOf(2, true))); await pause(2500);
   assert.equal(await page.evaluate(() => window.looked), 0, 'off: the file is not looked at'); assert.equal(await shapeCount(), 4);
   await page.locator('#reloadStatus').click(); await until('reloaded', 'manual reload while off'); await idle(); assert.equal(await shapeCount(), 5);
+
+  // ---- the start page and the Load window list what is in the data directory ----
+  const start = await browser.newPage({ viewport: { width: 1280, height: 860 } });
+  start.on('pageerror', (error) => errors.push(error.message));
+  await start.goto(`http://127.0.0.1:${ready.port}/public/index.html`);
+  await start.locator('.guide-cells button', { hasText: 'TOP' }).waitFor({ timeout: 60000 });
+  await start.locator('#loadLibraryBtn').click(); await start.locator('#loadCellFields').waitFor({ state: 'visible' });
+  assert.deepEqual(await start.locator('#loadCellSelect option').allTextContents(), ['Select a cell', 'TOP · ready · 4']);
+  // a file of the same name from elsewhere is added, not put in its place
+  writeFileSync(join(directory, 'edited top.json'), JSON.stringify({ ...layoutOf(3, true), shapes: layoutOf(3, true).shapes.map((shape, id) => ({ id, ...shape })), shapeCount: 5, instanceCount: 1, pinCount: 1, connectionCount: 0 }));
+  await start.locator('#loadSourceKind').selectOption('stream'); await start.locator('#streamPathInput').fill(join(directory, 'edited top.json')); await start.locator('#applyLibraryBtn').click();
+  await start.waitForFunction(() => window.VL3D?.layout.info()?.shapeCount === 5 && document.querySelector('#reloadStatus')?.hidden === false, undefined, { timeout: 60000 });
+  assert.equal(await start.evaluate(() => window.VL3D.layout.info().key), 'SYNTH/TOP/layout#edited_top.json');
+  assert.deepEqual((await start.locator('#cellSelect option').allTextContents()).slice(1), ['TOP · ready · 4', 'TOP · edited_top.json · ready · 5']);
+  assert.equal(await start.evaluate(() => window.VL3D.layout.data().shapes.map((shape) => shape.id).join()), '0,1,2,3,4');
+  await start.close();
 
   // ---- a file opened in the browser has no path to look at ----
   await page.locator('#fileInput').setInputFiles({ name: 'mine.json', mimeType: 'application/json', buffer: Buffer.from(whole) });

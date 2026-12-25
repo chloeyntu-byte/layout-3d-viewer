@@ -195,8 +195,8 @@ is loaded. API objects are frozen; event handlers run inside `try/catch`.
 
 | Type | Payload | When |
 |---|---|---|
-| `layout:loaded` | `{ info }` | after a layout is built (see `layout.info()`) |
-| `layout:reloaded` | `{ info, changed: { cells: [], layers: [] } }` | the file of the opened layout changed and its new content is on screen, with camera, layers, selection and section as before. Follows `layout:cleared` and `layout:loaded`, after the active mode was activated again. `changed` names the master cells and layers with other shapes than before (moved, added, removed, other net); both lists are empty when no shape differs. Shape indices are new in any case. Added in 1.3.0 |
+| `layout:loaded` | `{ info, changed }` | after a layout is built (see `layout.info()`). `changed` is `null` when a layout was opened, and says [what changed](#what-changed-in-a-reload) when the file of the opened one was read again (1.3.0) |
+| `layout:reloaded` | `{ info, changed }` | the file of the opened layout changed and its new content is on screen, with camera, layers, selection and section as before. Follows `layout:cleared` and `layout:loaded`, after the active mode was activated again. The same [`changed`](#what-changed-in-a-reload). Added in 1.3.0 |
 | `layout:cleared` | `{}` | before the next layout replaces the current one; per-layout overlays are already gone |
 | `selection:changed` | `{ selection }` | nets, modules, pin or physical-trace result changed (same object as `selection.get()`) |
 | `pick` | `{ shapeIndex, layer, netKey, hierPath, point:{x,y,zUm}, button, shiftKey, altKey, ctrlKey, pin, clientX, clientY, pickMs }` | click without drag on the canvas (left or right button). Hit fields are `null` on empty space; `pin` is set when the click selected a pin marker; `clientX/clientY` are the pointer position (pass them to `camera.ray()` to hit your own 3D objects) |
@@ -329,6 +329,47 @@ render styles work.
 
 * Animated `camera.set`.
 * A scene depth texture or render-pass hook for extensions (use depth-tested overlay materials).
+
+### What changed in a reload
+
+`layout:loaded` and `layout:reloaded` carry the same `changed` object after the file was read again, so an analysis can
+keep what is still right and work out only the rest:
+
+```ts
+changed = {
+  cells: string[], layers: string[],   // master cells and layers that have a shape that came or went
+  shapes: { added: Int32Array, removed: Int32Array } | null,   // new indices; indices of the former layout
+  idMap: Int32Array | null,            // former shape index -> index now, -1 when the shape is gone
+  runs: [from, to, count][] | null,    // idMap as stretches: from+i -> to+i for i < count
+  parts: { stack, instances, pins, connections } | null,       // true: that part of the file differs, too
+  recentred: boolean,                  // the middle of the layout moved, and with it all *world* coordinates
+}
+```
+
+* A shape is the same when everything the file says about it is (layer, net, path, geometry, …). A widened, moved
+  or renamed one is in `removed` under its old index and in `added` under its new one.
+* `added` and `removed` are in ascending order; both empty means that no shape changed. Indices not in `idMap`'s
+  values are exactly those in `added`.
+* `parts.stack`: a layer or the technology is different (heights, conductivity, …). Results that use them are then out
+  of date even if no shape changed.
+* `shapes`, `idMap`, `runs` and `parts` are `null` together when the pairing is not known: more than half of a
+  large layout is new, or the page could not read the file in a worker. Then start over, as for another layout.
+* The arrays are shared by all listeners: read them, do not write.
+* `runs` is short after an ordinary edit (two or three stretches for a hundred thousand shapes) and is the form to
+  send to a backend, together with `added` and `removed`.
+
+```js
+let results = new Map();                       // netKey -> { shapes: Int32Array, value }
+api.on('layout:loaded', ({ changed }) => {
+  if (!changed?.idMap || changed.parts.stack) { results.clear(); return; }
+  for (const [key, result] of results) {
+    const now = result.shapes.map((index) => changed.idMap[index]);
+    if (now.includes(-1)) results.delete(key);  // it lost a shape: solve it again
+    else result.shapes = now;
+  }
+  // changed.shapes.added may touch other results: test them against the new shapes.
+});
+```
 
 ## UI kit
 
@@ -759,7 +800,7 @@ bridge object (getters and callbacks over its live state) and calls a few hooks,
 | `setShapeTransparency(levels, indices)` (bridge) | `viewer/colors.js` | per-shape opacity in the byte the selection outline's mask uses; the surface shader drops that share of the pixels |
 | `shapeColorOverride(record, base, target, fill)` | top of `styledRecordColor` | heat-map / explicit shape colours in the normal record colour pass |
 | `hooks.layoutCleared()` / `hooks.layoutLoaded()` | `activateLayout`, before `clearLayoutScene` / before returning | `layout:cleared` / `layout:loaded` |
-| `hooks.layoutReloaded({ changed })` | `viewer/reload.js`, after the view was restored | `layout:reloaded` |
+| `hooks.layoutLoaded(changed)`, `hooks.layoutReloaded({ changed })` | `viewer/reload.js`, after the view was restored | `layout:reloaded` |
 | `hooks.inspectorUpdated()` | `updateAllColors`, after `updateInspector` | `selection:changed`, extension selection actions |
 | `hooks.pick(event, pin)` | `SimpleOrbitControls.onPointerUp` (click without drag) | `pick` |
 | `hooks.layersChanged()` | `updateLayerVisibility`, Wires switch | `layers:changed` |

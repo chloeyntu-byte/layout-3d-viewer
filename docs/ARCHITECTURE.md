@@ -187,8 +187,51 @@ through `updateAllColors()`, must call `requestRender()` without a scope.
 
 ## Reload when the file changes
 
-`viewer/reload.js` asks `GET /api/layouts/watch?key=` every 1.5 s while the page is visible (0.4 s while a
+`viewer/reload.js` asks `GET /api/layouts/watch?key=` every second while the page is visible (0.15 s while a
 change settles). The server only looks at size, time and inode of the files behind the layout
 (`tools/layout_watch.mjs`), so nothing runs when no viewer asks. New data is read and compared beside
 the running scene and swapped in by `activateLayout()` in one step; view, selection and mode are restored
 before the first new frame.
+
+```
+file changed -> layout-worker.js     bytes, scanLayout(): place and 64-bit print of every shape and part
+                    |                alignShapes(prints of the reading on screen, new prints) -> idMap, added, removed
+                    v                parse and send only the added shapes and the parts that differ
+             loader.js               new raw layout = former shapes by reference + added ones  (layoutDeltas)
+                    |                display records: kept (same number), or copied with the new number
+                    v
+             model.js                buildLayoutIndexSteps(data, former): only touched nets and scopes are listed again
+                    |
+                    v
+             scene-build.js          the scene, still built from all shapes
+                    |
+                    v
+             extension-host.js       'layout:loaded' / 'layout:reloaded' with `changed`
+```
+
+The first reading of a layout uses the same scan: the worker parses and sends the shapes in pieces and keeps no
+copy, and the page stores the prints (`printsOf`, 8 bytes per shape) for the next reading.
+**Rebuilding only the changed geometry** can start in `activateLayout()` (`viewer/loader.js`): at the commit
+`delta` (`{ idMap, added, removed }`) and `options.changed` (`recentred`, `parts.stack`) are at hand, the former
+scene is still complete, and unchanged shapes in `normalized.shapes` are the very objects the former records point
+to (`record.shape`) as long as their number did not change. When `recentred` or `parts.stack` is true, positions
+or heights of everything differ.
+
+## Export and import
+
+```
+Virtuoso  tools/oa_dump.il              every master cell once, in database units (TSV v5)
+              |
+Python    tools/convert_layout_tsv.py   tools/layout_hierarchy.py: counts, limits, occurrences -> JSON text
+              |                         tools/json_files.py: C encoder, threaded gzip
+data dir  <LIB>@<CELL>@<VIEW>.json(.gz) + manifest.json
+              |
+server    tools/server.mjs              imports of GDSII/OASIS/JSON files; tools/layout_stage.mjs checks and copies
+                                        results on a thread, so requests are answered meanwhile
+```
+
+A drawing (one master in one orientation) is worked out once; an occurrence adds its offset, path and numbers to the
+prepared JSON text. `plan_limits()` knows the size of every hierarchy level beforehand: limits leave out whole
+levels, are raised for layouts that need it, and `exportStatus.message` says what is missing.
+A manifest entry is identified by library, cell and view, plus `variant` when a second file with the same three was
+imported (`entryKey()` in `tools/layout_catalog.mjs` and `viewer/load-ui.js`).

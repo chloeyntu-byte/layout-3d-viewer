@@ -26,12 +26,16 @@ import { updateInspector } from './panels/inspector.js';
 import { beginLayoutLoad, entryKey, finishLayoutLoad, hideLoading, mergeManifestEntry, renderCatalogOptions, selectTypedRecord, showLoading } from './load-ui.js';
 
 let lastFetchTiming = null;
+// Fingerprints of the readings of server files, for the next reading of the same file (layout-delta.js).
+const printsOf = new WeakMap();
 
 // Reads and parses a layout in a module worker (public/src/layout-worker.js); the page receives the
 // shapes in slices, each deserialised in its own task, instead of one long JSON.parse. Resolves to
 // the parsed value. Rejects with `workerUnavailable` when no worker could run, so callers fall back
-// to reading on the page.
-function readLayoutInWorker(request, signal, onProgress) {
+// to reading on the page. With `former` (the raw layout on screen) only what changed is handed over: the
+// result has the unchanged shapes and parts of `former` in it, and its delta is in `layoutDeltas`.
+export const layoutDeltas = new WeakMap(); // raw layout -> { idMap, added, removed, ids, same, former }
+function readLayoutInWorker(request, signal, onProgress, former = null) {
   let worker;
   try {
     worker = new Worker(new URL('./layout-worker.js', SRC_URL), { type: 'module' });
@@ -43,6 +47,7 @@ function readLayoutInWorker(request, signal, onProgress) {
     let shapes = null;
     let received = 0;
     let started = false;
+    let same = [];
     const finish = (settle, value) => {
       worker.terminate();
       signal?.removeEventListener('abort', abort);
@@ -59,10 +64,21 @@ function readLayoutInWorker(request, signal, onProgress) {
       started = true;
       if (message.type === 'header') {
         data = message.data;
+        same = message.same || [];
+        for (const part of same) data[part] = former[part];
         if (message.shapeCount >= 0) {
           shapes = new Array(message.shapeCount);
           data.shapes = shapes;
         }
+      } else if (message.type === 'delta') {
+        const { idMap, added, removed, items, ids } = message;
+        const old = former.shapes;
+        for (let index = 0; index < idMap.length; index += 1) if (idMap[index] >= 0) shapes[idMap[index]] = old[index];
+        added.forEach((target, index) => { shapes[target] = items[index]; });
+        layoutDeltas.set(data, { idMap, added, removed, ids, same, former });
+        onProgress?.(shapes.length, shapes.length);
+      } else if (message.type === 'prints') {
+        printsOf.set(data, message.prints);
       } else if (message.type === 'shapes') {
         const { items, offset } = message;
         for (let index = 0; index < items.length; index += 1) shapes[offset + index] = items[index];
@@ -74,7 +90,8 @@ function readLayoutInWorker(request, signal, onProgress) {
         finish(reject, Object.assign(new Error(message.message), { stage: message.stage, status: message.status }));
       }
     };
-    worker.postMessage(request);
+    const baseline = former && Array.isArray(former.shapes) ? printsOf.get(former) : null;
+    worker.postMessage(baseline ? { ...request, baseline } : request);
   });
 }
 
@@ -84,12 +101,12 @@ function showReadProgress(label) {
   };
 }
 
-export async function fetchLayout(entry, signal) {
+export async function fetchLayout(entry, signal, former = null) {
   const requestedAt = performance.now();
   const url = new URL(`../${entry.path}`, SRC_URL);
   try {
-    const data = await readLayoutInWorker({ url: url.href }, signal, showReadProgress(`Reading ${entry.cell || entry.path}`));
-    lastFetchTiming = { readMs: performance.now() - requestedAt, reader: 'worker' };
+    const data = await readLayoutInWorker({ url: url.href }, signal, showReadProgress(`Reading ${entry.cell || entry.path}`), former);
+    lastFetchTiming = { readMs: performance.now() - requestedAt, reader: layoutDeltas.has(data) ? 'worker-delta' : 'worker' };
     return data;
   } catch (error) {
     if (error?.name === 'AbortError') throw error;
@@ -184,6 +201,7 @@ export async function loadSelectedCell(refresh = false) {
     url.searchParams.set('library', data.library || entry.library || '');
     url.searchParams.set('cell', data.cell);
     url.searchParams.set('view', data.view || entry.view || 'layout');
+    if (entry.variant) url.searchParams.set('variant', entry.variant); else url.searchParams.delete('variant');
     window.history.replaceState(null, '', url);
     return true;
   } catch (error) {
@@ -251,17 +269,27 @@ export async function loadLocalFile(file) {
 }
 
 // Copies each input record (the display index decorates records in place and the raw objects must
-// stay intact for the physical tracer), yielding between slices on large layouts.
-function* copyInputRecords(records, target) {
+// stay intact for the physical tracer), yielding between slices on large layouts. After a reload a shape
+// that is as it was keeps the indexed record the scene already uses, or a copy of it under its new number.
+function* copyInputRecords(records, target, delta, shown) {
+  if (delta) {
+    const { idMap } = delta;
+    for (let index = 0; index < idMap.length; index += 1) {
+      const now = idMap[index];
+      if (now === index) target[now] = shown[index];
+      else if (now >= 0) target[now] = { ...shown[index], shapeIndex: now };
+    }
+  }
   for (let index = 0; index < records.length; index += 1) {
     if ((index & 8191) === 0) yield { label: 'Reading shapes', done: index, total: records.length };
-    target[index] = { ...records[index] };
+    if (!target[index]) target[index] = { ...records[index] };
   }
 }
 
 // `options` (a reload of the layout on screen, viewer/reload.js): { quiet } keeps the scene in view
 // instead of the loading card, { beforeCommit } is awaited right before the scene is swapped and
-// { afterLoaded } runs right after it, before the first frame of the new scene.
+// { afterLoaded } runs right after it, before the first frame of the new scene. { changed } says what is
+// new (reload.js, describeChange); extensions get it with 'layout:loaded'.
 export async function activateLayout(rawData, sourceName, generation, startedAt, options = {}) {
   if (Object.hasOwn(rawData || {}, 'units') && (typeof rawData.units !== 'string' || !['um', 'µm', 'μm'].includes(rawData.units.trim().toLowerCase()))) {
     throw codedError('E4003', "Viewer geometry requires micrometre units (um, µm or μm). Convert all XY coordinates, widths, extensions, bounding boxes and pin/instance geometry consistently; changing only the units label is insufficient. The current layout is kept.");
@@ -277,21 +305,26 @@ export async function activateLayout(rawData, sourceName, generation, startedAt,
   S.layoutBuilding = true;
   try {
     let shapes = rawData.shapes;
+    const delta = layoutDeltas.get(rawData)?.former === S.currentElectricalData ? layoutDeltas.get(rawData) : null;
     if (Array.isArray(rawData.shapes)) {
       shapes = new Array(rawData.shapes.length);
-      if (!(await runBuildSliced(copyInputRecords(rawData.shapes, shapes), generation))) return false;
+      if (!(await runBuildSliced(copyInputRecords(rawData.shapes, shapes, delta, S.currentData?.shapes), generation))) return false;
     }
     const normalized = completeRoutingStack({
       ...rawData,
       shapes,
-      instances: Array.isArray(rawData.instances) ? rawData.instances.map((instance) => ({ ...instance })) : rawData.instances,
+      instances: delta?.same.includes('instances') ? S.currentData.instances
+        : Array.isArray(rawData.instances) ? rawData.instances.map((instance) => ({ ...instance })) : rawData.instances,
     });
     if (!normalized.cell || !Array.isArray(normalized.shapes) || !Array.isArray(normalized.instances)) {
       throw codedError('E9003', 'Unsupported layout JSON: expected cell, shapes, and instances');
     }
     phase('normalizeMs');
     const bounds = computeBounds(normalized);
-    const indexSteps = buildLayoutIndexSteps(normalized);
+    const indexSteps = buildLayoutIndexSteps(normalized, delta && {
+      index: S.currentIndex, added: delta.added, removedShapes: Array.from(delta.removed, (old) => S.currentData.shapes[old]),
+      inPlace: delta.idMap.length === shapes.length && delta.idMap.every((now, old) => now === old || now < 0),
+    });
     let index = null;
     const collectIndex = function* collectIndex() { index = yield* indexSteps; };
     if (!(await runBuildSliced(collectIndex(), generation, `${normalized.cell} · `))) return false;
@@ -311,7 +344,14 @@ export async function activateLayout(rawData, sourceName, generation, startedAt,
     if (options.beforeCommit) await options.beforeCommit();
     if (generation !== S.loadGeneration) return false;
 
+    const moved = !S.currentBounds || bounds.centerX !== S.currentBounds.centerX || bounds.centerY !== S.currentBounds.centerY;
+
     // ---- commit: swap the scene in one synchronous step ----
+    if (delta) {
+      // The former raw layout is given up here; its shapes live on under the numbers of the new file.
+      if (delta.ids) for (let index = 0; index < delta.ids.length; index += 1) { rawData.shapes[index].id = delta.ids[index]; shapes[index].id = delta.ids[index]; }
+      delta.former = null;
+    }
     S.currentData = normalized;
     S.currentElectricalData = rawData;
     viewHistory.length = 0;
@@ -394,7 +434,8 @@ export async function activateLayout(rawData, sourceName, generation, startedAt,
     Object.assign(loadPhases, phases);
     window.__VL3D_APP_BOOTING = false;
     setPhysicalTraceStatus(physicalMode() ? 'Select a pin to trace connected geometry.' : 'Named nets follow exported electrical metadata.');
-    S.extensionHooks.layoutLoaded(); // extension-host hook: 'layout:loaded'
+    if (options.changed) options.changed.recentred = moved;
+    S.extensionHooks.layoutLoaded(options.changed || null); // extension-host hook: 'layout:loaded'
     if (options.afterLoaded) options.afterLoaded(); else app.noteLoaded();
     requestRender();
     return true;

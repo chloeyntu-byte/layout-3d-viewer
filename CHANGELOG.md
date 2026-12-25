@@ -43,8 +43,20 @@ Performance and reload (browser)
 - Reload when the file changes (view option `reload.auto`): layouts opened through the local server are read again when their file, or the stream file and profile they were imported from, changes. Camera, layers, selection, section and analysis mode stay; a file that cannot be read leaves the scene alone. Status-bar button, event `layout:reloaded`, optional `capture()` of analysis modes. Routes `GET /api/layouts/watch` and `POST /api/layouts/reimport`.
 - `tools/bench_viewer.mjs`: time of a focused recolour against a full frame.
 
+Export and import
+- OA exports are several times faster: the dump writes every master cell once and the converter puts the hierarchy together. On a layout with 180 000 shapes the conversion went from 26 s to 5 s of CPU time and the time in Virtuoso from 33 s to 16 s.
+- A reload reads, parses and indexes only the shapes that changed. `layout:loaded` and `layout:reloaded` say which: `changed.shapes`, `changed.idMap`, `changed.runs`, `changed.parts` (`docs/EXTENSION_API.md`, *What changed in a reload*). Layouts open faster, too.
+- One layer profile serves GDSII/OASIS and OA: heights and roles in `streamLayers` now reach OA layers of the same name. Layers the technology has under no such name are listed.
+- `python3 tools/pdk_profile.py --check` validates profiles; exports do so before they start Virtuoso. All unknown fields are reported at once, with the allowed ones.
+- Exports that need more than the selected limits raise them and say so. A layout that is cut names the missing levels and shapes and the option that brings them back.
+- The start page, the cell list and the *Load* window list the layouts in the data directory. `vl3d web --data-dir DIR`; `export_layouts.sh --profile FILE`.
+- Error code `VL3D-E3011` (OA export is not run as root).
+
 ### Changed
 
+- Importing a file whose library, cell and view are already taken by another file adds an entry named after the file instead of replacing the other one. Importing the same unchanged file again opens the existing entry.
+- `export_layouts.sh --data-dir DIR` keeps its manifest in `DIR`.
+- Layout JSON from OA exports carries path fields only on shapes drawn as paths, and no device scopes for plain via cells: about 30 % smaller.
 - *Excitation…* appears only when an analysis mode is available.
 - An extension module's `deactivate()` is called when its plugin is switched off.
 - A `PYTHONPATH` in a manifest's `backend.env` is put before the user's own instead of replacing it.
@@ -64,6 +76,11 @@ Performance and reload (browser)
 - *Undo* in the Technology window works after the window was closed.
 - Large point clouds and arrow fields no longer block the page while their coordinates are converted.
 - `window.__VL3D_STATE.idleRender` is false from the start of a camera flight until its final frame.
+- `VL3D_PDK_PROFILE`, `VL3D_RESOURCE_MODE` and the other settings the viewer was started with now also count for OA libraries opened from the browser.
+- Imports no longer block the server (and with it every open page) while the result is checked.
+- `vl3d web` says which check failed and why it does not start; unsafe permissions are reported with the path, the mode and the command that corrects them. A `dataDir` in the configuration is used by `vl3d web`.
+- `vl3d plugins doctor` no longer calls a missing plugin folder *OK*.
+- OA coordinates are exported as whole database units: no rounding of coordinates beyond a millimetre, no `4.4e-16`.
 - Colour bars label both ends and place round values where they belong; on a log scale the labels used to be spread evenly.
 - `api.camera.flyTo({ zUm })` now looks at that height.
 

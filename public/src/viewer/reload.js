@@ -13,12 +13,13 @@ import { runBuildSliced } from './scene-build.js';
 import { applyViewState, captureViewState } from './bookmarks.js';
 import { layoutLabels } from './labels.js';
 import { refreshHighlightedMasterPaths, updateHierarchyPanel } from './panels/hierarchy.js';
-import { activateLayout, fetchLayout, prepareSelectedLayout } from './loader.js';
+import { changedNames, mapRuns } from '../layout-delta.js';
+import { activateLayout, fetchLayout, layoutDeltas, prepareSelectedLayout } from './loader.js';
 import { beginLayoutLoad, exactCachedRecord, finishLayoutLoad, mergeManifestEntry, waitForImport } from './load-ui.js';
 import { compareLayouts, findSamePin, findSameShape, hiddenAfterReload, recentred, reloadStep, stateId } from './reload-state.js';
 
-const LOOK_MS = 1500;
-const LOOK_AGAIN_MS = 400;
+const LOOK_MS = 1000;
+const LOOK_AGAIN_MS = 150;
 const watched = { key: '', known: '', failed: '', kind: '', loading: false };
 let mode = 'off';
 let timer = null;
@@ -160,7 +161,27 @@ async function readNew(state, signal) {
   }
   if (!entry?.path) throw codedError('E8006', 'The layout is no longer listed by the server');
   mergeManifestEntry(entry);
-  return { data: await fetchLayout(entry, signal), entry };
+  return { data: await fetchLayout(entry, signal, S.currentElectricalData), entry };
+}
+
+// What the 'layout:reloaded' event says (docs/EXTENSION_API.md, "What changed in a reload").
+function* describeChange(before, after) {
+  const delta = layoutDeltas.get(after);
+  // Read without a delta (first reading was not in a worker, or most of the layout is new): names only.
+  if (!delta) return { ...(yield* compareLayouts(before, after)), shapes: null, idMap: null, runs: null, parts: null };
+  const cellOf = (layout) => {
+    let cells = null;
+    return (shape) => String(shape.ownerCell || (cells ||= new Map((layout.instances || []).map((instance) => [instance.hierPath, instance.master?.cell || '']))).get(shape.hierPath) || layout.cell || '');
+  };
+  const old = changedNames(Array.from(delta.removed, (index) => before.shapes[index]), cellOf(before));
+  const now = changedNames(Array.from(delta.added, (index) => after.shapes[index]), cellOf(after));
+  const both = (first, second) => [...new Set([...first, ...second])].sort();
+  const other = (part) => !delta.same.includes(part) && Boolean(before[part] || after[part]);
+  return {
+    cells: both(old.cells, now.cells), layers: both(old.layers, now.layers),
+    shapes: { added: delta.added, removed: delta.removed }, idMap: delta.idMap, runs: mapRuns(delta.idMap),
+    parts: { stack: other('layers') || other('technology'), instances: other('instances') || other('deviceScopes'), pins: other('pins'), connections: other('connections') },
+  };
 }
 
 const quiet = () => new Promise((resolve) => { const check = () => (controls.isInteracting() || S.flightFrame != null ? window.setTimeout(check, 100) : resolve()); check(); });
@@ -181,7 +202,7 @@ export async function reloadLayout(known = null) {
     if (!data?.cell || !Array.isArray(data.shapes) || !Array.isArray(data.instances)) throw codedError('E9003', 'Unsupported layout JSON: expected cell, shapes, and instances');
     if (superseded()) return false;
     let changed = { cells: [], layers: [] };
-    const comparing = function* comparing() { changed = yield* compareLayouts(before, data); };
+    const comparing = function* comparing() { changed = yield* describeChange(before, data); };
     if (!(await runBuildSliced(comparing(), S.loadGeneration)) || superseded()) return false;
     const traced = Boolean(S.physicalTraceResult || S.physicalTraceController);
     const generation = beginLayoutLoad(key);
@@ -189,6 +210,7 @@ export async function reloadLayout(known = null) {
     try {
       done = await activateLayout(data, entry?.path || sourceName, generation, startedAt, {
         quiet: true,
+        changed,
         beforeCommit: async () => { await quiet(); saved = captureForReload(); },
         afterLoaded: () => { restoreAfterReload(saved, traced); S.extensionHooks.layoutReloaded({ changed }); },
       });

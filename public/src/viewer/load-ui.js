@@ -121,7 +121,8 @@ export async function loadManifest() {
 }
 
 export function entryKey(entry) {
-  return `${entry?.library || ''}/${entry?.cell || ''}/${entry?.view || 'layout'}`;
+  // Two files with the same library, cell and view: the later one has a `variant` (its file name).
+  return `${entry?.library || ''}/${entry?.cell || ''}/${entry?.view || 'layout'}${entry?.variant ? `#${entry.variant}` : ''}`;
 }
 
 export function mergeManifestEntry(entry) {
@@ -140,6 +141,7 @@ function cachedCatalog() {
     library: entry.library,
     cell: entry.cell,
     view: entry.view || 'layout',
+    ...(entry.variant ? { variant: entry.variant } : {}),
     cacheState: 'ready',
     sourceType: entry.source?.type || 'cache',
     entry,
@@ -196,8 +198,48 @@ export function requestedLayoutKey() {
   const library = params.get('library') || params.get('lib') || '';
   const cell = params.get('cell') || '';
   const view = params.get('view') || 'layout';
-  return library && cell ? `${library}/${cell}/${view}` : '';
+  return library && cell ? entryKey({ library, cell, view, variant: params.get('variant') || '' }) : '';
 }
+
+const CELLS_ON_START_PAGE = 6;
+
+// The cells that are ready in the data directory are the catalog while no OA library is loaded: in the
+// cell list, in the Load window and, before anything is open, on the start page.
+export function listCachedCells(preferredKey = cellSelect?.value || '') {
+  if (S.librarySession) return;
+  S.layoutCatalog = new Map(cachedCatalog().map((record) => [record.key, record]));
+  renderCatalogOptions(cellSearch?.value || '', preferredKey);
+  const guide = byId('sceneGuide');
+  if (!guide || guide.hidden) return;
+  guide.querySelector('.guide-cells')?.remove();
+  const records = [...S.layoutCatalog.values()];
+  if (!records.length) return;
+  const box = document.createElement('span');
+  box.className = 'guide-actions guide-cells';
+  box.setAttribute('aria-label', 'Layouts in the data directory');
+  for (const record of records.slice(0, CELLS_ON_START_PAGE)) {
+    const button = document.createElement('button');
+    button.type = 'button';
+    button.textContent = cellTitle(record);
+    button.title = `Open ${record.key}`;
+    button.addEventListener('click', () => {
+      if (cellSearch) cellSearch.value = '';
+      cellSelect.value = record.key;
+      app.loadSelectedCell(false).catch(handleLoadError);
+    });
+    box.append(button);
+  }
+  if (records.length > CELLS_ON_START_PAGE) {
+    const more = document.createElement('button');
+    more.type = 'button';
+    more.textContent = `All ${records.length} cells…`;
+    more.addEventListener('click', () => openLibraryDialog());
+    box.append(more);
+  }
+  guide.insertBefore(box, guide.querySelector('.guide-actions'));
+}
+
+const cellTitle = (record) => `${record.cell}${record.view && record.view !== 'layout' ? `/${record.view}` : ''}${record.variant ? ` · ${record.variant}` : ''}`;
 
 export function exactCachedRecord(key) {
   return cachedCatalog().find((record) => record.key === key) || null;
@@ -265,6 +307,8 @@ export function openLibraryDialog(message = '', isError = false, suffix = '') {
   syncLoadSourceFields();
   setLibraryDialogMessage(message || 'Choose a source. Required inputs appear here; Advanced contains optional overrides.', isError, suffix);
   if (libraryDialog && !libraryDialog.open) libraryDialog.showModal();
+  // Cells may have been exported since the page was opened.
+  if (!S.librarySession && !S.pendingLoadKey) loadManifest().then(() => { listCachedCells(); syncDialogCells(); }).catch(() => {});
   window.setTimeout(() => (loadSourceKind.value === 'oa' ? libraryPathInput : loadSourceKind.value === 'stream' ? byId('streamPathInput') : byId('chooseBrowserFileBtn'))?.focus(), 0);
 }
 
@@ -469,7 +513,8 @@ export function syncLoadSourceFields() {
 }
 
 export function syncDialogCells() {
-  const available = loadSourceKind.value === 'oa' && Boolean(S.librarySession?.sessionId);
+  // Of the library just loaded or, whatever the source, the cells that are ready to be opened.
+  const available = S.librarySession?.sessionId ? loadSourceKind.value === 'oa' : S.layoutCatalog.size > 0;
   byId('loadCellFields').hidden = !available;
   if (!available) return;
   const select = byId('loadCellSelect');
@@ -563,7 +608,7 @@ async function loadServerFile() {
   if (overrides.pdkProfileDirs && !localSourceIsJson()) payload.pdkProfileDirs = overrides.pdkProfileDirs;
   if (overrides.resourceMode) payload.resourceMode = overrides.resourceMode;
   if (overrides.libraryName) payload.library = overrides.libraryName;
-  const key = `stream/${path}`;
+  let key = `stream/${path}`;
   const generation = beginLayoutLoad(key);
   const startedAt = performance.now();
   closeLibraryDialog();
@@ -578,10 +623,14 @@ async function loadServerFile() {
     const result = await waitForImport(state, () => generation === S.loadGeneration, (message) => showLoading(message));
     if (!result) return false;
     if (!result.entry?.path) throw codedError('E9003', 'Layout importer returned no layout entry');
+    // From here on it is one of the server's layouts: the same key for reload, tracing and extensions.
+    key = entryKey(result.entry);
+    S.pendingLoadKey = key;
+    mergeManifestEntry(result.entry);
+    listCachedCells(key);
     const controller = new AbortController(); S.loadController = controller;
     const data = await app.fetchLayout(result.entry, controller.signal);
     if (generation !== S.loadGeneration) return false;
-    mergeManifestEntry(result.entry);
     return await app.activateLayout(data, path, generation, startedAt);
   } catch (error) {
     if (generation !== S.loadGeneration || error?.name === 'AbortError') return false;
@@ -637,7 +686,7 @@ export function renderCatalogOptions(filter = '', preferredKey = cellSelect?.val
     const count = record.entry?.shapeCount;
     const state = record.cacheState === 'ready' ? 'ready' : (record.cacheState === 'stale' ? 'refresh' : 'load');
     option.value = record.key;
-    option.textContent = `${record.cell}${record.view && record.view !== 'layout' ? `/${record.view}` : ''}${record.isBackup ? ' · Backup' : ''} · ${state}${Number.isFinite(count) ? ` · ${count}` : ''}`;
+    option.textContent = `${cellTitle(record)}${record.isBackup ? ' · Backup' : ''} · ${state}${Number.isFinite(count) ? ` · ${count}` : ''}`;
     option.dataset.cell = record.cell;
     cellSelect.append(option);
   }
