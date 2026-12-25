@@ -96,7 +96,25 @@ example width-dependent resistivity or the name of a cutting layer:
           "electrical": { "rhoVsWidth": [[0.1, 2.2e-8], [1.0, 1.8e-8]], "cutBy": "M2_SLOT" } }
 ```
 
-It is copied unchanged into the layout layer and merged into `api.stack.layers()[].electrical`;
+Two keys of `electrical` have a defined meaning (`api.tech`, *Layers → Technology…*); values of the wrong type are
+ignored:
+
+| Key | Meaning |
+|---|---|
+| `electrical.material` | `"Cu"`, `"Al"`, `"Au"`, `"W"` or `"poly"` (also `"copper"`, `"aluminum"`, …). Sets the default conductivity and current limits; without it the viewer guesses from the layer name and marks the value *assumed* |
+| `electrical.limits` | current limits. Metals, in mA/µm² of cross-section: `jAvgMaPerUm2`, `jRmsMaPerUm2`, `jPeakMaPerUm2`. Vias and contacts, in mA per cut: `iAvgMaPerCut`, `iRmsMaPerCut`, `iPeakMaPerCut`. Give any subset |
+
+```json
+"16/0": { "name": "M6", "kind": "metal", "thicknessUm": 2.0,
+          "electrical": { "material": "Al", "limits": { "jAvgMaPerUm2": 4.5, "jRmsMaPerUm2": 9, "jPeakMaPerUm2": 45 } } }
+```
+
+(Fictional numbers.) The older `electrical.jMaxMaPerUm` (current per width, divided by the thickness here) and
+`electrical.iMaxMaPerCut` are read as the average limits when `limits` does not give them. Limits missing in the
+profile are filled with [generic placeholders](EXTENSION_API.md#default-limits) that are marked as such: put your
+process's own values into your profile, and every layout imported with it has them.
+
+The `electrical` object is copied unchanged into the layout layer and merged into `api.stack.layers()[].electrical`;
 when the same key is given both inside `electrical` and as one of the four properties above, the
 explicit property wins.
 

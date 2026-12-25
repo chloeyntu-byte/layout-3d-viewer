@@ -43,7 +43,7 @@ else lives in small modules with explicit imports and exports.
 | `selection.js`, `public-state.js` | Nets, instances, physical trace, net groups, find preview; `window.__VL3D_STATE` |
 | `labels.js`, `isolation.js`, `screen-overlays.js` | Text labels; layer solo / module isolation; the screen label layer |
 | `section.js`, `pointing.js`, `explode.js`, `bookmarks.js` | Cores of the section plane, pointing (hover/click/menu), explode, saved views |
-| `panels/*.js` | Layer, hierarchy, net and inspector panels; the generated View options panel |
+| `panels/*.js` | Layer, hierarchy, net and inspector panels; the generated View options panel; the *Passives* section; the *Technology* window (imported when first opened) |
 | `load-ui.js`, `loader.js`, `examples.js`, `find.js` | Load dialog and library sessions; loading pipeline; examples and key help; find box |
 | `ux-reset.js`, `appearance.js`, `events.js` | Per-layout reset; theme/palette/style; toolbar, keyboard and pointer bindings |
 | `options/*.js` | One module per view option (below) |
@@ -61,6 +61,22 @@ else lives in small modules with explicit imports and exports.
 
 On the server `tools/extensions.mjs` mounts directories, serves their files, starts backends (one per shared service)
 and proxies to them; `tools/plugins.mjs` finds plugin directories, stores which plugins are off and implements `vl3d plugins`.
+## Engine services
+
+`api.passives` and `api.tech` ([EXTENSION_API.md](EXTENSION_API.md#passives)) are created by `extension-host.js` and
+belong to the engine, not to an extension. They import nothing from the viewer: the host passes the few
+readers they need, so they run under node.
+
+| Module | Responsibility |
+|---|---|
+| `src/passives-geometry.js` | Pure: touching conductors, the path along a conductor, its two ends, packing for the worker |
+| `src/passives-model.js` | Pure: name rules, modules, splitting a module into windings and shields |
+| `src/passives-worker.js` | Worker around the model; started on demand, stopped when idle |
+| `viewer/passives.js` | The service: caching per layout, shared jobs, the user's list and words |
+| `src/tech-model.js` | Pure: the merged technology table, edits, generic defaults |
+| `viewer/tech.js` | The service: caching, persistence per technology, the panel on demand |
+
+Both are inert before their first call and drop their caches when the layout is cleared.
 
 ## View options
 

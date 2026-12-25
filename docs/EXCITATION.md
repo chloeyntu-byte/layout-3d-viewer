@@ -1,4 +1,4 @@
-# Excitation documents (`vl3d.excitation.v1`)
+# Excitation documents (`vl3d.excitation.v1`, `vl3d.excitation.v2`)
 
 Analysis modes that need currents or voltages (current density, electromigration, the magnetic field of a
 coil) read one neutral description of *what is driven where*: an **excitation document**. It is optional.
@@ -57,6 +57,36 @@ Validation errors name the offending field (`VL3D-E2025`, for example
 `Excitation terminals[1].at.x: must be a finite number (um)`); an invalid document never replaces the current
 one.
 
+## Version 2: statistics and waveforms
+
+`"schema": "vl3d.excitation.v2"` is version 1 plus what a transient simulation knows about a terminal. Version 1
+documents stay valid and keep their schema.
+
+```jsonc
+{
+  "schema": "vl3d.excitation.v2",
+  "source": "simulation",
+  "waveforms": { "schema": "vl3d.waveforms.v1", "path": "tran.npz" },   // optional: the file the rows refer to
+  "terminals": [
+    { "id": "MN1.d", "at": { "x": 10.0, "y": 22.5, "layer": "M1" },
+      "currentA": 0.012,         // as in v1: the amplitude (or DC value) a single-frequency analysis uses
+      "currentAvgA": 0.001,      // time average, signed like currentA
+      "currentRmsA": 0.0085,     // >= 0
+      "currentPeakA": 0.0131,    // largest magnitude, >= 0
+      "waveform": { "file": "other.npz", "index": 57 } }                // row of the matrix; file defaults to waveforms.path
+  ]
+}
+```
+
+* All statistics are optional; nothing is derived from one another. A terminal with statistics but no `currentA`
+  has no amplitude for a field solve, and the consuming mode says so.
+* `currentRmsA` may be 0 in version 2 (a gate terminal, for example); version 1 requires a positive value.
+* A `waveform` needs an `index` and a file, its own or the document's. The viewer stores the reference and never
+  opens the file: the plugin's backend reads it.
+* Up to 65 536 terminals (version 1: 4 096).
+* The *Excitation…* dialog shows the statistics columns, the waveform row of each terminal and a badge with the
+  file name.
+
 ## API
 
 ```js
@@ -68,7 +98,7 @@ api.excitation.forNet([12, 13, 14])      // … or on these shapes; each result 
 api.on('excitation:changed', ({ source }) => …)   // source null after clear()
 ```
 
-## Example
+## Examples
 
 [`examples/excitation-octagon.json`](../examples/excitation-octagon.json) drives the bundled octagon
 inductor example with 1 A from `P1` to `P2` at 5 GHz:
@@ -79,3 +109,6 @@ inductor example with 1 A from `P1` to `P2` at 5 GHz:
     { "id": "P1", "pin": { "name": "P1", "hierPath": "OCT_IND/SPIRAL" }, "currentA": 1.0 },
     { "id": "P2", "pin": { "name": "P2", "hierPath": "OCT_IND/UNDERPASS" }, "currentA": -1.0 } ] }
 ```
+
+[`examples/excitation-statistics.json`](../examples/excitation-statistics.json) is a fictional version 2 document for
+the same example (the waveform file it names is not included).

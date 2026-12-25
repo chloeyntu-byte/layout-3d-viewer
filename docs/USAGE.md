@@ -165,6 +165,17 @@ profile 或 stream layer map。未知数字层保留数据并提示映射，默�
 左键拖动旋转，Shift+左键、中键或右键拖动平移，滚轮缩放，**Fit** 适配窗口。
 移动时使用 fast preview，停止后恢复细节。
 
+## 工艺数据与无源器件（浏览器客户端）
+
+- **Technology…**（左侧 *Layers* 栏）：一张表列出每层的材料、厚/薄分类、电导率、方阻、过孔每 cut 电阻和电流限值
+  （平均 / RMS / 峰值）。直接在格子里改，回车跳到下一行；每一类金属的第一行可一次改整类；清空格子或点 “yours ×”
+  恢复原值。每个值都标明来源：*profile*（层 profile）、*yours*（你改的）、*default*（通用占位值）、
+  *assumed* / *derived*（假定 / 换算）。修改按工艺（profile id）保存在本浏览器，可导出、导入 JSON。
+  **标 default 的限值不是你的工艺规则，判断可靠性之前请换成 PDK 的数值**；也可以写进 profile 的
+  `electrical.limits`（见 [LAYER_PROFILES.md](LAYER_PROFILES.md)）。
+- **Passives**（右侧 Inspector，默认折叠）：列出电感和变压器及其端口、抽头，点一下定位。按名字识别；识别错了或漏了，
+  在三维视图或层级树上右键选 **Mark … as inductor / transformer** 或 **Unmark …**，按版图记住。
+
 ## 电感的趋肤深度与磁场（浏览器）
 
 浏览器工具栏的 **Analysis ▾** 菜单里选 **Skin depth & magnetic field**，进入趋肤深度与磁场模式
