@@ -347,6 +347,36 @@ const launch = runCli(['start', '--root', second.project, '--port', String(launc
 assert.equal(launch.status, 0, launch.stderr);
 assert.equal(launch.stdout.includes('Starting VL3D at'), true);
 
+// A viewer that does not start says which check failed, where, and which command corrects it.
+const sharedData = join(second.project, 'shared data');
+mkdirSync(sharedData); chmodSync(sharedData, 0o755);
+write(join(sharedData, 'manifest.json'), '{"schemaVersion":2,"cells":[]}', 0o600);
+const blocked = runCli(['web', '--no-oa', '--root', second.project, '--port', String(await freePort()), '--data-dir', sharedData], second.environment);
+assert.equal(blocked.status, 2);
+assert.match(blocked.stderr, /^The viewer was not started: one problem found\.\nVL3D-E7006 ERROR: /);
+assert.ok(blocked.stderr.includes(`${sharedData}: group/other permissions are enabled (mode 0755)`), blocked.stderr);
+assert.ok(blocked.stderr.includes(`Fix: chmod 700 '${sharedData}'`), blocked.stderr);
+assert.equal(blocked.stderr.includes('    at '), false, 'no stack trace');
+assert.ok(runCli(['doctor', '--root', second.project, '--data-dir', sharedData], second.environment).stdout.includes(`Fix: chmod 700 '${sharedData}'`));
+chmodSync(sharedData, 0o700);
+// the directory from the configuration counts, the option wins
+write(join(second.project, 'data-dir.json'), JSON.stringify({ dataDir: join(second.project, 'configured') }));
+const dataDirOf = (...options) => {
+  const { stdout, stderr } = runCli(['web', '--json', '--dry-run', '--no-oa', '--root', second.project, '--port', String(dryPort), ...options], second.environment);
+  assert.ok(stdout, stderr);
+  return JSON.parse(stdout).environment.VL3D_DATA_DIR;
+};
+assert.equal(dataDirOf('--config', join(second.project, 'data-dir.json')), join(second.project, 'configured'));
+assert.equal(dataDirOf('--config', join(second.project, 'data-dir.json'), '--data-dir', sharedData), sharedData);
+const busy = await occupiedPort();
+const busyStart = runCli(['web', '--no-oa', '--root', second.project, '--port', String(busy.address().port)], second.environment);
+await new Promise((resolveClose) => busy.close(resolveClose));
+assert.ok(busyStart.stderr.includes(`VL3D-E2012 ERROR: `) && busyStart.stderr.includes('127.0.0.1:'), busyStart.stderr);
+if (process.getuid?.() === 0) {
+  const asRoot = spawnSync(process.execPath, [join(repository, 'tools', 'server.mjs'), '--root', repository, '--port', '0', '--enable-oa'], { encoding: 'utf8' });
+  assert.equal(asRoot.status, 2); assert.match(asRoot.stderr, /^VL3D-E3011: /); assert.equal(asRoot.stderr.includes('    at '), false);
+}
+
 const malformed = runCli(['doctor', '--json', '--unknown'], second.environment);
 assert.equal(malformed.status, 2);
 const malformedPayload = JSON.parse(malformed.stderr);

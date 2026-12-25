@@ -666,7 +666,7 @@ def path_geometry(source_type, source_width, path_style, begin_style, end_style,
     return fields
 
 
-def limit_text(plan, modules="modules"):
+def limit_text(plan):
     """What the limits left out of an export and how to get it; None when nothing is missing."""
     omitted = plan.get("omitted")
     if not omitted:
@@ -677,7 +677,7 @@ def limit_text(plan, modules="modules"):
         omitted["shapes"], omitted["instances"], levels) if omitted["instances"] else (
         "%d shapes on hierarchy %s are not in this export" % (omitted["shapes"], levels))
     if omitted["reason"] == "depth":
-        return "%s (depth limit %d). Export again with --max-depth %d, or without a depth limit of your own." % (
+        return "%s (depth limit %d). Export again with --max-depth %d, or choose resource mode Large in the Load window." % (
             what, plan["depth"], omitted["toLevel"])
     return "%s (limit of %d %s). Export again with VL3D_RESOURCE_MODE=large or a higher --%s-limit." % (
         what, plan["limits"][omitted["reason"]], omitted["reason"], omitted["reason"].rstrip("s"))

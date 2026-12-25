@@ -260,6 +260,11 @@ try {
   const doctor = cli('doctor', '--json');
   assert.equal(doctor.status, 0, doctor.stdout + doctor.stderr);
   assert.match(JSON.parse(doctor.stdout).checks.find((entry) => entry.id === 'beta').message, /running/);
+  const folder = JSON.parse(cli('list', '--json').stdout).directories.find((entry) => entry.default);
+  if (folder && !folder.exists) {
+    assert.match(cli('doctor').stdout, /^\[--\] Not used: the plugin folder .* has not been created$/m);
+    assert.doesNotMatch(cli('doctor').stdout, /OK\].*(does not exist|not been created)/);
+  } else assert.doesNotMatch(cli('doctor').stdout, /has not been created/);
   writeFileSync(failFlag, '');
   const failing = cli('doctor');
   assert.equal(failing.status, 1);

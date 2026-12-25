@@ -694,7 +694,8 @@ export function auditRuntimeCache(dataDirectory) {
 
   const manifestGzipPath = `${manifestPath}.gz`;
   const manifestGzipMetadata = privateCacheMetadata(manifestGzipPath, 'file', currentUid);
-  if (manifestGzipMetadata.problem) add(manifestGzipMetadata.code === 'E7006' ? 'E7006' : 'E7002', { path: manifestGzipPath, ...cacheMetadataIssue(manifestGzipMetadata) });
+  // Sidecars only save time: a directory without them works.
+  if (manifestGzipMetadata.systemCode === 'ENOENT') { /* none */ } else if (manifestGzipMetadata.problem) add(manifestGzipMetadata.code === 'E7006' ? 'E7006' : 'E7002', { path: manifestGzipPath, ...cacheMetadataIssue(manifestGzipMetadata) });
   else if (manifestBytes) {
     try {
       const expanded = gunzipSync(readFileSync(manifestGzipPath), { maxOutputLength: CACHE_MANIFEST_MAX_BYTES });
