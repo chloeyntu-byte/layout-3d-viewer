@@ -13,12 +13,13 @@
 //   { type: 'delta', idMap, added, removed, items, ids }   instead of 'shapes': the pairing, the added
 //                                          shapes, and the `id` of every shape (null when they have none)
 //   { type: 'shapes', offset, items }      consecutive slices of `shapes`
-//   { type: 'prints', prints }             fingerprints of this reading, for the next one
+//   { type: 'prints', prints, timing }     fingerprints of this reading, for the next one; milliseconds
+//                                          spent on fetching and on scanning
 //   { type: 'done' }
 //   { type: 'error', stage, message, status? }   stage: 'fetch' | 'status' | 'decode' | 'read' | 'gzip' | 'format'
 import { alignShapes, scanLayout } from './layout-delta.js';
 
-const CHUNK = 16384;
+const CHUNK = 4096;
 // Parts beside the shapes that are worth not reading and sending again.
 const PARTS = ['instances', 'pins', 'connections', 'deviceScopes', 'labels', 'layers', 'technology', 'sourceViews', 'traceRules'];
 // More than half of the shapes (of a layout of any size) is another layout, not a change.
@@ -29,12 +30,14 @@ async function readSource(request) {
   if (request.url) {
     let response;
     try {
-      response = await fetch(request.url, { cache: 'default' });
+      // The local server answers with the packed sidecar and says so; others ignore the header.
+      response = await fetch(request.url, { cache: 'default', ...(typeof DecompressionStream === 'function' ? { headers: { 'x-vl3d-packed': '1' } } : {}) });
     } catch (error) {
       throw Object.assign(new Error(error.message), { stage: 'fetch' });
     }
     if (!response.ok) throw Object.assign(new Error(`HTTP ${response.status}`), { stage: 'status', status: response.status });
     try {
+      if (response.headers.get('x-vl3d-packed') === 'gzip') return new Uint8Array(await new Response(response.body.pipeThrough(new DecompressionStream('gzip'))).arrayBuffer());
       return new Uint8Array(await response.arrayBuffer());
     } catch (error) {
       throw Object.assign(new Error(error.message), { stage: 'decode' });
@@ -57,7 +60,7 @@ async function readSource(request) {
 }
 
 // Reads a scanned layout piece by piece and sends it; see the messages above.
-function sendScanned(bytes, scan, baseline) {
+function sendScanned(bytes, scan, baseline, timing) {
   const decoder = new TextDecoder();
   const { shapes, parts } = scan;
   const prints = { first: shapes.first, second: shapes.second, parts: Object.fromEntries(parts.map((part) => [part.name, part.print])) };
@@ -88,16 +91,18 @@ function sendScanned(bytes, scan, baseline) {
       self.postMessage({ type: 'shapes', offset, items: parse(offset, Math.min(shapes.count, offset + CHUNK)) });
     }
   }
-  self.postMessage({ type: 'prints', prints }, [prints.first.buffer, prints.second.buffer]);
+  self.postMessage({ type: 'prints', prints, timing }, [prints.first.buffer, prints.second.buffer]);
 }
 
 self.onmessage = async (event) => {
   const request = event.data || {};
   try {
+    const startedAt = performance.now();
     const bytes = await readSource(request);
+    const readAt = performance.now();
     try {
       const scan = scanLayout(bytes);
-      if (scan) sendScanned(bytes, scan, request.baseline);
+      if (scan) sendScanned(bytes, scan, request.baseline, { fetchMs: readAt - startedAt, scanMs: performance.now() - readAt });
       else { // not a layout object, or damaged: the page says what is wrong with it
         const value = JSON.parse(new TextDecoder().decode(bytes));
         self.postMessage({ type: 'header', data: value, shapeCount: -1 });

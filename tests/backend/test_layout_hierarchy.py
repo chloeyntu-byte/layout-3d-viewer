@@ -167,6 +167,7 @@ class LayoutHierarchy(unittest.TestCase):
             data = handle.read()
         with gzip.open(path + ".gz", "rb") as handle:
             self.assertEqual(handle.read(), data)
+        self.assertGreaterEqual(os.stat(path + ".gz").st_mtime, os.stat(path).st_mtime, "an older sidecar is not served")
         with open(os.path.join(out, "manifest.json")) as handle:
             self.manifest = json.load(handle)
         return json.loads(data.decode("utf-8"))

@@ -26,6 +26,7 @@ import { updateInspector } from './panels/inspector.js';
 import { beginLayoutLoad, entryKey, finishLayoutLoad, hideLoading, mergeManifestEntry, renderCatalogOptions, selectTypedRecord, showLoading } from './load-ui.js';
 
 let lastFetchTiming = null;
+let workerTiming = null;
 // Fingerprints of the readings of server files, for the next reading of the same file (layout-delta.js).
 const printsOf = new WeakMap();
 
@@ -79,6 +80,7 @@ function readLayoutInWorker(request, signal, onProgress, former = null) {
         onProgress?.(shapes.length, shapes.length);
       } else if (message.type === 'prints') {
         printsOf.set(data, message.prints);
+        if (request.url) workerTiming = message.timing;
       } else if (message.type === 'shapes') {
         const { items, offset } = message;
         for (let index = 0; index < items.length; index += 1) shapes[offset + index] = items[index];
@@ -106,7 +108,7 @@ export async function fetchLayout(entry, signal, former = null) {
   const url = new URL(`../${entry.path}`, SRC_URL);
   try {
     const data = await readLayoutInWorker({ url: url.href }, signal, showReadProgress(`Reading ${entry.cell || entry.path}`), former);
-    lastFetchTiming = { readMs: performance.now() - requestedAt, reader: layoutDeltas.has(data) ? 'worker-delta' : 'worker' };
+    lastFetchTiming = { readMs: performance.now() - requestedAt, reader: layoutDeltas.has(data) ? 'worker-delta' : 'worker', ...workerTiming };
     return data;
   } catch (error) {
     if (error?.name === 'AbortError') throw error;

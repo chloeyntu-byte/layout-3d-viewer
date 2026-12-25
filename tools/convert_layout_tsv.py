@@ -510,7 +510,8 @@ def write_json_and_gzip(path, payload, durable=True, ready=None):
     data = encode_json(payload, sort_keys=True, ready=ready)
     temporaries = []
     try:
-        for suffix, contents in ((".gz", gzip_data(data)), ("", data)):
+        # The sidecar is written last (it is served only when it is not older) and put in place first.
+        for suffix, contents in (("", data), (".gz", gzip_data(data))):
             descriptor, temporary = exclusive_temporary(directory, basename + suffix)
             temporaries.append((temporary, path + suffix))
             with os.fdopen(descriptor, "wb") as handle:
@@ -519,8 +520,8 @@ def write_json_and_gzip(path, payload, durable=True, ready=None):
                 if durable:
                     os.fsync(handle.fileno())
         while temporaries:
-            os.rename(*temporaries[0])
-            temporaries.pop(0)
+            os.rename(*temporaries[-1])
+            temporaries.pop()
         if durable:
             fsync_directory(directory)
     finally:

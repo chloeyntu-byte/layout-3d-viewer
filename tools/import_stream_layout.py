@@ -328,9 +328,10 @@ def write_layout_outputs(output_path, payload, force=False, backup=True):
         for path in existing:
             backup_file(path, stamp)
     contents = encode_json(payload)
-    # A layout can be imported again: do not wait for the disk.
-    atomic_write(output_path + ".gz", gzip_bytes(contents), durable=False)
+    # A layout can be imported again: do not wait for the disk. The sidecar comes last: it is served only
+    # when it is not older than the JSON.
     atomic_write(output_path, contents, durable=False)
+    atomic_write(output_path + ".gz", gzip_bytes(contents), durable=False)
 
 
 def manifest_entry(payload, output_path, prefix):

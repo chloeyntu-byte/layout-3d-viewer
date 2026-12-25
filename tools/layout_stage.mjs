@@ -2,10 +2,11 @@
 // worker thread: reading, unpacking and parsing a hundred megabytes would otherwise stop the server from
 // answering anything for seconds. What is checked is what is written. The server renames the files.
 import { isMainThread, parentPort, Worker, workerData } from 'node:worker_threads';
-import { randomBytes } from 'node:crypto';
+import { createHash, randomBytes } from 'node:crypto';
 import { closeSync, constants, lstatSync, openSync, readFileSync, unlinkSync, writeSync } from 'node:fs';
 import { fileURLToPath } from 'node:url';
 import { gunzipSync, gzipSync } from 'node:zlib';
+import { scanLayout } from '../public/src/layout-delta.js';
 
 const LISTS = ['shapes', 'instances', 'pins', 'connections'];
 const LARGE = [...LISTS, 'labels', 'deviceScopes'];
@@ -56,6 +57,18 @@ function readPair({ json, gzip, maxJsonBytes, maxGzipBytes }) {
   return { jsonBuffer, gzipBuffer };
 }
 
+// The sidecar is written last: it is served only when it is not older than the JSON.
+function writePair(directory, json, gzip) {
+  const files = [];
+  try {
+    for (const [buffer, suffix] of [[json, ''], [gzip, '.gz']]) files.push([createExclusiveTemporary(`${directory}/.layout${suffix}`, buffer), suffix]);
+  } catch (error) {
+    for (const [temporary] of files) try { unlinkSync(temporary); } catch { /* gone */ }
+    throw error;
+  }
+  return files;
+}
+
 /** The layout without its long lists, with their real lengths in `lengths`; the server judges the rest. */
 function summary(layout) {
   if (!layout || typeof layout !== 'object' || Array.isArray(layout)) throw new Error('Layout JSON must be an object');
@@ -69,14 +82,36 @@ const tasks = {
   check(job) {
     const { jsonBuffer, gzipBuffer } = readPair(job);
     const layout = summary(parseJsonBuffer(jsonBuffer, 'layout JSON'));
-    const files = [];
+    return { layout, files: writePair(job.directory, jsonBuffer, gzipBuffer) };
+  },
+  // A layout JSON as input: { source, file, maxJsonBytes, directory } -> as check(), or { refused: true } when
+  // anything about it is unusual; tools/import_stream_layout.py then finds the words for it. The file is
+  // parsed to check it, but its shapes are copied as they are written instead of being written again.
+  adopt(job) {
+    const original = readFileSync(job.source);
+    let bytes, layout, scan;
     try {
-      for (const [buffer, suffix] of [[gzipBuffer, '.gz'], [jsonBuffer, '']]) files.push([createExclusiveTemporary(`${job.directory}/.layout${suffix}`, buffer), suffix]);
-    } catch (error) {
-      for (const [temporary] of files) try { unlinkSync(temporary); } catch { /* gone */ }
-      throw error;
-    }
-    return { layout, files };
+      bytes = original[0] === 0x1f && original[1] === 0x8b ? gunzipSync(original, { maxOutputLength: job.maxJsonBytes }) : original;
+      if (bytes.length > job.maxJsonBytes) return { refused: true };
+      layout = JSON.parse(bytes.toString('utf8'));
+      scan = scanLayout(bytes);
+      if (!scan || layout.schemaVersion !== 2 || !['library', 'cell', 'view'].every((field) => typeof layout[field] === 'string' && layout[field])) return { refused: true };
+      if (Object.hasOwn(layout, 'units') && !(typeof layout.units === 'string' && ['um', '\u00b5m', '\u03bcm'].includes(layout.units.trim().toLowerCase()))) return { refused: true };
+      if (layout.exportStatus !== undefined && (!layout.exportStatus || typeof layout.exportStatus !== 'object' || Array.isArray(layout.exportStatus))) return { refused: true };
+      summary(layout);
+    } catch { return { refused: true }; }
+    const own = {
+      sourceFormat: layout.sourceFormat || 'VL3D-JSON', sourceFile: job.file,
+      source: { type: 'vl3d-json', file: job.file, sha256: createHash('sha256').update(original).digest('hex'), size: original.length },
+      exportStatus: { ...layout.exportStatus, parser: 'vl3d-json' },
+    };
+    Object.assign(layout, own);
+    const pieces = [];
+    for (const { name, from, to } of scan.parts) pieces.push(Buffer.from(`${pieces.length ? ',' : '{'}${JSON.stringify(name)}:`), own[name] ? Buffer.from(JSON.stringify(own[name])) : bytes.subarray(from, to));
+    for (const name of Object.keys(own)) if (!scan.parts.some((part) => part.name === name)) pieces.push(Buffer.from(`,${JSON.stringify(name)}:${JSON.stringify(own[name])}`));
+    pieces.push(Buffer.from('}\n'));
+    const json = Buffer.concat(pieces);
+    return { layout: summary(layout), files: writePair(job.directory, json, gzipSync(json, { level: 1 })) };
   },
   // Binds pin annotations to the file they came from: { json, maxJsonBytes, pinAnnotations, output, outputGzip }
   annotate(job) {

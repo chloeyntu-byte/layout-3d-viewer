@@ -5,7 +5,7 @@ import { mkdirSync, mkdtempSync, readFileSync, renameSync, rmSync, statSync, uti
 import { tmpdir } from 'node:os';
 import { dirname, join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { gzipSync } from 'node:zlib';
+import { gunzipSync, gzipSync } from 'node:zlib';
 import { LayoutWatch, SETTLE_COMPLETE_MS, SETTLE_MS, looksComplete } from '../../tools/layout_watch.mjs';
 
 const root = resolve(dirname(fileURLToPath(import.meta.url)), '../..');
@@ -130,7 +130,18 @@ try {
       await new Promise((done) => setTimeout(done, 5));
     }
     assert.equal(state.state, 'succeeded', JSON.stringify(state)); assert.equal(state.result.entry.shapeCount, 60000);
-    assert.ok([...messages].some((message) => /large\.json/.test(message)) && messages.has('Checking the imported layout'), [...messages].join(', '));
+    assert.ok([...messages].some((message) => /large\.json/.test(message)), [...messages].join(', '));
+    // what is served is the file with its origin noted, shapes as they were written; odd ones go through the importer
+    const served = JSON.parse(readFileSync(await sourceOf('LAYOUT/LARGE/layout'.replace('LAYOUT', large.library).replace('/layout', `/${large.view}`)), 'utf8'));
+    assert.deepEqual(served.shapes, large.shapes); assert.equal(served.source.file, 'large.json'); assert.equal(served.exportStatus.parser, 'vl3d-json');
+    assert.deepEqual(Object.keys(served).filter((name) => !Object.hasOwn(large, name)).sort(), ['exportStatus', 'source', 'sourceFile', 'sourceFormat'].filter((name) => !Object.hasOwn(large, name)));
+    const refused = async (change) => { writeFileSync(join(work, 'odd.json'), typeof change === 'string' ? change : JSON.stringify({ ...layout, ...change })); const answer = await call('/api/streams/import', { path: join(work, 'odd.json') }); return [answer.status, answer.body.error?.code]; };
+    assert.deepEqual(await refused({ units: 'nm' }), [422, 'VL3D-E4003']); assert.deepEqual(await refused({ schemaVersion: 3 }), [422, 'VL3D-E4001']); assert.deepEqual(await refused('{"shapes":['), [422, 'VL3D-E4002']);
+    // the layout reader may ask for the packed sidecar as it is
+    const url = `http://127.0.0.1:${port}/public/${(await call('/api/streams/import', { path: join(work, 'large.json') })).body.entry.path}`;
+    const packed = await fetch(url, { headers: { 'x-vl3d-packed': '1', 'accept-encoding': 'gzip' } }), usual = await fetch(url, { headers: { 'accept-encoding': 'gzip' } });
+    assert.equal(packed.headers.get('x-vl3d-packed'), 'gzip'); assert.equal(packed.headers.get('content-encoding'), null); assert.equal(usual.headers.get('content-encoding'), 'gzip');
+    assert.equal(gunzipSync(Buffer.from(await packed.arrayBuffer())).toString(), await usual.text());
     console.log(`  slowest answer during an import of 60000 shapes: ${Math.round(slowest)} ms`);
   } finally { server.kill(); }
   console.log('layout watch passed');

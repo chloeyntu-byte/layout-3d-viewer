@@ -77,6 +77,7 @@ const JSON_MAX_BYTES = 384 * 1024 * 1024;
 const GZIP_MAX_BYTES = 128 * 1024 * 1024;
 const MANIFEST_MAX_BYTES = 4 * 1024 * 1024;
 const STREAM_INPUT_MAX_BYTES = 1024 * 1024 * 1024;
+const ADOPT_MIN_BYTES = 1024 * 1024;
 const STREAM_REQUEST_MAX_BYTES = 128 * 1024;
 const LOCK_TIMEOUT_SECONDS = 60;
 const EXPORT_TIMEOUT_MS = 15 * 60 * 1000;
@@ -1060,7 +1061,7 @@ function checkedStageEntry(layout, manifest, expected, safeName, limits) {
 
 // Puts the checked files of a stage in place; the JSON last, so a reader never sees a new JSON with an old sidecar.
 function publishLayoutPair(safeName, stage) {
-  for (const [temporary, suffix] of stage.files) renameSync(temporary, join(dataRoot, `${safeName}${suffix}`));
+  for (const [temporary, suffix] of [...stage.files].reverse()) renameSync(temporary, join(dataRoot, `${safeName}${suffix}`));
 }
 
 function strictPublicManifest() {
@@ -1070,6 +1071,14 @@ function strictPublicManifest() {
     throw new Error('Public manifest is not valid schema v2');
   }
   return manifest;
+}
+
+// Files a stage left behind when the server was stopped in the middle of it.
+function removeAbandonedStages() {
+  for (const name of readdirSync(dataRoot)) {
+    if (!/^\.layout(?:\.gz)?\.tmp-[a-f0-9]{24}$/.test(name)) continue;
+    try { if (Date.now() - statSync(join(dataRoot, name)).mtimeMs > 60 * 60 * 1000) unlinkSync(join(dataRoot, name)); } catch { /* gone */ }
+  }
 }
 
 function ensureInitialManifest() {
@@ -1368,9 +1377,12 @@ function safeStreamFileName(identity, variant = '') {
 
 async function validateStreamStage(stageDirectory) {
   const json = join(stageDirectory, 'layout.json');
-  const { layout: payload, files } = await runStageTask('check', {
+  return checkedStreamStage(await runStageTask('check', {
     json, gzip: `${json}.gz`, maxJsonBytes: JSON_MAX_BYTES, maxGzipBytes: GZIP_MAX_BYTES, directory: dataRoot,
-  });
+  }));
+}
+
+function checkedStreamStage({ layout: payload, files }) {
   try {
     if (payload.schemaVersion !== 2) throw new Error('Stream output is not schema v2');
     if (!/^[a-f0-9]{64}$/.test(String(payload.source?.sha256 || ''))) throw new Error('Stream output source fingerprint is missing');
@@ -1638,31 +1650,38 @@ async function importStreamLayout(body, operation = null) {
       }
       importerArgs.push('--klayout', String(body.klayoutPath));
     }
-    try {
-      await runBuffered(pythonExecutable, importerArgs, {
-        cwd: root,
-        ...childIdentity(owner),
-        env: cleanEnvironment(owner, false),
-      }, STREAM_TIMEOUT_MS, operation);
-    } catch (error) {
-      throw classifyStreamImporterError(error);
+    let stage = null;
+    if (source.kind === 'json' && source.metadata.size >= ADOPT_MIN_BYTES && !annotationSource && !library && !top) {
+      // Already a layout, and large enough for the importer to take seconds: checked and copied without it.
+      const adopted = await runStageTask('adopt', { source: source.path, file: basename(source.path), maxJsonBytes: JSON_MAX_BYTES, directory: dataRoot });
+      if (!adopted.refused) stage = checkedStreamStage(adopted);
     }
-    if (operation?.cancelRequested) {
-      const cancelled = new Error('Operation was cancelled before publish');
-      cancelled.cancelled = true;
-      throw cancelled;
-    }
-    assertStreamSourceSnapshot(source);
-    if (annotationSource) await applyPinAnnotations(annotationSource, stagedAnnotations, outputPath, temporaryRoot, owner, operation);
-    say('check', 'Checking the imported layout');
-    let stage;
-    try {
-      if (typeof process.getuid === 'function' && process.getuid() === 0) {
-        sealTemporaryRoot(temporaryRoot);
+    if (!stage) {
+      try {
+        await runBuffered(pythonExecutable, importerArgs, {
+          cwd: root,
+          ...childIdentity(owner),
+          env: cleanEnvironment(owner, false),
+        }, STREAM_TIMEOUT_MS, operation);
+      } catch (error) {
+        throw classifyStreamImporterError(error);
       }
-      stage = await validateStreamStage(temporaryRoot);
-    } catch (error) {
-      throw codedError(500, 'E4002', error.message, { phase: 'stream-validation' });
+      if (operation?.cancelRequested) {
+        const cancelled = new Error('Operation was cancelled before publish');
+        cancelled.cancelled = true;
+        throw cancelled;
+      }
+      assertStreamSourceSnapshot(source);
+      if (annotationSource) await applyPinAnnotations(annotationSource, stagedAnnotations, outputPath, temporaryRoot, owner, operation);
+      say('check', 'Checking the imported layout');
+      try {
+        if (typeof process.getuid === 'function' && process.getuid() === 0) {
+          sealTemporaryRoot(temporaryRoot);
+        }
+        stage = await validateStreamStage(temporaryRoot);
+      } catch (error) {
+        throw codedError(500, 'E4002', error.message, { phase: 'stream-validation' });
+      }
     }
     let entry;
     try {
@@ -2590,15 +2609,18 @@ async function handleStatic(req, res, pathname, search) {
       }
     }
     const etag = weakEtag(servedMetadata);
+    // The layout reader unpacks the sidecar itself: the browser then hands over a few megabytes, not a hundred.
+    const packed = contentEncoding && dataRoute && req.headers['x-vl3d-packed'] === '1';
     const headers = securityHeaders({
-      'content-type': types.get(extension) || 'application/octet-stream',
+      'content-type': packed ? 'application/gzip' : types.get(extension) || 'application/octet-stream',
       'content-length': servedMetadata.size,
       'cache-control': cacheControl(pathname),
       etag,
       'last-modified': servedMetadata.mtime.toUTCString(),
-      vary: 'Accept-Encoding',
+      vary: 'Accept-Encoding, X-VL3D-Packed',
     });
-    if (contentEncoding) headers['content-encoding'] = contentEncoding;
+    if (packed) headers['x-vl3d-packed'] = 'gzip';
+    else if (contentEncoding) headers['content-encoding'] = contentEncoding;
     if (!pathname.endsWith('/public/data/manifest.json') && req.headers['if-none-match'] === etag) {
       delete headers['content-length'];
       res.writeHead(304, headers);
@@ -2628,6 +2650,7 @@ try {
 if (parentPipeEnded) process.exit(0);
 
 ensureInitialManifest();
+removeAbandonedStages();
 
 server = createServer(async (req, res) => {
   if (!validHostRequest(req)) {
