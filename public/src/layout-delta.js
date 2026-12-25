@@ -9,7 +9,7 @@
 
 const QUOTE = 34, BACKSLASH = 92, OPEN = 123, CLOSE = 125, LIST = 91, LIST_END = 93, COMMA = 44, COLON = 58;
 const SEED_A = 0x811c9dc5 | 0, SEED_B = 0x2545f491 | 0;
-const PRIME = 0x01000193, SPREAD = 0x9e3779b1 | 0;
+const PRIME = 0x01000193, FACTOR = 0x08088405;
 
 const isSpace = (byte) => byte === 32 || byte === 10 || byte === 13 || byte === 9;
 class Unexpected extends Error {}
@@ -21,12 +21,12 @@ function skipValue(bytes, position) {
   for (; index < bytes.length; index += 1) {
     const byte = bytes[index];
     if (depth === 0 && (byte === COMMA || byte === CLOSE || byte === LIST_END)) break;
-    a = Math.imul(a ^ byte, PRIME); b = Math.imul(b + byte, SPREAD) ^ (b >>> 15);
+    a = Math.imul(a ^ byte, PRIME); b = (Math.imul(b, FACTOR) + byte) | 0;
     if (byte === QUOTE) {
       for (index += 1; bytes[index] !== QUOTE; index += 1) {
         if (index >= bytes.length) throw new Unexpected();
         if (bytes[index] === BACKSLASH) { a = Math.imul(a ^ BACKSLASH, PRIME); index += 1; }
-        a = Math.imul(a ^ bytes[index], PRIME); b = Math.imul(b + bytes[index], SPREAD) ^ (b >>> 15);
+        a = Math.imul(a ^ bytes[index], PRIME); b = (Math.imul(b, FACTOR) + bytes[index]) | 0;
       }
       a = Math.imul(a ^ QUOTE, PRIME);
     } else if (byte === OPEN || byte === LIST) depth += 1;
@@ -37,63 +37,86 @@ function skipValue(bytes, position) {
   return index;
 }
 
-// The list of shapes from its "[" on. Same walk, with the value of `id` left out and noted.
-function scanShapes(bytes, position) {
-  let from = new Int32Array(4096), to = new Int32Array(4096), first = new Int32Array(4096), second = new Int32Array(4096), ids = new Int32Array(4096);
-  let count = 0, index = position + 1, numbered = true;
-  for (;; index += 1) {
-    if (index >= bytes.length) throw new Unexpected();
-    const lead = bytes[index];
-    if (lead === LIST_END) break;
-    if (lead === COMMA || isSpace(lead)) continue;
-    if (lead !== OPEN) throw new Unexpected();
-    if (count === from.length) {
-      const grow = (old) => { const larger = new Int32Array(old.length * 2); larger.set(old); return larger; };
-      from = grow(from); to = grow(to); first = grow(first); second = grow(second); ids = grow(ids);
+const BLOCK = 1024;
+
+// Walks over up to BLOCK shapes from `index` (between two of them) into the lists of `found`; returns where it
+// stopped: behind the last one, or at the "]". Same walk as above, with the value of `id` left out and noted.
+// One flat loop, called again and again: that is what the browser compiles best and soonest, and the time of
+// a reload goes here.
+function scanBlock(bytes, index, found) {
+  const { length } = bytes;
+  const { from, to, first, second, ids } = found;
+  const stop = found.count + BLOCK;
+  let { count } = found;
+  let depth = 0, start = 0, id = -1, a = 0, b = 0, key = false;
+  for (; index < length; index += 1) {
+    const byte = bytes[index];
+    if (depth === 0) {
+      if (byte === OPEN) { start = index; depth = 1; id = -1; key = true; a = SEED_A; b = SEED_B; } else if (byte === LIST_END) break;
+      else if (byte !== COMMA && !isSpace(byte)) throw new Unexpected();
+      continue;
     }
-    from[count] = index;
-    let a = SEED_A, b = SEED_B, depth = 1, key = true, id = -1;
-    for (index += 1; depth > 0; index += 1) {
-      if (index >= bytes.length) throw new Unexpected();
-      const byte = bytes[index];
-      if (byte === QUOTE) {
-        if (key && depth === 1) {
-          key = false;
-          if (bytes[index + 1] === 105 && bytes[index + 2] === 100 && bytes[index + 3] === QUOTE) { // "id"
-            let digit = index + 4;
-            while (bytes[digit] === COLON || isSpace(bytes[digit])) digit += 1;
-            const start = digit;
-            let value = 0;
-            while (bytes[digit] >= 48 && bytes[digit] <= 57) { value = value * 10 + bytes[digit] - 48; digit += 1; }
-            if (digit > start && value < 0x7fffffff && (bytes[digit] === COMMA || bytes[digit] === CLOSE || isSpace(bytes[digit]))) {
-              id = value;
-              index = digit - 1;
-              continue;
-            }
+    if (byte === QUOTE) {
+      if (key && depth === 1) {
+        key = false;
+        if (bytes[index + 1] === 105 && bytes[index + 2] === 100 && bytes[index + 3] === QUOTE) { // "id"
+          let digit = index + 4;
+          while (bytes[digit] === COLON || isSpace(bytes[digit])) digit += 1;
+          const begin = digit;
+          let value = 0;
+          while (bytes[digit] >= 48 && bytes[digit] <= 57) { value = value * 10 + bytes[digit] - 48; digit += 1; }
+          if (digit > begin && value < 0x7fffffff && (bytes[digit] === COMMA || bytes[digit] === CLOSE || isSpace(bytes[digit]))) {
+            id = value;
+            index = digit - 1;
+            continue;
           }
         }
-        for (index += 1; bytes[index] !== QUOTE; index += 1) {
-          if (index >= bytes.length) throw new Unexpected();
-          if (bytes[index] === BACKSLASH) { a = Math.imul(a ^ BACKSLASH, PRIME); index += 1; }
-          a = Math.imul(a ^ bytes[index], PRIME); b = Math.imul(b + bytes[index], SPREAD) ^ (b >>> 15);
-        }
-        a = Math.imul(a ^ QUOTE, PRIME);
-        continue;
       }
-      a = Math.imul(a ^ byte, PRIME); b = Math.imul(b + byte, SPREAD) ^ (b >>> 15);
-      if (byte === OPEN || byte === LIST) depth += 1;
-      else if (byte === CLOSE || byte === LIST_END) depth -= 1;
-      else if (byte === COMMA && depth === 1) key = true;
+      index += 1;
+      for (let letter = bytes[index]; letter !== QUOTE; index += 1, letter = bytes[index]) {
+        if (letter === BACKSLASH) { a = Math.imul(a ^ BACKSLASH, PRIME); index += 1; letter = bytes[index]; }
+        if (index >= length) throw new Unexpected();
+        a = Math.imul(a ^ letter, PRIME); b = (Math.imul(b, FACTOR) + letter) | 0;
+      }
+      a = Math.imul(a ^ QUOTE, PRIME);
+      continue;
     }
-    index -= 1;
-    to[count] = index + 1; first[count] = a; second[count] = b; ids[count] = id;
-    if (id < 0) numbered = false;
-    count += 1;
+    a = Math.imul(a ^ byte, PRIME); b = (Math.imul(b, FACTOR) + byte) | 0;
+    if (byte < COLON) { // digits, points, commas: most of a layout
+      if (byte === COMMA && depth === 1) key = true;
+    } else if (byte === OPEN || byte === LIST) depth += 1;
+    else if (byte === CLOSE || byte === LIST_END) {
+      depth -= 1;
+      if (depth === 0) {
+        from[count] = start; to[count] = index + 1; first[count] = a; second[count] = b; ids[count] = id;
+        if (id < 0) found.numbered = false;
+        count += 1;
+        if (count === stop) { index += 1; break; }
+      }
+    }
   }
-  return {
-    end: index + 1, count, from: from.slice(0, count), to: to.slice(0, count),
-    first: first.slice(0, count), second: second.slice(0, count), ids: numbered && count ? ids.slice(0, count) : null,
-  };
+  if (index >= length) throw new Unexpected();
+  found.count = count;
+  return index;
+}
+
+// The list of shapes from its "[" on.
+function scanShapes(bytes, position) {
+  const names = ['from', 'to', 'first', 'second', 'ids'];
+  const found = { count: 0, numbered: true };
+  let room = 8 * BLOCK;
+  for (const name of names) found[name] = new Int32Array(room);
+  let index = position + 1;
+  do {
+    if (found.count + BLOCK > room) {
+      room *= 2;
+      for (const name of names) { const larger = new Int32Array(room); larger.set(found[name]); found[name] = larger; }
+    }
+    index = scanBlock(bytes, index, found);
+  } while (bytes[index] !== LIST_END);
+  const { count } = found;
+  for (const name of names) found[name] = found[name].slice(0, count);
+  return { end: index + 1, count, from: found.from, to: found.to, first: found.first, second: found.second, ids: found.numbered && count ? found.ids : null };
 }
 
 /**
