@@ -16,16 +16,17 @@ Extension API (`docs/EXTENSION_API.md`)
 - `api.overlay.shapeOpacity`, `api.overlay.points` (point clouds, linear or log) and `api.overlay.arrows`.
 - `api.plugins`, `api.ui.settings`, `api.backend.service` and the `plugins:changed` event.
 
+Engine services (browser client)
+- `api.passives`: inductors and transformers of a layout with their windings, ports, taps and shields, found by name, device data or marked by the user. *Inspector → Passives* lists them; the right-click menus of the 3D view and of the hierarchy rows mark and unmark modules, and the marks can be exported and imported as JSON. Nothing runs before the first use.
+- `api.tech` and the *Technology* window (*Layers → Technology…*): one table of material, thick/thin class, conductivity, sheet resistance, resistance per cut and current limits, editable per layer or per class, stored per technology, with JSON import/export. Every value shows whether it comes from the profile, from you or is a generic default. **The default current limits are placeholders, not a process's rules.**
+- `vl3d.excitation.v2`: average, rms and peak current per terminal and references to a waveform file. Version 1 documents stay valid.
+- Layer profiles: `electrical.material` and `electrical.limits` (optional; the schema version is unchanged).
+- Error codes `VL3D-E2026` (invalid technology data) and `VL3D-E2027` (invalid passives list).
+
 ### Changed
 
 - An extension module's `deactivate()` is called when its plugin is switched off.
 - A `PYTHONPATH` in a manifest's `backend.env` is put before the user's own instead of replacing it.
-Engine services (browser client)
-- `api.passives`: inductors and transformers of a layout with their windings, ports, taps and shields, found by name, device data or marked by the user. *Inspector → Passives* lists them; the right-click menus of the 3D view and of the hierarchy rows mark and unmark modules. Nothing runs before the first use.
-- `api.tech` and the *Technology* window (*Layers → Technology…*): one table of material, thick/thin class, conductivity, sheet resistance, resistance per cut and current limits, editable per layer or per class, stored per technology, with JSON import/export. Every value shows whether it comes from the profile, from you or is a generic default. **The default current limits are placeholders, not a process's rules.**
-- `vl3d.excitation.v2`: average, rms and peak current per terminal and references to a waveform file. Version 1 documents stay valid.
-- Layer profiles: `electrical.material` and `electrical.limits` (optional; the schema version is unchanged).
-- Error code `VL3D-E2026` (invalid technology data).
 
 ## 1.2.0 (2026-12-24)
 

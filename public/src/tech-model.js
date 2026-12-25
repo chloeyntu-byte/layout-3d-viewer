@@ -23,15 +23,15 @@ const MATERIAL_NAMES = Object.freeze({
 });
 
 // Generic placeholder limits, NOT the rules of any process (basis: docs/EXTENSION_API.md#default-limits).
-//   average  the maximum internal conductor current densities of MIL-PRF-38535 (Cu 1e6, glassivated Al 5e5,
-//            Au 6e5, other 2e5 A/cm2); 1e6 A/cm2 = 10 mA/um2
+//   average  the table of MIL-PRF-38535F (1 December 2002), A.3.5.5 "Internal conductors": copper 1e6, glassivated
+//            aluminium and refractory metals 5e5, gold 6e5 A/cm2; 1e6 A/cm2 = 10 mA/um2
 //   rms      10 K self-heating of a wide line over oxide, rounded; thick metal is stricter (it makes more heat
 //            per area and sits higher above the substrate)
 //   peak     ten times the average, far below the ~6e7 A/cm2 at which short pulses open AlCu lines
 const j = (avg, rms, peak) => Object.freeze({ jAvgMaPerUm2: avg, jRmsMaPerUm2: rms, jPeakMaPerUm2: peak });
 export const DEFAULT_LIMITS = Object.freeze({
-  thick: Object.freeze({ Cu: j(10, 10, 100), Al: j(5, 8, 50), Au: j(6, 8, 60), W: j(2, 5, 20) }),
-  thin: Object.freeze({ Cu: j(10, 30, 100), Al: j(5, 20, 50), Au: j(6, 20, 60), W: j(2, 10, 20) }),
+  thick: Object.freeze({ Cu: j(10, 10, 100), Al: j(5, 8, 50), Au: j(6, 8, 60), W: j(5, 5, 50) }),
+  thin: Object.freeze({ Cu: j(10, 30, 100), Al: j(5, 20, 50), Au: j(6, 20, 60), W: j(5, 10, 50) }),
 });
 // A cut carries what the metal above it allows on the area of the cut: average density of that metal, twice
 // that for rms and ten times that for peak.

@@ -588,9 +588,11 @@ reliability.** They exist so that a current-density map shows something sensible
 
 (1 MA/cm² = 10 mA/µm².) Where the numbers come from:
 
-* *average* (electromigration): the maximum internal conductor current densities in MIL-PRF-38535, a public
-  qualification specification: copper 1×10⁶ A/cm², glassivated aluminium 5×10⁵, gold 6×10⁵, others 2×10⁵ A/cm².
-  Real process limits differ with temperature, lifetime, width and layer.
+* *average* (electromigration): MIL-PRF-38535F (1 December 2002), appendix A, paragraph A.3.5.5 "Internal
+  conductors", table "Maximum allowable current density": copper 1×10⁶ A/cm², aluminium glassivated 5×10⁵,
+  refractory metals (Mo, W, Ti-W, Ti-N) glassivated 5×10⁵, gold 6×10⁵; aluminium without glassivation and all
+  other materials 2×10⁵ A/cm². It is a general limit for qualified microcircuits at worst-case operating
+  conditions; later revisions of the specification were not checked. Real process limits differ with temperature, lifetime, width and layer.
 * *rms* (self-heating): our own estimate, J = √(ΔT·k / (ρ·t·h)) for a line of thickness t on oxide of height h with
   ΔT = 10 K, k = 1.1 W/(m·K) and the resistivity near 100 °C, rounded. A thick line heats more per area and sits
   higher, so its limit is lower.
