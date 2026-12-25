@@ -3,7 +3,7 @@ import { S } from '../state.js';
 import { requestRender } from '../render-loop.js';
 import { defineOption } from '../option-registry.js';
 
-function refresh() { S.screenOverlayDirty = true; requestRender(); }
+function refresh() { S.screenOverlayDirty = true; requestRender('overlay'); }
 
 defineOption({
   id: 'pinLabels', title: 'Pin names of selected nets', group: 'Labels', cost: 'light', default: true,

@@ -62,7 +62,7 @@ export function bindEvents() {
   traceMode?.addEventListener('change', () => {
     cancelPhysicalTrace(true);
     if (traceScope) traceScope.disabled = !physicalMode();
-    if (S.currentData) buildConnectorGeometry();
+    if (S.currentData) { buildConnectorGeometry(); requestRender(); }
     S.selectedNetKeys.clear();
     if (S.selectedRenderRecord?.kind === 'pin') selectPin(S.selectedRenderRecord.pin, false);
     else updateAllColors();
@@ -196,6 +196,7 @@ export function bindEvents() {
     S.netGroupSignature = '';
     S.minimapState.dirty = true;
     updateAllColors();
+    requestRender();
     S.extensionHooks.viewChanged(); // extension-host hook: theme changed
   });
   paletteSelect?.addEventListener('change', applyPaletteSelection);

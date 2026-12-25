@@ -7,7 +7,7 @@ import { clamp } from './util.js';
 import { currentTheme } from './theme.js';
 import { exactSelectionColor, focusBackgroundColor, selectionNetColor, selectionPathColor, temporaryColor } from './scene-graph.js';
 import { normalizedLayerName } from './layers.js';
-import { sectionState } from './shader-state.js';
+import { fadeUniforms, sectionState } from './shader-state.js';
 import { on } from './option-registry.js';
 
 // ---- Render records, batches and colour buffers -------------------------------------------------
@@ -23,7 +23,9 @@ import { on } from './option-registry.js';
 //
 // Colours: emphasis (selection, net, trace, module, master highlight) is resolved through indices
 // (shapesByNet -> shapeRecordIndex, hierarchy path -> records), never by scanning all records.
-// A full repaint (x-ray / focus fade switching, palette, theme) is a typed-array fill per batch.
+// The buffers of all other records hold their plain colours. Fading them around a selection or a shape
+// colouring is done by the shaders (updateFade), so switching it on or off rewrites nothing; a full
+// repaint (palette, module isolation) is a typed-array fill per batch.
 export const BUILD_SLICE_MS = 40;
 export const TILE_SPLIT_THRESHOLD = 65536;
 export const TILE_TARGET = 32768;
@@ -49,9 +51,11 @@ export const EMPHASIS_GROUP_SHIFT = 5;
 const OUTLINE_MASK = 1 | 2 | 8 | 16;
 const fillScratchColor = new THREE.Color();
 const fadedEdgeColor = new THREE.Color();
-// vl3dFlag, one byte per record: bit 7 = inside the selection outline's mask, bits 0-6 = transparency
-// (0 = opaque, 127 = almost gone), drawn by the surface shader as an ordered dither (materials.js).
+// vl3dFlag, one byte per record: bit 7 = inside the selection outline's mask, bit 6 = "styled": the colour is
+// final and never faded (selected, previewed or coloured records), bits 0-5 = transparency (0 = opaque,
+// 63 = almost gone), drawn by the surface shader as an ordered dither (materials.js).
 const OUTLINE_BIT = 128;
+const STYLED_BIT = 64;
 
 // Transparency 0…255 of a record under api.overlay.shapeOpacity; a via cluster is as opaque as its most opaque member.
 function recordTransparency(record) {
@@ -68,10 +72,23 @@ export function setShapeTransparency(levels, indices) {
   S.shapeTransparency = levels;
   S.transparentShapeIndices = levels ? indices : null;
   recordColorMemo.batch = null;
+  S.plainColorSerial += 1;
   const mode = colorBaseMode();
   for (const record of touched) writeRecordColor(record, mode);
   app.requestRender();
 }
+
+// api.overlay.focus(): meshes kept ready for `indices` (options/base-cache.js); with `xray` they are drawn in
+// front of everything else, `fade` fades the rest as a shape colouring does.
+export function setFocusShapes(key, focus) {
+  const before = S.focusShapes.get(key);
+  if (focus) S.focusShapes.set(key, focus); else if (!S.focusShapes.delete(key)) return;
+  S.focusSerial += 1;
+  if (S.layoutBuilding) return; // the layout is being replaced
+  if (before?.xray || before?.fade || focus?.xray || focus?.fade) updateAllColors(); else app.requestRender('overlay');
+}
+/** Are the styled shapes drawn in front of the rest of the layout, whatever covers them? */
+export const styledInFront = () => S.styledRecords.size > 0 && (S.xrayRecords.size > 0 || S.selectionInFront);
 
 // Hot per-record helpers (direct calls, no late binding): physical-trace membership and net groups.
 export function physicalRecordMatch(record) {
@@ -140,11 +157,14 @@ export function colorBaseMode() {
   return 'normal';
 }
 
+// How far a record of a layer fades towards the background around a selection.
+export function selectionFade(layer, fill) { return layer == null || !on.ghost ? 0.62 : app.ghostAmount(layer, fill); }
+
 function styleColor(baseColor, mask, mode, target, layer = null, fill = true) {
   target.copy(baseColor || FALLBACK_RECORD_COLOR);
   const emphasised = (mask & (EMPHASIS_PATH | EMPHASIS_NET | EMPHASIS_MASTER)) !== 0;
   if (!emphasised && mode === 'xray') target.multiplyScalar(0.2);
-  else if (!emphasised && mode === 'dim') target.lerp(focusBackgroundColor.set(currentTheme().background), layer == null || !on.ghost ? 0.62 : app.ghostAmount(layer, fill));
+  else if (!emphasised && mode === 'dim') target.lerp(focusBackgroundColor.set(currentTheme().background), selectionFade(layer, fill));
   if (mask & EMPHASIS_MASTER) target.lerp(selectionPathColor, 0.46);
   if (mask & EMPHASIS_PATH) target.lerp(selectionPathColor, 0.72);
   if (mask & EMPHASIS_NET) target.lerp(netGroupColor(mask >>> EMPHASIS_GROUP_SHIFT), 0.82);
@@ -153,125 +173,97 @@ function styleColor(baseColor, mask, mode, target, layer = null, fill = true) {
   return target;
 }
 
-function styledRecordColor(record, baseColor, fill = false) {
-  if (S.shapeColorOverride) { // extension-host hook: heat-map / custom shape colours win over selection tints
-    const override = S.shapeColorOverride(record, baseColor || record.baseColor, temporaryColor, fill);
-    if (override === true) return temporaryColor;
-    if (override) baseColor = override;
-  }
-  return styleColor(baseColor || record.baseColor, emphasisMask(record), colorBaseMode(), temporaryColor);
-}
-
 function recordFillBase(record) {
   return record.layer ? S.layerFillColors.get(normalizedLayerName(record.layer)) || record.baseColor : record.baseColor;
 }
 
-function recordStyleColor(record) {
-  return styledRecordColor(record, record.baseColor);
-}
-
-function recordFillStyleColor(record) {
-  return styledRecordColor(record, recordFillBase(record), true); // extension-host hook: `true` marks the fill (tinted) colour
-}
-
 function markColorDirty(batch, which, start, end) {
-  const range = which === 'fill' ? batch.fillDirty : which === 'flag' ? batch.flagDirty : batch.edgeDirty;
+  const range = batch[which];
   if (start < range[0]) range[0] = start;
   if (end > range[1]) range[1] = end;
   S.pendingColorUploads.add(batch);
 }
 
+// Writes one record's colours and flag (-1 = leave it). What is already there is not uploaded again.
 export function writeBatchSlot(batch, slot, fill, edge, flag = -1) {
-  const fillArray = batch.fill?.array;
-  const edgeArray = batch.edge?.array;
-  if (flag >= 0 && batch.flagArray) {
-    const start = batch.vertexStart ? batch.vertexStart[slot] : slot;
-    const end = batch.vertexStart ? start + batch.vertexCount[slot] : slot + 1;
-    if (batch.flagArray[start] !== flag || batch.flagArray[end - 1] !== flag) {
-      const previous = batch.flagArray[start];
-      batch.flagCount = Math.max(0, (batch.flagCount || 0) + (flag ? 1 : 0) - (previous ? 1 : 0));
-      batch.outlineCount = Math.max(0, (batch.outlineCount || 0) + (flag >> 7) - (previous >> 7));
-      if (end - start === 1) batch.flagArray[start] = flag; else batch.flagArray.fill(flag, start, end);
-      // The fill colour written with it registers the batch for upload; only widen the range here.
-      const range = batch.flagDirty;
-      if (start < range[0]) range[0] = start;
-      if (end > range[1]) range[1] = end;
-      S.pendingColorUploads.add(batch);
-    }
+  const polygon = Boolean(batch.vertexStart);
+  const first = polygon ? batch.vertexStart[slot] : slot, count = polygon ? batch.vertexCount[slot] : 1;
+  const edgeFirst = polygon ? batch.edgeStart[slot] : slot, edgeCount = polygon ? batch.edgeCount[slot] : 1;
+  if (flag >= 0 && batch.flagArray && batch.flagArray[first] !== flag) {
+    const previous = batch.flagArray[first];
+    batch.flagCount = Math.max(0, (batch.flagCount || 0) + (flag ? 1 : 0) - (previous ? 1 : 0));
+    batch.outlineCount = Math.max(0, (batch.outlineCount || 0) + (flag >> 7) - (previous >> 7));
+    batch.flagArray.fill(flag, first, first + count);
+    markColorDirty(batch, 'flagDirty', first, first + count);
+    if (batch.edgeFlagArray) { batch.edgeFlagArray.fill(flag, edgeFirst, edgeFirst + edgeCount); markColorDirty(batch, 'edgeFlagDirty', edgeFirst, edgeFirst + edgeCount); }
   }
-  if (batch.vertexStart) {
-    if (fillArray && fill) {
-      const start = batch.vertexStart[slot] * 3;
-      const end = start + batch.vertexCount[slot] * 3;
-      for (let offset = start; offset < end; offset += 3) {
-        fillArray[offset] = fill.r; fillArray[offset + 1] = fill.g; fillArray[offset + 2] = fill.b;
-      }
-      markColorDirty(batch, 'fill', start, end);
-    }
-    if (edgeArray && edge) {
-      const start = batch.edgeStart[slot] * 3;
-      const end = start + batch.edgeCount[slot] * 3;
-      for (let offset = start; offset < end; offset += 3) {
-        edgeArray[offset] = edge.r; edgeArray[offset + 1] = edge.g; edgeArray[offset + 2] = edge.b;
-      }
-      markColorDirty(batch, 'edge', start, end);
-    }
-    return;
-  }
-  const offset = slot * 3;
-  if (fillArray && fill) {
-    fillArray[offset] = fill.r; fillArray[offset + 1] = fill.g; fillArray[offset + 2] = fill.b;
-    markColorDirty(batch, 'fill', offset, offset + 3);
-  }
-  if (edgeArray && edge) {
-    edgeArray[offset] = edge.r; edgeArray[offset + 1] = edge.g; edgeArray[offset + 2] = edge.b;
-    markColorDirty(batch, 'edge', offset, offset + 3);
-  }
+  if (fill && batch.fill) writeColor(batch, 'fillDirty', batch.fill.array, first, count, fill);
+  if (edge && batch.edge) writeColor(batch, 'edgeDirty', batch.edge.array, edgeFirst, edgeCount, edge);
+}
+function writeColor(batch, which, array, first, count, { r, g, b }) {
+  const start = first * 3, end = start + count * 3;
+  if (array[start] === Math.fround(r) && array[start + 1] === Math.fround(g) && array[start + 2] === Math.fround(b)) return;
+  for (let offset = start; offset < end; offset += 3) { array[offset] = r; array[offset + 1] = g; array[offset + 2] = b; }
+  markColorDirty(batch, which, start, end);
 }
 
 // Colours one record from the current selection state (exactly the old per-record rule). Records of
 // one batch share their base colours, so consecutive records with the same mask reuse the colours.
 export const recordColorMemo = { batch: null, mask: -1, mode: '', fill: new THREE.Color(), edge: new THREE.Color() };
-// Extension colour layer (shapeColorOverride, see styledRecordColor): `true` means the host wrote
-// the final colour into target; a colour replaces the base before the selection styling.
+// Extension colour layer (S.shapeColorOverride): `true` means the host wrote the final colour into
+// target; a colour replaces the base before the selection styling.
 const HIDDEN_RECORD_COLOR = Object.freeze({ r: -4, g: 0, b: 0 });
-const NO_SHAPE_RECORD = Object.freeze({ kind: 'shape', shape: null, source: null, records: null });
-function overrideStyledColor(record, baseColor, fill, mask, mode, target, layer = record.layer) {
-  const override = S.shapeColorOverride(record, baseColor, target, fill);
-  if (override === true) return target;
-  return styleColor(override || baseColor, mask, mode, target, layer ?? null, fill);
-}
+const overrideColor = new THREE.Color();
 
 export function writeRecordColor(record, mode = colorBaseMode()) {
-  const batch = record.batch;
+  const { batch } = record;
   if (!batch || batch.disposed) return;
-  if (S.isolateState && app.isolationHides(record)) {
-    writeBatchSlot(batch, record.slot, HIDDEN_RECORD_COLOR, batch.edge ? HIDDEN_RECORD_COLOR : null, on.outline ? 0 : -1);
-    return;
-  }
   const mask = emphasisMask(record);
-  const transparency = S.shapeTransparency ? recordTransparency(record) : 0;
-  if (transparency === 255) {
-    writeBatchSlot(batch, record.slot, HIDDEN_RECORD_COLOR, batch.edge ? HIDDEN_RECORD_COLOR : null, batch.flagCount ? 0 : -1);
-    return;
-  }
-  // Flags are maintained only while the outline option or a transparency needs them (-1 = leave as is).
-  const flag = on.outline || S.shapeTransparency || batch.flagCount ? (on.outline && mask & OUTLINE_MASK ? OUTLINE_BIT : 0) | (transparency >> 1) : -1;
-  // Outlines stay readable on a translucent shape: they fade towards the background by half as much.
-  const fadeEdge = (color) => (transparency ? fadedEdgeColor.copy(color).lerp(focusBackgroundColor.set(currentTheme().background), transparency / 510) : color);
-  if (S.shapeColorOverride) {
-    const fill = overrideStyledColor(record, recordFillBase(record), true, mask, mode, fillScratchColor);
-    const edge = batch.edge ? overrideStyledColor(record, record.baseColor, false, mask, mode, recordColorMemo.edge) : null;
-    writeBatchSlot(batch, record.slot, fill, edge && fadeEdge(edge), flag);
-    return;
-  }
   const memo = recordColorMemo;
-  if (memo.batch !== batch || memo.mask !== mask || memo.mode !== mode || batch.kind === 'instance-batch') {
-    styleColor(recordFillBase(record), mask, mode, memo.fill, batch.layer, true);
-    if (batch.edge) styleColor(record.baseColor, mask, mode, memo.edge, batch.layer, false);
+  if (batch.kind === 'instance-batch') { // module boxes: no flags, faded here
+    writeBatchSlot(batch, record.slot, styleColor(record.baseColor, mask, mode, memo.fill, null, true), null);
+    memo.batch = null;
+    return;
+  }
+  if (writeUnstyled(record, false)) return;
+  const shaded = S.shapeColorOverride && S.shapeColorOverride(record, recordFillBase(record), overrideColor, true) === true;
+  if (!mask && !shaded && !S.xrayRecords.has(record)) { writeUnstyled(record, true); return; }
+  const transparency = S.shapeTransparency ? recordTransparency(record) : 0;
+  const flag = STYLED_BIT | (on.outline && mask & OUTLINE_MASK ? OUTLINE_BIT : 0) | (transparency >> 2);
+  if (S.shapeColorOverride) {
+    const fill = shaded ? fillScratchColor.copy(overrideColor) : !mask ? recordFillBase(record) : styleColor(S.shapeColorOverride(record, recordFillBase(record), overrideColor, true) || recordFillBase(record), mask, mode, fillScratchColor, batch.layer, true);
+    let edge = null;
+    if (batch.edge) {
+      const own = S.shapeColorOverride(record, record.baseColor, overrideColor, false);
+      edge = own === true ? memo.edge.copy(overrideColor) : !mask ? record.baseColor : styleColor(own || record.baseColor, mask, mode, memo.edge, batch.layer, false);
+    }
+    memo.batch = null;
+    writeBatchSlot(batch, record.slot, fill, edge && fadeEdge(edge, transparency), flag);
+    return;
+  }
+  if (memo.batch !== batch || memo.mask !== mask || memo.mode !== mode) {
+    styleColor(recordFillBase(record), mask, mask ? mode : 'normal', memo.fill, batch.layer, true);
+    if (batch.edge) styleColor(record.baseColor, mask, mask ? mode : 'normal', memo.edge, batch.layer, false);
     memo.batch = batch; memo.mask = mask; memo.mode = mode;
   }
-  writeBatchSlot(batch, record.slot, memo.fill, batch.edge ? fadeEdge(memo.edge) : null, flag);
+  writeBatchSlot(batch, record.slot, memo.fill, batch.edge ? fadeEdge(memo.edge, transparency) : null, flag);
+}
+
+// Outlines stay readable on a translucent shape: they fade towards the background by half as much.
+function fadeEdge(color, transparency) {
+  return transparency ? fadedEdgeColor.copy(color).lerp(focusBackgroundColor.set(currentTheme().background), transparency / 510) : color;
+}
+
+/** Writes what a record looks like without selection or colouring. With `always` = false only when it is hidden; returns whether it was written. */
+export function writeUnstyled(record, always = true) {
+  const { batch } = record;
+  const transparency = S.shapeTransparency ? recordTransparency(record) : 0;
+  if (transparency === 255 || (S.isolateState && app.isolationHides(record))) {
+    writeBatchSlot(batch, record.slot, HIDDEN_RECORD_COLOR, batch.edge ? HIDDEN_RECORD_COLOR : null, 0);
+    return true;
+  }
+  if (always) writeBatchSlot(batch, record.slot, recordFillBase(record), batch.edge ? fadeEdge(record.baseColor, transparency) : null, transparency >> 2);
+  return always;
 }
 
 export function fillArrayWith(array, color) {
@@ -282,34 +274,63 @@ export function fillArrayWith(array, color) {
   }
 }
 
-// Repaints a whole batch in the non-emphasised colour of the mode; emphasised records follow.
+// Repaints a whole batch in its plain colour; styled, translucent and isolated records follow.
 function paintBatchBase(batch, mode) {
   const sample = batch.records[0];
   if (!sample) return;
-  if (batch.flagArray && batch.flag && batch.flagCount) { batch.flagArray.fill(0); batch.flagCount = 0; batch.outlineCount = 0; markColorDirty(batch, 'flag', 0, batch.flagArray.length); }
-  if (S.isolateState?.mode === 'only' && batch.kind !== 'instance-batch') {
-    // Isolation: everything starts hidden; the isolated module's records are rewritten after this.
-    fillArrayWith(batch.fill?.array, HIDDEN_RECORD_COLOR);
-    if (batch.edge) fillArrayWith(batch.edge.array, HIDDEN_RECORD_COLOR);
-    if (batch.fill) markColorDirty(batch, 'fill', 0, batch.fill.array.length);
-    if (batch.edge) markColorDirty(batch, 'edge', 0, batch.edge.array.length);
-    return;
+  if (batch.flagArray && batch.flagCount) {
+    batch.flagArray.fill(0); batch.flagCount = 0; batch.outlineCount = 0;
+    if (batch.flag) markColorDirty(batch, 'flagDirty', 0, batch.flagArray.length);
+    if (batch.edgeFlagArray) { batch.edgeFlagArray.fill(0); markColorDirty(batch, 'edgeFlagDirty', 0, batch.edgeFlagArray.length); }
   }
-  // With an extension colour layer, uncoloured shapes may be dimmed: ask it about a shapeless record.
-  const base = (color, fill, target) => (S.shapeColorOverride
-    ? overrideStyledColor(NO_SHAPE_RECORD, color, fill, 0, mode, target, batch.layer)
-    : styleColor(color, 0, mode, target, batch.layer, fill));
-  fillArrayWith(batch.fill?.array, base(recordFillBase(sample), true, fillScratchColor));
-  if (batch.edge) fillArrayWith(batch.edge.array, base(sample.baseColor, false, temporaryColor));
-  if (batch.fill) markColorDirty(batch, 'fill', 0, batch.fill.array.length);
-  if (batch.edge) markColorDirty(batch, 'edge', 0, batch.edge.array.length);
+  const instances = batch.kind === 'instance-batch';
+  // Isolation: everything starts hidden; the isolated module's records are rewritten after this.
+  const hidden = S.isolateState?.mode === 'only' && !instances;
+  if (batch.fill) {
+    fillArrayWith(batch.fill.array, hidden ? HIDDEN_RECORD_COLOR : instances ? styleColor(sample.baseColor, 0, mode, fillScratchColor) : recordFillBase(sample));
+    markColorDirty(batch, 'fillDirty', 0, batch.fill.array.length);
+  }
+  if (batch.edge) {
+    fillArrayWith(batch.edge.array, hidden ? HIDDEN_RECORD_COLOR : sample.baseColor);
+    markColorDirty(batch, 'edgeDirty', 0, batch.edge.array.length);
+  }
+}
+
+const fadeColor = new THREE.Color();
+/**
+ * What fades records without a style of their own: { selection: null | { color, amount(layer, fill) },
+ * shape: null | { color, amount, gain } }, linear colours. The shaders follow it (updateFade).
+ */
+export function currentFade() {
+  const mode = colorBaseMode();
+  return {
+    selection: mode === 'xray' ? { color: fadeColor.setRGB(0, 0, 0), amount: () => 0.8 }
+      : mode === 'dim' ? { color: fadeColor.set(currentTheme().background), amount: selectionFade } : null,
+    shape: (S.shapeColorOverride && S.shapeFade) || [...S.focusShapes.values()].map((focus) => focus.fade).findLast(Boolean) || null,
+  };
+}
+export function updateFade() {
+  const { selection, shape } = currentFade();
+  const write = (target, color, amount, gain = 1) => (color ? target.set(color.r * gain, color.g * gain, color.b * gain, amount) : target.set(0, 0, 0, 0));
+  write(fadeUniforms.shape.value, shape?.color, shape?.amount, shape?.gain);
+  write(fadeUniforms.shapeEdge.value, shape?.color, shape?.amount);
+  write(fadeUniforms.selection.value, selection?.color, selection?.amount(null, true));
+  for (const batch of [...S.surfaceBatches, ...S.polygonBatches, ...S.connectorBatches]) {
+    const { userData } = batch.mesh.material;
+    userData.fadeShare.value = selectionFade(batch.layer, true);
+    write(userData.fade.value, selection?.color, selection?.amount(batch.layer, true));
+    if (!batch.edgeObject) continue;
+    const { uniforms } = batch.edgeObject.material;
+    uniforms.fadeShare.value = selectionFade(batch.layer, false);
+    write(uniforms.fade.value, selection?.color, selection?.amount(batch.layer, false));
+  }
 }
 
 // Uploads only the changed span of each colour buffer, once per frame.
 export function uploadPendingColors() {
   for (const batch of S.pendingColorUploads) {
     if (batch.disposed) continue;
-    for (const [attribute, range] of [[batch.fill, batch.fillDirty], [batch.edge, batch.edgeDirty], [batch.flag, batch.flagDirty]]) {
+    for (const [attribute, range] of [[batch.fill, batch.fillDirty], [batch.edge, batch.edgeDirty], [batch.flag, batch.flagDirty], [batch.edgeFlag, batch.edgeFlagDirty]]) {
       if (!attribute || range[1] <= range[0]) continue;
       attribute.clearUpdateRanges();
       if (range[1] - range[0] < attribute.array.length) attribute.addUpdateRange(range[0], range[1] - range[0]);
@@ -354,42 +375,42 @@ function collectEmphasizedRecords() {
   }
   if (S.highlightedMasterKey) for (const record of S.instanceRecordsByMaster.get(S.highlightedMasterKey) || []) records.add(record);
   for (const record of S.previewRecords) records.add(record);
-  if (S.isolateState) for (const record of app.isolationRecords()) records.add(record);
   return records;
 }
 
-// `scope` = 'colors' when the caller changed nothing but record colours (see requestRender).
-export function updateAllColors(scope) {
+/**
+ * Brings the colour buffers and the fade to the current selection, preview and shape colouring. Costs the
+ * records that are or were styled; S.forceFullColorRefresh repaints everything first. Callers that
+ * change more than this (theme, geometry, visibility) request their own full frame.
+ */
+export function updateAllColors() {
   const startedAt = performance.now();
   recordColorMemo.batch = null; // theme, palette and selection colours may have changed
-  // Base mode (plain / x-ray / focus fade) decides the colour of everything not emphasised. When it
-  // changes, every batch is refilled (typed-array fill); otherwise only records whose emphasis may
-  // have changed are rewritten: the previous and the new emphasised sets, found through indices.
   const mode = colorBaseMode();
   const next = collectEmphasizedRecords();
-  if (S.forceFullColorRefresh || mode !== S.lastColorBaseMode) {
-    const batches = allColorBatches();
-    for (const batch of batches) paintBatchBase(batch, mode);
-    if (S.shapeColorOverride && !S.shapeOverrideIndices) {
-      for (const batch of batches) for (const record of batch.records) writeRecordColor(record, mode);
-    } else if (S.shapeColorOverride) {
-      const coloured = new Set();
-      for (const shapeIndex of S.shapeOverrideIndices) addIndexedRecords(coloured, S.shapeRecordIndex[shapeIndex]);
-      for (const record of coloured) if (!next.has(record)) writeRecordColor(record, mode);
-    }
-    if (S.shapeTransparency) {
-      const faded = new Set();
-      for (const shapeIndex of S.transparentShapeIndices) addIndexedRecords(faded, S.shapeRecordIndex[shapeIndex]);
-      for (const record of faded) if (!next.has(record)) writeRecordColor(record, mode);
-    }
-    for (const record of next) writeRecordColor(record, mode);
+  if (S.shapeColorOverride) {
+    if (S.shapeOverrideIndices) for (const shapeIndex of S.shapeOverrideIndices) addIndexedRecords(next, S.shapeRecordIndex[shapeIndex]);
+    else for (const batch of allColorBatches()) for (const record of batch.records) next.add(record);
+  }
+  S.xrayRecords = new Set();
+  for (const { indices, xray } of S.focusShapes.values()) if (xray) for (const index of indices) addIndexedRecords(S.xrayRecords, S.shapeRecordIndex[index]);
+  for (const record of S.xrayRecords) next.add(record);
+  if (S.forceFullColorRefresh) {
+    for (const batch of allColorBatches()) paintBatchBase(batch, mode);
+    S.plainColorSerial += 1;
+    const others = new Set(S.isolateState ? app.isolationRecords() : []);
+    for (const shapeIndex of S.transparentShapeIndices || []) addIndexedRecords(others, S.shapeRecordIndex[shapeIndex]);
+    for (const record of others) if (!next.has(record)) writeUnstyled(record);
     S.forceFullColorRefresh = false;
   } else {
-    for (const record of S.emphasizedRecords) if (!next.has(record)) writeRecordColor(record, mode);
-    for (const record of next) writeRecordColor(record, mode);
+    if (S.instanceBatch && mode !== S.lastColorBaseMode) for (const record of S.instanceBatch.records) if (!next.has(record)) writeRecordColor(record, mode);
+    for (const record of S.styledRecords) if (!next.has(record)) writeRecordColor(record, mode);
   }
-  S.emphasizedRecords = next;
+  for (const record of next) writeRecordColor(record, mode);
+  S.styledRecords = next;
+  S.styledSerial += 1;
   S.lastColorBaseMode = mode;
+  updateFade();
   app.refreshSelectionPanelState();
   app.updateInspector();
   S.extensionHooks.inspectorUpdated(); // extension-host hook: 'selection:changed' + extension selection actions
@@ -398,7 +419,7 @@ export function updateAllColors(scope) {
   const sectionAuto = byId('sectionAutoBtn');
   if (sectionAuto) sectionAuto.disabled = !(S.selectedNetKeys.size || S.selectedPhysicalShapeIndices.size || S.selectedRenderRecord || S.selectedHierarchyPaths.size);
   S.lastColorUpdateMs = performance.now() - startedAt;
-  app.requestRender(scope);
+  app.requestRender('colors');
 }
 
 export function updateMaterialState() {

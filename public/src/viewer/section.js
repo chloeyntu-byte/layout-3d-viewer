@@ -11,8 +11,8 @@ import { styleSpec } from './theme.js';
 import { renderer } from './renderer.js';
 import { camera, instanceRoot, layoutRoot, pinRoot, scene } from './scene-graph.js';
 import { stackHeight, worldX, worldZ } from './layers.js';
-import { NO_PLANES, sectionGhostPlane, sectionPlane, sectionState, sectionUniforms } from './shader-state.js';
-import { clearGroup } from './materials.js';
+import { NO_PLANES, fadeUniforms, sectionGhostPlane, sectionPlane, sectionState, sectionUniforms } from './shader-state.js';
+import { clearGroup, patchFade } from './materials.js';
 import { updateMaterialState } from './colors.js';
 import { requestRender } from './render-loop.js';
 import { cancelCameraFlight } from './camera.js';
@@ -244,6 +244,8 @@ function renderSectionGhost() {
   if (!sectionState.enabled || !sectionState.ghost || S.fastMode || !S.currentData) return;
   if (!sectionGhostMaterial) {
     sectionGhostMaterial = new THREE.MeshBasicMaterial({ transparent: true, opacity: 0.08, depthWrite: false, side: THREE.FrontSide, toneMapped: false });
+    sectionGhostMaterial.onBeforeCompile = (shader) => patchFade(shader, fadeUniforms.selection);
+    sectionGhostMaterial.customProgramCacheKey = () => 'vl3d-section-ghost';
   }
   sectionGhostMaterial.color.set(themeSelect?.value === 'light' ? 0x5b6470 : 0xb8c4cc);
   sectionGhostMaterial.clippingPlanes = [sectionGhostPlane];

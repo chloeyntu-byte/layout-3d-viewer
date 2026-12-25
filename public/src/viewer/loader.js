@@ -9,7 +9,7 @@ import { codedError, computeBounds, errorDetails, responseError } from './util.j
 import { completeRoutingStack, computeLayerMeta, connectorSpan, defaultLayerVisibility, normalizedLayerName, rebuildLayerMeta } from './layers.js';
 import { controls } from './controls.js';
 import { beginFastMode } from './motion.js';
-import { updateMaterialState } from './colors.js';
+import { updateFade, updateMaterialState } from './colors.js';
 import { requestRender } from './render-loop.js';
 import { applyAutomaticViaLod, automaticViaLodFor, buildInstanceGeometry, clearLayoutScene, commitConnectorPlan, commitRoutingPlan, createBuildPlan, prepareConnectorRecords, prepareRoutingRecords, rebuildGridAndAxes, runBuildSliced, runBuildSync, viaMergeSize } from './scene-build.js';
 import { schedulePickIndexWarmup } from './picking.js';
@@ -366,7 +366,8 @@ export async function activateLayout(rawData, sourceName, generation, startedAt,
     rebuildPinMarkers();
     S.forceFullColorRefresh = false;
     S.lastColorBaseMode = 'normal';
-    S.emphasizedRecords = new Set();
+    S.styledRecords = new Set();
+    updateFade();
     S.cachedVisibleRecords = -1;
     rebuildGridAndAxes();
     if (controls.autoRotate) beginFastMode();

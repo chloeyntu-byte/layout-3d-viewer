@@ -19,8 +19,8 @@ export const on = {};
 // Work owned by enabled features, run by the render loop only while registered (sorted by order):
 //   preHooks     right before the main scene render, colours not yet uploaded (software geometry);
 //   sceneHooks   after the main scene render (extra passes: section ghost, selection outline). A hook
-//                with a `cached` function can repeat its pass on a cached still frame (options/base-cache.js);
-//                one without makes every frame a full one while it is registered;
+//                with a `cached()` function repeats its result on a cached still frame
+//                (options/base-cache.js) without the layout; one without makes every frame a full one;
 //   overlayHooks after the 2D overlays, with `cameraMoved` (minimap);
 //   prepareHooks  after a load and after every resize (idle-time preparation, e.g. the outline target).
 export const preHooks = [];

@@ -129,52 +129,61 @@ requestRender(scope)          scope: 'overlay' | 'colors' | none (= anything may
       |
       |-- direct --> preHooks -> colour upload -> whole scene -> sceneHooks          the full frame
       |
-      |-- base ----> layout without the focused shapes --> colour + depth target     about one full frame,
-      |                                                          |                    leaves the target behind
-      '-- cached ------------------------------------------------+
-                                                                 v
-                 target -> canvas (colour and depth), then the overlay pass on top, depth-tested:
-                 focused shapes, pin markers, section plane, extension overlay groups; sceneHooks repeat
+      |-- base ----> layout in its plain colours --> colour + depth target           about one full frame,
+      |                                                      |                        leaves the target behind
+      '-- cached --------------------------------------------+
+                                                             v
+                 target -> canvas (colour and depth), faded there around a selection or a heat map;
+                 then the overlay pass on top, depth-tested: styled shapes (selected, previewed,
+                 coloured), pin markers, section plane, extension overlay groups; then the sceneHooks
 ```
+
+### Colours and fading
+
+The colour buffers hold the plain colour of every record except the *styled* ones: selected, previewed or
+coloured by an extension (`S.styledRecords`, bit 6 of `vl3dFlag`). Everything else is faded by the shaders
+(`fadeUniforms`, `updateFade()` in `colors.js`): around a selection, per layer, and around a heat map with
+`dimOthers`. Another selection therefore rewrites the records that are or were styled, nothing else.
 
 ### Cached still frame (`render.base-cache`)
 
-Without a GPU a full still frame of a large layout takes from a second up. While the camera rests, an analysis
-usually changes little: the colours of one conductor, a slider that filters a point cloud, a label. The
-option (auto = only with a software renderer) then redraws just that.
+Without a GPU a full still frame of a large layout takes from a second up. While the camera rests, most of it
+does not change: another net is selected, a heat map gets new values, a slider filters a point cloud. The option
+(auto = only with a software renderer) draws the layout once in its plain colours and then only what is new.
 
-* **Focus.** The shapes that will change colour: declared with `api.overlay.focus(name, { indices })`, or
-  simply the shapes of the current heat map. They are hidden in the batches while the base is drawn
-  (the colour that module isolation uses) and drawn by `focus-layer.js` from copies of their geometry. The
-  colour arrays of the batches stay the only source of truth, so `colors.js` knows nothing of this.
-  As the camera stands still, the index buffers hold only faces towards it, inside the view and, for
-  more than 400 records, only records with a visible pixel (one id pass against the stored depth).
-* **Same bytes.** The target has the canvas's sample count and is flagged like an XR target, for which
-  three.js uses the canvas's tone mapping and colour space: same shader programs, same values.
+* **Styled shapes** are drawn over the stored picture by `focus-layer.js`, from copies of their geometry; the
+  colour arrays of the batches stay the only source of truth. As the camera stands still, the index buffers
+  hold only faces towards it and inside the view. One flat pass per new selection (`inspectFocus`) finds the
+  records without an uncovered pixel, which are left out as well, and gives the mask of the selection outline.
+  `api.overlay.focus()` keeps meshes ready for shapes that are coloured in turns.
+* **Fading** happens while the target is copied to the canvas. A second colour attachment says for each pixel how
+  brightly its surface is lit, how much of it is outline and how far a selection fades it (`SHADE_OUT` in
+  `materials.js`), so the copy can mix in the target colour as the shaders would have lit it. Only the tone
+  mapping makes a small difference.
+* **In front.** With `focus({ xray })` or *Selection in front* the stored depth is left out: the copy writes
+  the far plane, so the overlay pass covers the layout and only its own parts hide each other.
+* **Same bytes.** Without fading, the target gives what the canvas would show: it has the canvas's sample count
+  and is flagged like an XR target, for which three.js uses the canvas's tone mapping and colour space.
 * **When the target is reused.** Every caller of `requestRender()` that does not state a scope invalidates it.
-  With a scope, camera, drawing-buffer size, focus set, and a hash of all colours outside the focus
-  (plus the outline and transparency flags) must match.
+  With a scope, camera, drawing-buffer size and `S.plainColorSerial` must match.
 
 | State | Cached? |
 |---|---|
-| Heat map or colours of the focused shapes, overlay groups, labels, legends | yes |
-| Camera, layer visibility, theme, style, Z scale, layer gap, edges, quality, viewport size, via LOD | a new base with the next still frame |
-| Selection, find preview, module isolation, `dimOthers` switched | a new base (other colours outside the focus) |
-| `api.overlay.shapeOpacity` in effect | yes; changing it draws a new base |
-| Selection outline | yes; its mask is kept as long as the flags are unchanged |
-| Software-rendering geometry on or off, supersampling, section plane and cap | yes |
-| Opacity below 1, X-ray | overlay groups with only `transparent` materials: yes; recolouring: full frames |
+| Selection, find preview, heat map, `dimOthers`, overlay groups, labels, legends, pins | yes |
+| Selection outline, software-rendering geometry, supersampling, section plane and cap, `shapeOpacity` in effect | yes |
+| Camera, layer visibility, theme, style, palette, Z scale, layer gap, edges, quality, viewport size, via LOD, module isolation, a change of `shapeOpacity` | a new base with the next still frame |
+| Opacity below 1, X-ray | overlay groups with only `transparent` materials: yes; selecting and colouring: full frames |
 | Section ghost, wireframe, instance boxes, a scene hook without `cached` | full frames |
-| Focus above half of all records | full frames |
+| More than half of all records styled | full frames |
 | Moving, layout being swapped | motion preview / full frames |
 
-Compared with a full frame, pixels differ only along outlines: the stored depth has one sample per
-pixel, so where an unfocused shape covers a focused one, the outer half of its outline is drawn
-over. Where a focused and an unfocused shape of one layer overlap in the same plane, the focused one is
-on top. `window.__VL3D_PERF.frame` tells how the last frame was drawn and why.
+Compared with a full frame, pixels differ along outlines (the stored depth has one sample per pixel) and
+slightly where shapes are faded. Where a styled and an unstyled shape of one layer overlap in the same plane, the
+styled one is on top. `window.__VL3D_PERF.frame` tells how the last frame was drawn and why.
 
-A module that adds a pass to `sceneHooks` may pass a `cached` function to `addHook()` that repeats its result
-without drawing the layout; otherwise every frame is a full one while the hook is registered.
+A module that adds a pass to `sceneHooks` may pass a `cached` function to `addHook()` that repeats its
+result without drawing the layout; otherwise every frame is a full one while the hook is registered. Code that changes how the layout looks, other than
+through `updateAllColors()`, must call `requestRender()` without a scope.
 
 ## Reload when the file changes
 

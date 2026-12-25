@@ -1,5 +1,6 @@
 // GL objects behind api.overlay.points and api.overlay.arrows (docs/EXTENSION_API.md). One draw call each,
-// static: nothing here runs per frame. `mapPoint(x, y, zUm, target)` is the host's layout -> world mapping.
+// static: nothing here runs per frame. `mapPoint(x, y, zUm, target)` is the host's layout -> world mapping;
+// its optional `prepare()` returns the same function with the layer stack looked up once, for many points.
 import * as THREE from '../vendor/three.module.min.js';
 import { LUT_SIZE, scalarRange, scalarToUnit } from './extension-colormap.js';
 
@@ -7,8 +8,11 @@ const HIDDEN_VALUE = -3e38; // stands for NaN / Infinity, which shaders may not 
 const scratch = new THREE.Vector3();
 const scratchTip = new THREE.Vector3();
 
+const forMany = (mapPoint) => mapPoint.prepare?.() || mapPoint;
+
 /** World positions of layout triples (x, y, zUm). */
-export function worldPositions(positions, mapPoint, target = new Float32Array(positions.length)) {
+export function worldPositions(positions, mapOne, target = new Float32Array(positions.length)) {
+  const mapPoint = forMany(mapOne);
   for (let offset = 0; offset + 2 < positions.length; offset += 3) {
     mapPoint(positions[offset], positions[offset + 1], positions[offset + 2], scratch);
     target[offset] = scratch.x; target[offset + 1] = scratch.y; target[offset + 2] = scratch.z;
@@ -126,7 +130,8 @@ function arrowGeometry() {
 }
 
 /** Column-major instance matrices. An arrow without a direction gets a zero matrix (not drawn). */
-export function arrowMatrices(at, dir, options, mapPoint, umToWorld = 1) {
+export function arrowMatrices(at, dir, options, mapOne, umToWorld = 1) {
+  const mapPoint = forMany(mapOne);
   const count = Math.floor(at.length / 3);
   const target = new Float32Array(count * 16);
   const fixed = Number(options.lengthUm) > 0 ? Number(options.lengthUm) : 0;

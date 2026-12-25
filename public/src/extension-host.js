@@ -343,6 +343,14 @@ function toWorld(x, y, zUm, target = new THREE.Vector3()) {
   return target.set(bridge.worldX(Number(x)), zToY(state.map, zUm), bridge.worldZ(Number(y)));
 }
 
+// [engine-render] toWorld for many points: the stack is looked up once. Same results, bit for bit.
+function toWorldPrepared() {
+  const state = stack(), bounds = bridge?.bounds();
+  if (!state || !bounds) return toWorld;
+  return (x, y, zUm, target) => target.set(x - bounds.centerX, zToY(state.map, zUm), -(y - bounds.centerY));
+}
+const mapPoint = Object.assign((x, y, zUm, target) => toWorld(x, y, zUm, target), { prepare: toWorldPrepared });
+
 function fromWorld(input) {
   const point = Array.isArray(input) ? { x: Number(input[0]), y: Number(input[1]), z: Number(input[2]) } : input;
   const state = stack();
@@ -552,9 +560,11 @@ function cameraFlyTo(target = {}, options = {}) {
   if (!bridge || !viewData()) return;
   const bounds = bridge.bounds();
   const bbox = target.bbox || { min: [bounds.minX, bounds.minY], max: [bounds.maxX, bounds.maxY] };
+  // Only an explicit `animate: true` flies where the viewer would jump (no GPU, reduced motion excepted).
+  const animate = options.animate === true ? 'always' : options.animate !== false;
   // [engine-render] with zUm the view turns around that height; without it around the middle of the stack.
   const targetY = target.zUm != null && Number.isFinite(Number(target.zUm)) ? toWorld(0, 0, Number(target.zUm)).y : undefined;
-  bridge.focusBBox(paddedBBox(bbox, options.padding), { animate: options.animate !== false, targetY });
+  bridge.focusBBox(paddedBBox(bbox, options.padding), { animate, targetY });
 }
 
 // ---- overlays ------------------------------------------------------------------------------------
@@ -680,10 +690,22 @@ function shapeColorOverride(record, baseColor, target, fill = false) {
     if (fill && layer.gain !== 1) target.multiplyScalar(layer.gain);
     return true;
   }
-  if (!layer.dimOthers || !baseColor) return null;
-  scratchColor.set(bridge.themeBackground());
+  if (!layer.fade || !baseColor) return null;
+  scratchColor.copy(layer.fade.color);
   if (fill) scratchColor.multiplyScalar(layer.gain);
-  return dimColor.copy(baseColor).lerp(scratchColor, DIM_TOWARD_BACKGROUND);
+  return dimColor.copy(baseColor).lerp(scratchColor, layer.fade.amount);
+}
+
+// [engine-render] `dimOthers`: false, true (towards the background), 0..1 (how far) or { color?, strength? }. The
+// viewer fades the other shapes while drawing; the colour follows the theme when none is given.
+function fadeOf(dimOthers, layer) {
+  if (dimOthers == null || dimOthers === false || dimOthers === 0) return null;
+  const { color = null, strength = typeof dimOthers === 'number' ? dimOthers : DIM_TOWARD_BACKGROUND } = typeof dimOthers === 'object' ? dimOthers : {};
+  const amount = Number(strength);
+  if (!Number.isFinite(amount)) throw codedError('E9003', 'dimOthers.strength must be a number from 0 to 1');
+  const own = color == null ? null : new THREE.Color(color);
+  const background = new THREE.Color();
+  return { amount: Math.min(1, Math.max(0, amount)), get color() { return own || background.set(bridge.themeBackground()); }, get gain() { return layer.gain; } };
 }
 
 function installShapeLayer(layer) {
@@ -693,7 +715,8 @@ function installShapeLayer(layer) {
     setLegend(previous.owner, previous.name, null);
   }
   shapeLayer = layer;
-  bridge?.setShapeColorOverride(layer ? shapeColorOverride : null, true, layer ? layer.shaded : null);
+  if (layer) layer.fade = fadeOf(layer.dimOthers, layer);
+  bridge?.setShapeColorOverride(layer ? shapeColorOverride : null, true, layer ? layer.shaded : null, layer ? layer.fade : null);
   requestRender();
 }
 
@@ -736,7 +759,7 @@ function shapeScalars(owner, name, input = {}, options = {}) {
     mask[index] = 1;
   }
   const legend = options.legend ? { title: options.legend.title || String(name), unit: options.legend.unit || '', min: range.min, max: range.max, colormap: options.colormap || DEFAULT_COLORMAP, log: range.log, marks: options.legend.marks } : null;
-  installShapeLayer({ owner, name: String(name), mask, colors, shaded, count: applied, dimOthers: options.dimOthers === true, legendKey: legend ? scopedKey(owner, name) : null });
+  installShapeLayer({ owner, name: String(name), mask, colors, shaded, count: applied, dimOthers: options.dimOthers, legendKey: legend ? scopedKey(owner, name) : null });
   if (legend) setLegend(owner, name, legend);
   return { applied, min: range.min, max: range.max };
 }
@@ -760,7 +783,7 @@ function shapeColors(owner, name, input = {}, options = {}) {
     if (!mask[index]) { applied += 1; shaded.push(index); }
     mask[index] = 1;
   }
-  installShapeLayer({ owner, name: String(name), mask, colors, shaded, count: applied, dimOthers: options.dimOthers === true, legendKey: null });
+  installShapeLayer({ owner, name: String(name), mask, colors, shaded, count: applied, dimOthers: options.dimOthers, legendKey: null });
   return { applied };
 }
 
@@ -833,7 +856,7 @@ function pointCloud(owner, name, data = {}, initial = {}) {
   const positions = numberArray(data.positions, 'positions');
   if (positions.length % 3) throw codedError('E9003', 'positions must hold x, y, zUm triples');
   let options = { ...initial };
-  const cloud = createPointCloud({ positions, values: numberArray(data.values, 'values', positions.length / 3), options, texture: colormap(options.colormap || DEFAULT_COLORMAP).texture(), mapPoint: toWorld });
+  const cloud = createPointCloud({ positions, values: numberArray(data.values, 'values', positions.length / 3), options, texture: colormap(options.colormap || DEFAULT_COLORMAP).texture(), mapPoint });
   const { key, live } = mountPrimitive(owner, name, cloud, options);
   primitiveLegend(owner, name, options, cloud.range);
   requestRender();
@@ -897,7 +920,7 @@ function arrowField(owner, name, data = {}, initial = {}) {
   if (!data.at || !data.dir) throw codedError('E9003', 'arrows needs at and dir (x, y, zUm triples)');
   let current = read(data, {});
   let options = { ...initial };
-  const field = createArrows({ ...current, options, lut: colormap(options.colormap || DEFAULT_COLORMAP).lut, mapPoint: toWorld });
+  const field = createArrows({ ...current, options, lut: colormap(options.colormap || DEFAULT_COLORMAP).lut, mapPoint });
   const { key, live } = mountPrimitive(owner, name, field, options);
   primitiveLegend(owner, name, options, field.range);
   requestRender();
@@ -919,20 +942,30 @@ function arrowField(owner, name, data = {}, initial = {}) {
 }
 
 // ---- [engine-render] focused shapes --------------------------------------------------------------
-// overlay.focus(): the shapes an analysis is about to recolour again and again (time scrub, metric
-// switch). The viewer keeps the rest of the layout as a finished picture and redraws only these.
+// overlay.focus(): the shapes an analysis is about. The viewer keeps them ready for recolouring; `xray` draws
+// them in front of whatever covers them, `others: { color?, dim | opacity }` fades the rest.
 function setFocus(owner, name, input) {
   const key = scopedKey(owner, name);
   if (!input) { bridge?.setFocusShapes?.(key, null); return null; }
   const count = shapeCount();
-  const apply = (indices) => bridge?.setFocusShapes?.(key, [...(indices || [])].filter((index) => Number.isInteger(index) && index >= 0 && index < count));
   if (!count) return null;
-  apply(input.indices);
+  let current = { indices: [], xray: false, others: null };
+  const apply = (patch) => {
+    current = { ...current, ...patch };
+    const { others } = current;
+    const strength = others?.dim ?? (others?.opacity != null ? 1 - Number(others.opacity) : undefined);
+    bridge?.setFocusShapes?.(key, {
+      indices: Uint32Array.from([...(current.indices || [])].filter((index) => Number.isInteger(index) && index >= 0 && index < count)),
+      xray: current.xray === true,
+      fade: others ? fadeOf({ ...(others.color != null ? { color: others.color } : {}), ...(strength !== undefined ? { strength } : {}) }, { get gain() { return fillGain(); } }) : null,
+    });
+  };
+  apply(input);
   let live = true;
   const remove = () => { if (live) { live = false; bridge?.setFocusShapes?.(key, null); } };
   focusRemovers.add(remove);
   trackForMode(owner, 'unsubscribe', remove); // the host forgets it when the mode ends
-  return Object.freeze({ update(patch = {}) { if (live && patch.indices) apply(patch.indices); }, remove });
+  return Object.freeze({ update(patch = {}) { if (live) apply(patch); }, remove });
 }
 const focusRemovers = new Set();
 function clearFocus() { for (const remove of focusRemovers) remove(); focusRemovers.clear(); }

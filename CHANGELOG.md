@@ -36,7 +36,10 @@ Extension API (`docs/EXTENSION_API.md`)
 - `api.plugins`, `api.ui.settings`, `api.backend.service`, `action` buttons on toasts and the `plugins:changed` event.
 
 Performance and reload (browser)
-- *Fast analysis updates* (view option `render.base-cache`, automatic without a GPU): on a resting camera, heat maps and overlay objects are redrawn over a stored picture of the layout instead of redrawing everything. `api.overlay.focus()` declares the shapes an analysis will recolour.
+- *Fast selection and analysis updates* (view option `render.base-cache`, automatic without a GPU): on a resting camera, selections, heat maps, dimming and overlay objects are drawn over a stored picture of the layout instead of redrawing everything. `api.overlay.focus()` keeps shapes ready that are coloured in turns.
+- `dimOthers` of `api.overlay.shapeScalars` and `shapeColors` takes a colour and a strength.
+- See an inner net through the metal above it: `api.overlay.focus(name, { indices, xray: true, others: { color, dim } })` for plugins, *Selection in front* (view option `selectionInFront`) for the viewer's own selection.
+- *Camera flights* (view option `cameraFlight`): without a GPU the camera jumps to a found or selected item instead of flying; `api.camera.flyTo({ … }, { animate: true })` still flies.
 - Reload when the file changes (view option `reload.auto`): layouts opened through the local server are read again when their file, or the stream file and profile they were imported from, changes. Camera, layers, selection, section and analysis mode stay; a file that cannot be read leaves the scene alone. Status-bar button, event `layout:reloaded`, optional `capture()` of analysis modes. Routes `GET /api/layouts/watch` and `POST /api/layouts/reimport`.
 - `tools/bench_viewer.mjs`: time of a focused recolour against a full frame.
 
@@ -59,6 +62,8 @@ Performance and reload (browser)
 
 - The *Analysis* menu stays inside the window.
 - *Undo* in the Technology window works after the window was closed.
+- Large point clouds and arrow fields no longer block the page while their coordinates are converted.
+- `window.__VL3D_STATE.idleRender` is false from the start of a camera flight until its final frame.
 - Colour bars label both ends and place round values where they belong; on a log scale the labels used to be spread evenly.
 - `api.camera.flyTo({ zUm })` now looks at that height.
 

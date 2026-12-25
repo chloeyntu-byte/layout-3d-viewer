@@ -207,6 +207,7 @@ function ensureLines(batch, tile) {
   tile.edge = new THREE.Float16BufferAttribute(new Uint16Array(tile.count * 24), 3);
   tile.edge.setUsage(THREE.DynamicDrawUsage);
   geometry.setAttribute('edgeColor', tile.edge);
+  geometry.setAttribute('vl3dFlag', tile.flag);
   geometry.setIndex(sharedIndex('edges', EDGES));
   geometry.setDrawRange(0, tile.count * EDGES.length);
   geometry.boundingSphere = original.geometry.boundingSphere || tile.mesh.geometry.boundingSphere;

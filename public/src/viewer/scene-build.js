@@ -8,7 +8,7 @@ import { currentTheme, styleSpec } from './theme.js';
 import { axisRoot, connectorRoot, gridRoot, instanceRoot, pinRoot, routingRoot } from './scene-graph.js';
 import { connectorSpan, inferConnectorLayerFromInstance, layerBaseY, layerIsConnector, layerVisualHeight, masterIdentity, normalizedLayerName, stackHeight, worldX, worldZ } from './layers.js';
 import { beginFastMode, endFastModeSoon } from './motion.js';
-import { baseLayerColor, clearGroup, createEdgeMaterial, createSurfaceMaterial, edgeAllowed } from './materials.js';
+import { baseLayerColor, clearGroup, createEdgeMaterial, createSurfaceMaterial, edgeAllowed, neverFades } from './materials.js';
 import { BOX_EDGE_POSITIONS, BUILD_SLICE_MS, FALLBACK_RECORD_COLOR, INSTANCE_OVERLAY_COLOR, TILE_SPLIT_THRESHOLD, TILE_TARGET, allColorBatches, fillArrayWith, recordColorMemo } from './colors.js';
 import { requestRender, updateCameraClipping } from './render-loop.js';
 
@@ -38,7 +38,8 @@ export function clearLayoutScene() {
   S.routingRecordsByPath = new Map();
   S.connectorRecordsByPath = new Map();
   S.instanceRecordsByMaster = new Map();
-  S.emphasizedRecords = new Set();
+  S.styledRecords = new Set();
+  S.xrayRecords = new Set();
   S.pendingColorUploads = new Set();
   S.forceFullColorRefresh = true;
   S.lastColorBaseMode = 'normal';
@@ -126,8 +127,10 @@ function preparedBatch(kind, layer, records, fillLength, edgeLength, fillBase, e
     kind, layer, records, mesh: null, edgeObject: null, fill: null, edge: null,
     fillArray: new Float32Array(fillLength), edgeArray: edgeLength ? new Float32Array(edgeLength) : null,
     fillDirty: [Infinity, -Infinity], edgeDirty: [Infinity, -Infinity],
-    // Selection-outline mask and transparency (see colors.js) per instance or per polygon vertex.
+    // Outline mask, "styled" and transparency (see colors.js) per instance or per polygon vertex; polygon
+    // outlines have vertices of their own and so a second array.
     flag: null, flagArray: kind === 'instance-batch' ? null : new Uint8Array(fillLength / 3), flagDirty: [Infinity, -Infinity],
+    edgeFlag: null, edgeFlagArray: kind === 'polygon-batch' ? new Uint8Array(edgeLength / 3) : null, edgeFlagDirty: [Infinity, -Infinity],
   };
   fillArrayWith(batch.fillArray, fillBase || FALLBACK_RECORD_COLOR);
   if (batch.edgeArray) fillArrayWith(batch.edgeArray, edgeBase || FALLBACK_RECORD_COLOR);
@@ -160,13 +163,14 @@ function boxTile(records, plan, span, kind, layer) {
   return { records, matrices, bounds, batch };
 }
 
-function createInstancedEdges(mesh, records, connector, colorArray = new Float32Array(records.length * 3)) {
+function createInstancedEdges(mesh, records, connector, colorArray, flag) {
   const geometry = new THREE.InstancedBufferGeometry();
   geometry.setAttribute('position', new THREE.Float32BufferAttribute(BOX_EDGE_POSITIONS, 3));
   geometry.setAttribute('instanceMatrix', mesh.instanceMatrix);
   const colors = new THREE.InstancedBufferAttribute(colorArray, 3);
   colors.setUsage(THREE.DynamicDrawUsage);
   geometry.setAttribute('edgeColor', colors);
+  geometry.setAttribute('vl3dFlag', flag);
   geometry.instanceCount = records.length;
   geometry.boundingSphere = mesh.boundingSphere ? mesh.boundingSphere.clone() : null;
   const edgeObject = new THREE.LineSegments(geometry, createEdgeMaterial(true));
@@ -205,7 +209,7 @@ function createInstancedBatch(tile, layerName, kind) {
   batch.flag = new THREE.InstancedBufferAttribute(batch.flagArray, 1, true);
   batch.flag.setUsage(THREE.DynamicDrawUsage);
   geometry.setAttribute('vl3dFlag', batch.flag);
-  const edgeObject = createInstancedEdges(mesh, records, kind === 'connector-batch', batch.edgeArray);
+  const edgeObject = createInstancedEdges(mesh, records, kind === 'connector-batch', batch.edgeArray, batch.flag);
   batch.mesh = mesh;
   batch.edgeObject = edgeObject;
   batch.fill = mesh.instanceColor;
@@ -237,6 +241,9 @@ function createPolygonBatch(layerName, polygon) {
   const edge = new THREE.BufferAttribute(batch.edgeArray, 3);
   edge.setUsage(THREE.DynamicDrawUsage);
   edgeGeometry.setAttribute('edgeColor', edge);
+  batch.edgeFlag = new THREE.BufferAttribute(batch.edgeFlagArray, 1, true);
+  batch.edgeFlag.setUsage(THREE.DynamicDrawUsage);
+  edgeGeometry.setAttribute('vl3dFlag', batch.edgeFlag);
   edgeGeometry.computeBoundingSphere();
   const edgeObject = new THREE.LineSegments(edgeGeometry, createEdgeMaterial(false));
   edgeObject.userData.edgeObject = true;
@@ -602,7 +609,7 @@ function clearConnectorGeometry() {
   S.connectorLayerGroups = new Map();
   S.connectorBatches = [];
   S.connectorRecordsByPath = new Map();
-  S.emphasizedRecords = new Set([...S.emphasizedRecords].filter((record) => record.kind !== 'connector'));
+  S.styledRecords = new Set([...S.styledRecords].filter((record) => record.kind !== 'connector'));
   S.forceFullColorRefresh = true;
   S.cachedVisibleRecords = -1;
   S.pickIndexSerial += 1;
@@ -828,6 +835,7 @@ export function rebuildGridAndAxes() {
   axes.setColors(theme.axisX, theme.axisZ, theme.axisY);
   axes.position.set(worldX(S.currentBounds.minX), 0.02, worldZ(S.currentBounds.minY));
   axisRoot.add(axes);
+  for (const line of [grid, frame, axes]) neverFades(line.material);
 }
 
 export function updateLayerVisibility(layerName, visible) {

@@ -96,7 +96,7 @@ export async function startPhysicalTrace() {
     setPhysicalTraceStatus(`Physical trace failed: ${error.message}`);
   } finally {
     if (S.physicalTraceController === controller) S.physicalTraceController = null;
-    requestRender();
+    requestRender('overlay');
   }
 }
 
@@ -265,9 +265,10 @@ export function setPreview(target) {
     const mode = colorBaseMode();
     recordColorMemo.batch = null;
     for (const record of previous) if (!next.has(record)) writeRecordColor(record, mode);
-    for (const record of next) { writeRecordColor(record, mode); S.emphasizedRecords.add(record); }
+    for (const record of next) { writeRecordColor(record, mode); S.styledRecords.add(record); }
+    S.styledSerial += 1;
   }
-  requestRender();
+  requestRender('colors');
 }
 
 export function previewPoint() {

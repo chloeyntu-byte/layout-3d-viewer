@@ -2,6 +2,7 @@
 // registers its option(s); nothing is created until startOptions() turns the enabled ones on.
 import './outline.js';
 import './ghost.js';
+import './selection-in-front.js';
 import './hover.js';
 import './click-select.js';
 import './context-menu.js';

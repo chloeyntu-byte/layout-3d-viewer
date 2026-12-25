@@ -1,11 +1,9 @@
-// The focused shapes as meshes of their own, drawn in the overlay pass of a cached still frame
-// (options/base-cache.js). Geometry is copied from the batches, colours are read from the batches'
-// typed arrays, which stay the only source of truth: colouring code does not know this layer exists.
+// The styled shapes (selected, previewed, coloured) as meshes of their own, drawn over the stored picture of a
+// still frame (options/base-cache.js). Geometry is copied from the batches; colours and flags are read from
+// the batches' typed arrays, which stay the only source of truth: colouring code does not know this layer.
 import * as THREE from '../../vendor/three.module.min.js';
 import { S } from './state.js';
 import { createEdgeMaterial } from './materials.js';
-import { writeBatchSlot } from './colors.js';
-import { mergeRanges } from './base-cache-state.js';
 
 const EDGES = [0, 1, 1, 3, 3, 2, 2, 0, 4, 5, 5, 7, 7, 6, 6, 4, 0, 4, 1, 5, 2, 6, 3, 7];
 // Faces as bits (+x -x +y -y +z -z) and, per edge, the two faces that meet there.
@@ -15,7 +13,6 @@ const EDGE_FACES = Array.from({ length: 12 }, (_, edge) => {
   return ((a & 1) === (b & 1) ? (a & 1 ? PX : NX) : 0) | ((a & 2) === (b & 2) ? (a & 2 ? PY : NY) : 0) | ((a & 4) === (b & 4) ? (a & 4 ? PZ : NZ) : 0);
 });
 const MIN_SIDE_PX = 0.75; // as options/screen-lod.js: side faces lower than this are not drawn
-const HIDDEN = Object.freeze({ r: -4, g: 0, b: 0 });
 
 export const focusRoot = new THREE.Group();
 focusRoot.name = 'vl3d-focus';
@@ -44,9 +41,11 @@ function boxGroup(batch, slots) {
   const surface = new THREE.BufferGeometry(), lines = new THREE.BufferGeometry();
   surface.setAttribute('position', position);
   surface.setAttribute('color', dynamic(new THREE.BufferAttribute(new Float32Array(count * 24), 3)));
-  surface.setAttribute('vl3dFlag', new THREE.BufferAttribute(new Uint8Array(count * 8), 1, true));
+  const flag = dynamic(new THREE.BufferAttribute(new Uint8Array(count * 8), 1, true));
+  surface.setAttribute('vl3dFlag', flag);
   surface.setIndex(dynamic(new THREE.BufferAttribute(new Uint32Array(count * 36), 1)));
   lines.setAttribute('position', position);
+  lines.setAttribute('vl3dFlag', flag);
   lines.setAttribute('edgeColor', dynamic(new THREE.BufferAttribute(new Float32Array(count * 24), 3)));
   lines.setIndex(dynamic(new THREE.BufferAttribute(new Uint32Array(count * 24), 1)));
   return { surface, lines };
@@ -70,11 +69,12 @@ function polygonGroup(batch, slots) {
   surface.setAttribute('position', new THREE.BufferAttribute(positions, 3));
   surface.setAttribute('normal', new THREE.BufferAttribute(pieces(from.getAttribute('normal').array, batch.vertexStart, batch.vertexCount, slots), 3));
   surface.setAttribute('color', dynamic(new THREE.BufferAttribute(new Float32Array(positions.length), 3)));
-  surface.setAttribute('vl3dFlag', new THREE.BufferAttribute(new Uint8Array(positions.length / 3), 1, true));
+  surface.setAttribute('vl3dFlag', dynamic(new THREE.BufferAttribute(new Uint8Array(positions.length / 3), 1, true)));
   surface.setIndex(dynamic(new THREE.BufferAttribute(new Uint32Array(positions.length / 3), 1)));
   const edges = pieces(batch.edgeObject.geometry.getAttribute('position').array, batch.edgeStart, batch.edgeCount, slots);
   lines.setAttribute('position', new THREE.BufferAttribute(edges, 3));
   lines.setAttribute('edgeColor', dynamic(new THREE.BufferAttribute(new Float32Array(edges.length), 3)));
+  lines.setAttribute('vl3dFlag', dynamic(new THREE.BufferAttribute(new Uint8Array(edges.length / 3), 1, true)));
   lines.setIndex(dynamic(new THREE.BufferAttribute(new Uint32Array(edges.length / 3), 1)));
   return { surface, lines };
 }
@@ -89,7 +89,8 @@ export function buildFocus(records) {
     byBatch.get(record.batch).push(record.slot);
   }
   let first = 0;
-  for (const [batch, slots] of byBatch) {
+  // Made in the order of the layout's materials, which is the order opaque surfaces are drawn in.
+  for (const [batch, slots] of [...byBatch].sort(([one], [other]) => one.mesh.material.id - other.mesh.material.id)) {
     slots.sort((first, second) => first - second);
     const polygon = Boolean(batch.vertexStart);
     const { surface, lines } = polygon ? polygonGroup(batch, slots) : boxGroup(batch, slots);
@@ -98,9 +99,7 @@ export function buildFocus(records) {
     const mesh = new THREE.Mesh(surface, new THREE.MeshStandardMaterial());
     const edge = new THREE.LineSegments(lines, createEdgeMaterial(false));
     for (const object of [mesh, edge]) { object.frustumCulled = false; object.matrixAutoUpdate = false; focusRoot.add(object); }
-    // Where the focused records sit in the batch's colour arrays (skipped when comparing the rest).
-    const words = (starts, counts) => mergeRanges(slots.flatMap((slot) => (starts ? [starts[slot] * 3, (starts[slot] + counts[slot]) * 3] : [slot * 3, slot * 3 + 3])));
-    groups.push({ batch, slots, first, polygon, mesh, edge, fillRanges: words(batch.vertexStart, batch.vertexCount), edgeRanges: words(batch.edgeStart, batch.edgeCount) });
+    groups.push({ batch, slots, first, polygon, mesh, edge });
     first += slots.length;
   }
 }
@@ -112,7 +111,7 @@ export function disposeFocus() {
   groups = [];
 }
 /** Also frees what is kept between layers (the option was turned off). */
-export function releaseFocus() { disposeFocus(); idMaterial?.dispose(); idMaterial = null; }
+export function releaseFocus() { disposeFocus(); inspectMaterial?.dispose(); inspectTarget?.dispose(); inspectMaterial = inspectTarget = null; }
 
 export function focusGroups() { return groups; }
 
@@ -137,7 +136,7 @@ function setCount(geometry, count) {
 
 // The camera stands still for as long as this layer is used, so the index buffers hold only what it
 // can see: faces towards the camera of records inside the view and, with `seen` (one byte per record,
-// see markSeen), of records with at least one visible pixel.
+// see inspectFocus), of records with at least one visible pixel.
 function selectVisible(group, camera, pixels, seen) {
   const { mesh, edge, batch, slots } = group, both = mesh.material.side !== THREE.FrontSide;
   const positions = mesh.geometry.getAttribute('position').array, faces = mesh.geometry.getIndex().array, lines = edge.geometry.getIndex().array;
@@ -200,76 +199,100 @@ function slotBox(positions, from, vertices) {
   return box;
 }
 
-// ---- which of many records can be seen at all -------------------------------------------------------
-// A dense focus (a supply net of thousands of shapes) hides most of itself. One extra pass draws every
-// record in its own flat colour against the stored depth; records without a pixel leave the index
-// buffers. Records near or below a pixel in size may miss every pixel centre, so those always stay.
-const OCCLUSION_MIN_RECORDS = 400;
+// ---- which records can be seen, and where the outlined ones are --------------------------------------
+// One flat pass over the styled surfaces answers both. Per pixel it leaves the number of the nearest record
+// (rgb) and in alpha whether that record is outlined and whether the stored picture covers it (INSPECT).
+// The alpha is the mask of the selection outline (options/outline.js). Records without an uncovered pixel
+// then leave the index buffers: a supply net hides most of itself, and what is not drawn costs nothing.
+// Records near or below a pixel in size may miss every pixel centre, so those always stay.
+const CULL_MIN_RECORDS = 400;
 const KEEP_BELOW_PX = 3;
-let idMaterial = null;
+const INSPECT = { outlined: 255, outlinedCovered: 230, plain: 64, plainCovered: 51 };
+let inspectMaterial = null;
+let inspectTarget = null;
 
-function markSeen(renderer, camera, pixels, prepareDepth) {
+/** The mask of the last inspectFocus(): { texture, width, height, outlined } or null. */
+export function focusMask() { return inspectTarget && inspectTarget.userData; }
+
+/** `depth`: the depth of the stored picture, or null when nothing covers the styled shapes. */
+export function inspectFocus(renderer, camera, pixels, { depth, mask }) {
   const count = groups.reduce((sum, group) => sum + group.slots.length, 0);
-  if (count < OCCLUSION_MIN_RECORDS || S.shapeTransparency) return null; // translucent shapes hide nothing
-  idMaterial ||= new THREE.ShaderMaterial({
-    toneMapped: false, clipping: true,
+  const outlined = mask && groups.some((group) => group.batch.outlineCount && group.mesh.visible);
+  const cull = count >= CULL_MIN_RECORDS && !S.shapeTransparency; // translucent shapes hide nothing
+  if (inspectTarget) inspectTarget.userData.outlined = false;
+  if (!outlined && !cull) return;
+  const width = renderer.domElement.width, height = renderer.domElement.height;
+  if (inspectTarget && (inspectTarget.width !== width || inspectTarget.height !== height)) { inspectTarget.dispose(); inspectTarget = null; }
+  if (!inspectTarget) {
+    inspectTarget = new THREE.WebGLRenderTarget(width, height, { minFilter: THREE.LinearFilter, magFilter: THREE.LinearFilter, generateMipmaps: false });
+    inspectTarget.userData = { texture: inspectTarget.texture, width, height, outlined: false };
+  }
+  inspectTarget.userData.outlined = outlined;
+  inspectMaterial ||= new THREE.ShaderMaterial({
+    toneMapped: false, clipping: true, blending: THREE.NoBlending,
+    uniforms: { tDepth: { value: null }, covered: { value: 0 } },
     vertexShader: `
       #include <clipping_planes_pars_vertex>
-      attribute float recordId; flat varying float vId;
-      void main() { vId = recordId; vec4 mvPosition = modelViewMatrix * vec4(position, 1.0); gl_Position = projectionMatrix * mvPosition;
+      attribute float recordId; attribute float vl3dFlag; flat varying float vId; flat varying float vFlag;
+      void main() { vId = recordId; vFlag = floor(vl3dFlag * 255.0 + 0.5); vec4 mvPosition = modelViewMatrix * vec4(position, 1.0); gl_Position = projectionMatrix * mvPosition;
         #include <clipping_planes_vertex>
       }`,
     fragmentShader: `
       #include <clipping_planes_pars_fragment>
-      flat varying float vId;
+      uniform highp sampler2D tDepth; uniform float covered;
+      flat varying float vId; flat varying float vFlag;
       void main() {
         #include <clipping_planes_fragment>
-        gl_FragColor = vec4(mod(vId, 256.0), mod(floor(vId / 256.0), 256.0), floor(vId / 65536.0), 255.0) / 255.0;
+        float slope = fwidth(gl_FragCoord.z);
+        if (mod(vFlag, 128.0) < 64.0) discard;
+        bool behind = covered > 0.5 && gl_FragCoord.z > texelFetch(tDepth, ivec2(gl_FragCoord.xy), 0).r + slope + 2e-7;
+        float state = vFlag >= 128.0 ? (behind ? ${INSPECT.outlinedCovered}.0 : ${INSPECT.outlined}.0) : (behind ? ${INSPECT.plainCovered}.0 : ${INSPECT.plain}.0);
+        gl_FragColor = vec4(mod(vId, 256.0), mod(floor(vId / 256.0), 256.0), floor(vId / 65536.0), state) / 255.0;
       }`,
   });
-  const width = renderer.domElement.width, height = renderer.domElement.height;
-  const target = new THREE.WebGLRenderTarget(width, height, { minFilter: THREE.NearestFilter, magFilter: THREE.NearestFilter, generateMipmaps: false });
-  const seen = new Uint8Array(count);
-  const materials = groups.map((group) => group.mesh.material), edges = groups.map((group) => group.edge.visible);
+  inspectMaterial.uniforms.tDepth.value = depth;
+  inspectMaterial.uniforms.covered.value = depth ? 1 : 0;
+  for (const group of groups) {
+    if (group.mesh.geometry.getAttribute('recordId')) continue;
+    const ids = new Float32Array(group.mesh.geometry.getAttribute('position').count);
+    let at = 0;
+    group.slots.forEach((slot, which) => { const n = group.polygon ? group.batch.vertexCount[slot] : 8; ids.fill(group.first + which + 1, at, at + n); at += n; });
+    group.mesh.geometry.setAttribute('recordId', new THREE.BufferAttribute(ids, 1));
+  }
   const autoClear = renderer.autoClear, clearColor = renderer.getClearColor(new THREE.Color()), clearAlpha = renderer.getClearAlpha();
+  const before = groups.map((group) => ({ material: group.mesh.material, edge: group.edge.visible }));
+  const seen = cull ? new Uint8Array(count) : null;
   try {
-    renderer.setRenderTarget(target);
-    renderer.setClearColor(0x000000, 0);
-    renderer.clear(true, true, false);
-    renderer.autoClear = false;
-    prepareDepth();
-    groups.forEach((group) => {
-      if (!group.mesh.geometry.getAttribute('recordId')) {
-        const ids = new Float32Array(group.mesh.geometry.getAttribute('position').count);
-        let at = 0;
-        group.slots.forEach((slot, which) => { const n = group.polygon ? group.batch.vertexCount[slot] : 8; ids.fill(group.first + which + 1, at, at + n); at += n; });
-        group.mesh.geometry.setAttribute('recordId', new THREE.BufferAttribute(ids, 1));
-      }
-      group.edge.visible = false;
-      idMaterial.side = group.mesh.material.side;
-      if (idMaterial.clippingPlanes !== group.mesh.material.clippingPlanes) { idMaterial.clippingPlanes = group.mesh.material.clippingPlanes; idMaterial.needsUpdate = true; }
-      group.mesh.material = idMaterial;
-    });
+    const { side, clippingPlanes } = groups[0].mesh.material;
+    inspectMaterial.side = side;
+    if (inspectMaterial.clippingPlanes !== clippingPlanes) { inspectMaterial.clippingPlanes = clippingPlanes; inspectMaterial.needsUpdate = true; }
+    for (const group of groups) { group.edge.visible = false; group.mesh.material = inspectMaterial; }
     focusRoot.visible = true;
+    renderer.setRenderTarget(inspectTarget);
+    renderer.setClearColor(0x000000, 0);
+    renderer.autoClear = true;
     renderer.render(focusRoot, camera);
-    const bytes = new Uint8Array(width * height * 4);
-    renderer.readRenderTargetPixels(target, 0, 0, width, height, bytes);
-    const words = new Uint32Array(bytes.buffer);
-    let last = 0;
-    for (let index = 0; index < words.length; index += 1) {
-      const word = words[index];
-      if (word === last || !word) continue;
-      last = word;
-      seen[(word & 0xffffff) - 1] = 1;
+    if (cull) {
+      const bytes = new Uint8Array(width * height * 4);
+      renderer.readRenderTargetPixels(inspectTarget, 0, 0, width, height, bytes);
+      const words = new Uint32Array(bytes.buffer);
+      let last = 0;
+      for (let index = 0; index < words.length; index += 1) {
+        const word = words[index];
+        if (word === last || !word) continue;
+        last = word;
+        const state = word >>> 24;
+        if (state === INSPECT.outlined || state === INSPECT.plain) seen[(word & 0xffffff) - 1] = 1;
+      }
     }
   } finally {
     focusRoot.visible = false;
-    groups.forEach((group, index) => { group.mesh.material = materials[index]; group.edge.visible = edges[index]; });
+    groups.forEach((group, index) => { group.mesh.material = before[index].material; group.edge.visible = before[index].edge; });
     renderer.setRenderTarget(null);
     renderer.setClearColor(clearColor, clearAlpha);
     renderer.autoClear = autoClear;
-    target.dispose();
   }
+  if (!cull) return;
   for (const group of groups) {
     const positions = group.mesh.geometry.getAttribute('position').array;
     eye.setFromMatrixPosition(camera.matrixWorld);
@@ -284,15 +307,12 @@ function markSeen(renderer, camera, pixels, prepareDepth) {
       }
       vertex += n;
     });
+    selectVisible(group, camera, pixels, seen);
   }
-  return seen;
 }
 
-/**
- * Takes over materials, transforms and visibility from the batches and selects what the camera can see;
- * called when the base is drawn. `prepareDepth` fills the depth of the bound target with the base's.
- */
-export function syncFocusView(renderer, camera, pixels, prepareDepth) {
+/** Takes over materials, transforms and visibility from the batches and selects what the camera can see. */
+export function syncFocusView(camera, pixels) {
   for (const group of groups) {
     const { batch, mesh, edge } = group;
     const source = batch.mesh.material;
@@ -301,6 +321,7 @@ export function syncFocusView(renderer, camera, pixels, prepareDepth) {
     mesh.material.onBeforeCompile = source.onBeforeCompile;
     mesh.material.customProgramCacheKey = source.customProgramCacheKey;
     mesh.material.clippingPlanes = source.clippingPlanes;
+    mesh.material.userData = source.userData; // shared: its fade follows the layer's
     mesh.material.needsUpdate = true;
     batch.mesh.updateWorldMatrix(true, false);
     mesh.matrix.copy(batch.mesh.matrixWorld);
@@ -312,23 +333,26 @@ export function syncFocusView(renderer, camera, pixels, prepareDepth) {
       if (edge.material.clippingPlanes !== line.clippingPlanes) { edge.material.clippingPlanes = line.clippingPlanes; edge.material.needsUpdate = true; }
     }
     edge.matrix.copy(batch.mesh.matrixWorld);
-    copyFlags(group);
     selectVisible(group, camera, pixels, null);
   }
-  const seen = markSeen(renderer, camera, pixels, prepareDepth);
-  if (seen) for (const group of groups) selectVisible(group, camera, pixels, seen);
 }
 
-// Transparency per record (api.overlay.shapeOpacity); a change of it asks for a new base.
-function copyFlags({ batch, mesh, slots }) {
-  const target = mesh.geometry.getAttribute('vl3dFlag');
-  let at = 0;
+// Flags per record (colors.js): outline, styled, transparency. Returns whether one changed.
+function copyFlags({ batch, mesh, edge, slots, polygon }) {
+  const flag = mesh.geometry.getAttribute('vl3dFlag'), lines = polygon ? edge.geometry.getAttribute('vl3dFlag') : null;
+  let at = 0, lineAt = 0, changed = false;
   for (const slot of slots) {
-    const count = batch.vertexStart ? batch.vertexCount[slot] : 8;
-    target.array.fill(batch.flagArray[batch.vertexStart ? batch.vertexStart[slot] : slot], at, at + count);
+    const count = polygon ? batch.vertexCount[slot] : 8, value = batch.flagArray[polygon ? batch.vertexStart[slot] : slot];
+    if (flag.array[at] !== value) {
+      changed = true;
+      flag.array.fill(value, at, at + count);
+      lines?.array.fill(value, lineAt, lineAt + batch.edgeCount[slot]);
+    }
     at += count;
+    if (lines) lineAt += batch.edgeCount[slot];
   }
-  target.needsUpdate = true;
+  if (changed) { flag.needsUpdate = true; if (lines) lines.needsUpdate = true; }
+  return changed;
 }
 
 function copySlots(group, target, source, starts, counts) {
@@ -346,39 +370,16 @@ function copySlots(group, target, source, starts, counts) {
   if (changed) target.needsUpdate = true;
 }
 
-/** Copies the current colours of the focused records from their batches. */
+/** Copies the current colours and flags from the batches; returns whether a flag changed. */
 export function syncFocusColors() {
+  let changed = false;
   for (const group of groups) {
     const { batch, mesh, edge } = group;
+    if (copyFlags(group)) changed = true;
     if (mesh.visible) copySlots(group, mesh.geometry.getAttribute('color'), batch.fillArray, batch.vertexStart, batch.vertexCount);
     if (edge.visible) copySlots(group, edge.geometry.getAttribute('edgeColor'), batch.edge.array, batch.edgeStart, batch.edgeCount);
   }
-}
-
-/** Hides the focused records in their batches (as module isolation does) while `draw` runs. */
-export function withoutFocus(draw) {
-  const saved = groups.map(({ batch, slots }) => {
-    const edges = batch.edge?.array;
-    const colors = new Float32Array(slots.length * 6);
-    slots.forEach((slot, index) => {
-      const f = (batch.vertexStart ? batch.vertexStart[slot] : slot) * 3, e = (batch.edgeStart ? batch.edgeStart[slot] : slot) * 3;
-      for (let k = 0; k < 3; k += 1) { colors[index * 6 + k] = batch.fillArray[f + k]; if (edges) colors[index * 6 + 3 + k] = edges[e + k]; }
-      writeBatchSlot(batch, slot, HIDDEN, edges ? HIDDEN : null);
-    });
-    return colors;
-  });
-  try { return draw(); } finally {
-    const fill = { r: 0, g: 0, b: 0 }, line = { r: 0, g: 0, b: 0 };
-    groups.forEach(({ batch, slots }, which) => {
-      const colors = saved[which];
-      slots.forEach((slot, index) => {
-        const c = index * 6;
-        fill.r = colors[c]; fill.g = colors[c + 1]; fill.b = colors[c + 2];
-        line.r = colors[c + 3]; line.g = colors[c + 4]; line.b = colors[c + 5];
-        writeBatchSlot(batch, slot, fill, batch.edge ? line : null);
-      });
-    });
-  }
+  return changed;
 }
 
 /** True while every focused batch is still part of the scene. */

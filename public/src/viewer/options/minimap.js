@@ -88,7 +88,7 @@ function scheduleMinimapDensity() {
     offscreen.getContext('2d').putImageData(image, 0, 0);
     S.minimapState.density = offscreen;
     S.minimapState.dirty = true;
-    requestRender();
+    requestRender('overlay');
   });
 }
 

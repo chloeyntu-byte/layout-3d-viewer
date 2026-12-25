@@ -205,7 +205,7 @@ try {
   const flagged = await page.evaluate((index) => {
     let node = window.VL3D.overlay.group('probe'); while (node.parent) node = node.parent; window.VL3D.overlay.remove('probe');
     let found = null;
-    node.traverse((object) => { const records = object.userData?.records; const flag = object.geometry?.getAttribute?.('vl3dFlag'); if (records && flag && !found) { const slot = records.findIndex((record) => (record.shape || record.source)?.shapeIndex === index); if (slot >= 0) found = flag.array.some((value) => value === 82 || value === 83); } });
+    node.traverse((object) => { const records = object.userData?.records; const flag = object.geometry?.getAttribute?.('vl3dFlag'); if (records && flag && !found) { const slot = records.findIndex((record) => (record.shape || record.source)?.shapeIndex === index); if (slot >= 0) found = flag.array.some((value) => value === 41); } });
     return found;
   }, target);
   assert.equal(flagged, true, 'opacity 0.35 is stored in the shape flags');
@@ -218,7 +218,7 @@ try {
   assert.deepEqual(await listeners(), quiet, 'no canvas, window or document listener left');
   await page.mouse.move(5, 5);
   await page.evaluate(() => { document.activeElement?.blur?.(); });
-  const opacityLeft = await page.evaluate(() => { let node = window.VL3D.overlay.group('probe'); while (node.parent) node = node.parent; window.VL3D.overlay.remove('probe'); let left = 0; node.traverse((object) => { const flag = object.geometry?.getAttribute?.('vl3dFlag'); if (flag && object.userData?.records) left += flag.array.filter((value) => value & 127).length; }); return left; });
+  const opacityLeft = await page.evaluate(() => { let node = window.VL3D.overlay.group('probe'); while (node.parent) node = node.parent; window.VL3D.overlay.remove('probe'); let left = 0; node.traverse((object) => { const flag = object.geometry?.getAttribute?.('vl3dFlag'); if (flag && object.userData?.records) left += flag.array.filter((value) => value & 63).length; }); return left; });
   assert.equal(opacityLeft, 0, 'shape opacity restored');
   // (decoded in the page; the camera went through its controller, so a stray edge pixel may round differently)
   const differing = await page.evaluate(async (images) => {

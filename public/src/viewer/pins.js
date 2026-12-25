@@ -105,7 +105,7 @@ export function rebuildPinMarkers() {
   addModuleFrames();
   app.updatePinAndConnectionLists();
   drawSelectedPinAnnotation();
-  requestRender();
+  requestRender('overlay'); // markers are drawn over the layout, stored picture or not
 }
 
 // A light column over the selected pin: one static mesh, so it costs nothing per frame.

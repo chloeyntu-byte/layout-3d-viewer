@@ -37,6 +37,11 @@ export function restorePreviousView() {
   requestRender();
 }
 
+// The `cameraFlight` view option: off = the camera jumps, so that the next picture is already the new view.
+let flightsOn = true;
+export function setCameraFlights(enabled) { flightsOn = enabled; }
+
+// `animate`: false = jump, true = fly if the viewer does, 'always' = fly.
 export function focusLayoutBBox(bbox, options = {}) {
   if (!bbox || !S.currentBounds) return;
   cancelCameraFlight();
@@ -53,7 +58,7 @@ export function focusLayoutBBox(bbox, options = {}) {
   if (direction.lengthSq() < 0.000001) direction.set(1, 0.72, 1);
   direction.normalize();
   const finalDistance = Math.max(distance, radius * 1.2);
-  if (options.animate && !prefersReducedMotion()) {
+  if (options.animate && !prefersReducedMotion() && (options.animate === 'always' || flightsOn)) {
     flyCamera(target, finalDistance, direction);
     return;
   }
@@ -86,6 +91,8 @@ function flyCamera(target, distance, direction, durationMs = 520) {
       requestRender();
     }
   };
+  // The preview starts now: a frame that is already waiting would draw the old view in full first.
+  beginFastMode();
   S.flightFrame = requestAnimationFrame(step);
 }
 

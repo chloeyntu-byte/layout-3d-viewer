@@ -45,7 +45,11 @@ export const S = {
   routingRecordsByPath: new Map(),
   connectorRecordsByPath: new Map(),
   instanceRecordsByMaster: new Map(),
-  emphasizedRecords: new Set(),
+  // Records drawn in a colour of their own: selected, previewed or coloured by an extension.
+  styledRecords: new Set(),
+  styledSerial: 0,
+  // Changes whenever something else than such a record gets another colour (options/base-cache.js).
+  plainColorSerial: 0,
   forceFullColorRefresh: true,
   lastColorBaseMode: 'normal',
   pickIndexSerial: 0,
@@ -156,11 +160,17 @@ export const S = {
   shapeColorOverride: null,
   // Shape indices the override colours (from the host); null = unknown, so every record is asked.
   shapeOverrideIndices: null,
+  // Fades the shapes the override does not colour: { color (linear), amount, gain } or null.
+  shapeFade: null,
   // api.overlay.shapeOpacity: Uint8Array of transparency per shape (0 = opaque … 255 = hidden) or null, and the shapes in it.
   shapeTransparency: null,
   transparentShapeIndices: null,
-  // extension-host hook: shape indices declared by api.overlay.focus(), by owner and name.
+  // extension-host hook: api.overlay.focus() by owner and name: { indices, xray, fade }.
   focusShapes: new Map(),
+  // Records of the focus entries with xray (always styled), and whether styled shapes show through the rest:
+  // asked for by such an entry, or by the view option selectionInFront.
+  xrayRecords: new Set(),
+  selectionInFront: false,
   focusSerial: 0,
   extensionHooks: undefined,
 };

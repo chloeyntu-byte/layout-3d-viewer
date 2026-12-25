@@ -9,7 +9,7 @@ import { camera, connectorRoot, routingRoot, scene, surfaceTintColor } from './s
 import { connectorSpan, isAuxiliaryLayer, layerBaseY, layerIsConnector, layerSemantic, layerVisualHeight, metalNumber, normalizedLayerName, verticalUnit, worldX, worldZ } from './layers.js';
 import { controls } from './controls.js';
 import { sectionState } from './shader-state.js';
-import { setShapeTransparency, updateAllColors } from './colors.js';
+import { setFocusShapes, setShapeTransparency, updateAllColors } from './colors.js';
 import { requestRender, resizeRenderer } from './render-loop.js';
 import { viewOptionsApi } from './option-registry.js';
 import { currentLayoutKey } from './scene-build.js';
@@ -63,12 +63,13 @@ S.extensionHooks = attachViewer({
   },
   pickRoots: () => [routingRoot, connectorRoot],
   // `indices` (optional): the data.shapes indices the override colours. With it a colour layer costs
-  // O(coloured shapes) on top of one typed-array fill per batch; without it every record is asked.
-  setShapeColorOverride: (override, refresh = true, indices = null) => {
+  // O(coloured shapes); without it every record is asked. `fade`: how the other shapes fade
+  // ({ color, amount, gain }, linear), done by the shaders; null = not at all.
+  setShapeColorOverride: (override, refresh = true, indices = null, fade = null) => {
     S.shapeColorOverride = override;
     S.shapeOverrideIndices = override && indices ? indices : null;
-    S.forceFullColorRefresh = true;
-    if (refresh && S.currentData) updateAllColors('colors');
+    S.shapeFade = override ? fade : null;
+    if (refresh && S.currentData) updateAllColors();
   },
   // engine-platform: transparency per shape (0 opaque … 255 hidden) and the shapes it touches; null restores.
   setShapeTransparency: (levels, indices) => setShapeTransparency(levels, indices),
@@ -77,12 +78,8 @@ S.extensionHooks = attachViewer({
   pickAt: (clientX, clientY) => pickRecordAt(clientX, clientY),
   // Overlay groups, labels and legends are all the host draws itself (see requestRender's scope).
   requestRender: () => requestRender('overlay'),
-  // api.overlay.focus: shapes about to be recoloured repeatedly (options/base-cache.js); null forgets them.
-  setFocusShapes: (key, indices) => {
-    if (indices) S.focusShapes.set(key, Uint32Array.from(indices)); else if (!S.focusShapes.delete(key)) return;
-    S.focusSerial += 1;
-    requestRender('overlay');
-  },
+  // api.overlay.focus: { indices, xray, fade } (S.focusShapes) or null to forget it.
+  setFocusShapes: (key, focus) => setFocusShapes(key, focus),
   // Re-size the renderer and camera to #viewport now (the host calls it when a dock opens or is dragged).
   resize: () => resizeRenderer(),
   // Where the host puts the "Analysis" mode switcher: the view toolbar.

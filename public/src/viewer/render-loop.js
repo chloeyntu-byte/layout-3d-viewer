@@ -2,12 +2,13 @@
 import { S, app } from './state.js';
 import { attitudeCanvas, axisOverlay, qualitySelect, themeSelect, viewport } from './dom.js';
 import { renderer } from './renderer.js';
-import { camera, scene } from './scene-graph.js';
+import { camera, gridRoot, instanceRoot, layoutRoot, pinRoot, scene } from './scene-graph.js';
+import { fadeUniforms } from './shader-state.js';
 import { stackHeight } from './layers.js';
 import { controls } from './controls.js';
 import { beginFastMode, endFastModeSoon } from './motion.js';
 import { attitudeContext, axisContext, drawAttitudeOverlay, drawScaleOverlay } from './overlays-2d.js';
-import { uploadPendingColors } from './colors.js';
+import { styledInFront, uploadPendingColors } from './colors.js';
 import { mainPass, overlayHooks, preHooks, prepareHooks, sceneHooks } from './option-registry.js';
 
 // While moving: at most 1x. At rest: supersample a little (also on 1x screens) within a pixel
@@ -56,10 +57,28 @@ export function requestRender(scope) {
   requestAnimationFrame(renderFrame);
 }
 
+// The layout, then its styled shapes over it with a fresh depth buffer, then everything else.
+function drawInFront() {
+  const others = scene.children.filter((child) => child !== layoutRoot && child !== gridRoot && !child.isLight && !child.isCamera);
+  const draw = (hidden) => {
+    const shown = hidden.filter((object) => object.visible);
+    for (const object of shown) object.visible = false;
+    try { renderer.render(scene, camera); } finally { for (const object of shown) object.visible = true; }
+  };
+  const { autoClear } = renderer;
+  draw([...others, pinRoot]);
+  renderer.clearDepth();
+  renderer.autoClear = false;
+  fadeUniforms.onlyStyled.value = 1;
+  try { draw([...others, gridRoot, pinRoot, instanceRoot]); } finally { fadeUniforms.onlyStyled.value = 0; }
+  scene.add(pinRoot); // pins live under the layout root
+  try { draw([layoutRoot, gridRoot]); } finally { layoutRoot.add(pinRoot); renderer.autoClear = autoClear; }
+}
+
 function drawScene() {
   for (let index = 0; index < preHooks.length; index += 1) preHooks[index].run();
   uploadPendingColors();
-  renderer.render(scene, camera);
+  if (styledInFront()) drawInFront(); else renderer.render(scene, camera);
   S.lastRenderCalls = renderer.info.render.calls;
   S.lastRenderTriangles = renderer.info.render.triangles;
   // Extra passes of enabled view options (section ghost, selection outline); none when they are off.
@@ -131,11 +150,16 @@ function measureViewport() {
   S.viewportHeight = Math.max(1, viewport?.clientHeight || window.innerHeight);
 }
 
+let sized = false;
 export function resizeRenderer() {
   if (S.currentData) for (const hook of prepareHooks) hook.run(); // e.g. re-size the outline target in idle time
+  const before = [S.viewportWidth, S.viewportHeight];
   measureViewport();
   const width = S.viewportWidth;
   const height = S.viewportHeight;
+  // Panels that open or refill report a size without changing it; resizing would clear the canvas.
+  if (sized && before[0] === width && before[1] === height && Math.abs(renderer.getPixelRatio() - qualityPixelRatio()) < 0.01) return;
+  sized = true;
   renderer.setPixelRatio(qualityPixelRatio());
   renderer.setSize(width, height, false);
   camera.aspect = width / height;

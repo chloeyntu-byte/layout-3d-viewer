@@ -575,6 +575,13 @@ const points = api.overlay.points('cloud', { positions: [12, 7, 0], values: [3] 
 assert.equal(points.count, 1);
 const pointsObject = internals.primitives.values().next().value.object;
 const before = pointsObject.geometry.getAttribute('position').array[1];
+const many = Float32Array.from({ length: 3000 }, (_, index) => Math.sin(index) * (index % 3 === 2 ? 5 : 40));
+points.update({ positions: many, values: new Float32Array(1000).fill(1) });
+const batched = pointsObject.geometry.getAttribute('position').array, single = new THREE.Vector3();
+for (let index = 0; index < 1000; index += 1) {
+  api.stack.toWorld(many[index * 3], many[index * 3 + 1], many[index * 3 + 2], single);
+  assert.deepEqual([...batched.slice(index * 3, index * 3 + 3)], [Math.fround(single.x), Math.fround(single.y), Math.fround(single.z)], 'converted together as one by one');
+}
 points.update({ positions: [12, 7, 1, 12, 7, 0], values: [3, 4] });
 assert.equal(points.count, 2);
 assert.throws(() => points.update({ positions: [1, 2] }), /triples/);

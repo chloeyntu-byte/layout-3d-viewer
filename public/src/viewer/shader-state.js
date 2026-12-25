@@ -12,3 +12,15 @@ export const sectionUniforms = { capStrength: { value: 0 } };
 export const sectionState = { enabled: false, angleDeg: 0, fraction: 0.5, offset: null, flip: false, ghost: true };
 export const NO_PLANES = [];
 export const outlineUniforms = { maskPass: { value: 0 } };
+
+// ---- Fading of everything that is not selected or coloured ----------------------------------------
+// The colour buffers hold plain colours; the shaders fade the records without the STYLED flag (colors.js).
+// Two steps, rgb = linear target, a = amount: around a shape colouring (`shape`), then around a selection
+// (per layer: `material.userData.fade` of the surfaces, `uniforms.fade` of the outlines).
+export const fadeUniforms = {
+  on: { value: 1 },          // 0 while the stored picture of a still frame is drawn (options/base-cache.js)
+  onlyStyled: { value: 0 },  // 1 in the overlay pass: records without the flag are not drawn
+  shape: { value: new THREE.Vector4(0, 0, 0, 0) },
+  shapeEdge: { value: new THREE.Vector4(0, 0, 0, 0) },
+  selection: { value: new THREE.Vector4(0, 0, 0, 0) }, // the same for every layer: section ghost
+};

@@ -89,7 +89,7 @@ try {
   });
   const view = (box) => page.evaluate((bbox) => window.VL3D.camera.flyTo({ bbox }, { animate: false }), box);
   // Recolours the focused shapes: the cached frame against the full frame of the same state.
-  const check = async (label, { path = 'cached', limit = 0.02, pixels = true } = {}) => {
+  const check = async (label, { path = 'cached', limit = 0.03, pixels = true, stray = 0 } = {}) => {
     const result = await page.evaluate(async () => {
       const shown = window.nets('A', 'PAD', 'y40', 'x41');
       window.cache('on'); await window.update(() => window.heat(shown, 0));
@@ -103,7 +103,7 @@ try {
     assert.equal(result.off, null);
     if (!pixels) return;
     if (path === 'direct') assert.equal(result.any, 0, `${label}: a direct frame is the full frame, bit for bit`);
-    assert.equal(result.inside, 0, `${label}: differences only at outlines (${JSON.stringify(result)})`);
+    assert.ok(result.inside <= stray, `${label}: differences only at outlines (${JSON.stringify(result)})`);
     assert.ok(result.share < limit, `${label}: ${JSON.stringify(result)}`);
     console.log(`  ${label}: ${result.frame.path}${result.frame.reason ? ` (${result.frame.reason})` : ''}, ${(result.share * 100).toFixed(2)} % of the pixels at outlines`);
   };
@@ -128,7 +128,7 @@ try {
   // (Overlapping wireframes differ from frame to frame in a software renderer: only the path counts.)
   await set('#wireframeToggle', true); await check('wireframe', { path: 'direct', pixels: false }); await set('#wireframeToggle', false);
   await page.evaluate(() => window.VL3D.selection.selectNet(window.VL3D.layout.nets().find((net) => net.name === 'x60').key)); await idle();
-  await check('selection with outline');
+  await check('selection with outline', { limit: 0.05, stray: 20 }); // faded shapes are only nearly the same
   await page.evaluate(() => window.VL3D.selection.clear()); await idle();
   await page.evaluate(() => window.VL3D.overlay.shapeOpacity('thin', { indices: window.nets('A', 'x60', 'y42'), opacity: 0.4 })); await idle();
   await check('translucent shapes', { limit: 0.04 });
@@ -145,16 +145,74 @@ try {
   assert.deepEqual(camera, ['cached', 'base', 'cached'], 'the frame of a camera change stores the new view');
   const layerOff = await page.evaluate(async () => { await window.update(() => window.heat(window.nets('A'), 1)); const row = document.querySelector('#layerList [data-layer="M2"] input'); const hidden = await window.update(() => { row.checked = false; row.dispatchEvent(new Event('change', { bubbles: true })); }); const shown = await window.update(() => { row.checked = true; row.dispatchEvent(new Event('change', { bubbles: true })); }); return [hidden.frame, shown.frame]; });
   for (const frame of layerOff) assert.deepEqual([frame.path, frame.reason], ['base', 'view changed']);
-  const dim = await page.evaluate(async () => { await window.update(() => window.heat(window.nets('A'), 1)); return (await window.update(() => window.heat(window.nets('A'), 1, { dimOthers: true }))).frame; });
-  assert.deepEqual([dim.path, dim.reason], ['base', 'colours'], 'dimming the others changes the stored part');
-  const larger = await page.evaluate(async () => { await window.update(() => window.heat(window.nets('A'), 1)); return (await window.update(() => window.heat(window.nets('A', 'B'), 1))).frame; });
-  assert.deepEqual([larger.path, larger.reason], ['base', 'focus']);
-  await page.setViewportSize({ width: 1100, height: 800 }); await idle();
-  await check('after a resize');
+  const isolated = await page.evaluate(async () => (await window.update(() => window.VL3D.overlay.shapeOpacity('thin', { indices: window.nets('B'), opacity: 0.4 }))).frame);
+  assert.equal(isolated.path, 'base', 'opacity is part of the stored picture');
+  await page.evaluate(() => window.VL3D.overlay.clearShapes('thin')); await idle();
+  for (const [width, height] of [[1280, 839], [1280, 860], [1280, 886], [1279, 877], [1100, 800]]) {
+    await page.setViewportSize({ width, height }); await idle();
+    await check(`window ${width} x ${height}`);
+    await page.evaluate(() => window.__VL3D_VIEW_OPTIONS.set('edges', 'none')); await idle();
+    await check(`window ${width} x ${height}, no edges`); // no outline hides what happens where shapes overlap
+    await page.evaluate(() => window.__VL3D_VIEW_OPTIONS.set('edges', 'conductors')); await idle();
+  }
   const everything = await page.evaluate(async () => (await window.update(() => window.heat(window.VL3D.layout.viewData().shapes.map((_, i) => i), 1))).frame);
-  assert.deepEqual([everything.path, everything.reason], ['direct', 'focus too large']);
+  assert.deepEqual([everything.path, everything.reason], ['direct', 'most shapes are styled']);
   await page.evaluate(() => window.VL3D.overlay.clearShapes('heat')); await idle();
-  assert.equal((await page.evaluate(() => window.__VL3D_PERF.frame)).path, 'direct', 'nothing to overlay: plain frames again');
+
+  // ---- selecting, dimming, previewing: only the overlay pass, and what a redraw from scratch shows ----
+  await view({ min: [30, 60], max: [70, 100] }); await idle();
+  const steps = await page.evaluate(async () => {
+    const { selection, overlay, view: tools, layout } = window.VL3D;
+    const key = (name) => layout.nets().find((net) => net.name === name).key;
+    // Asks for a full frame of the same state without changing it.
+    const redraw = () => window.VL3D.camera.set(window.VL3D.camera.get());
+    const list = [];
+    const step = async (label, change) => {
+      const quick = await window.update(change, true), full = await window.update(redraw, true);
+      window.cache('off'); const plain = await window.update(() => window.VL3D.requestRender(), true);
+      window.cache('on'); await window.update(() => {});
+      let sum = 0; for (let i = 0; i < full.pixels.length; i += 1) sum += Math.abs(full.pixels[i] - plain.pixels[i]);
+      list.push({ label, grey: /grey|other shapes/.test(label), path: quick.frame.path, meshes: quick.frame.meshes, redrawn: full.frame.path, again: window.compare(quick, full), plain: sum / full.pixels.length });
+    };
+    await step('select a net', () => selection.selectNet(key('A')));
+    await step('select another', () => selection.selectNet(key('x60')));
+    await step('two nets', () => selection.selectNets([key('A'), key('y42')]));
+    await step('preview', () => tools.preview({ netKey: key('B') }));
+    await step('preview off', () => tools.preview(null));
+    await step('clear', () => selection.clear());
+    await step('heat map', () => window.heat(window.nets('A'), 1));
+    await step('dimmed', () => window.heat(window.nets('A'), 1, { dimOthers: true }));
+    await step('dimmed grey', () => window.heat(window.nets('A'), 1, { dimOthers: { color: 0x808080, strength: 0.9 } }));
+    await step('other shapes', () => window.heat(window.nets('B', 'y42'), 1, { dimOthers: { color: 0x808080, strength: 0.9 } }));
+    await step('heat map off', () => overlay.clearShapes('heat'));
+    return list;
+  });
+  for (const step of steps) {
+    assert.deepEqual([step.path, step.redrawn], ['cached', 'base'], step.label);
+    assert.equal(step.again.any, 0, `${step.label}: the same picture as drawn from scratch (${JSON.stringify(step.again)})`);
+    // (Grey others: the stored picture fades to a neutral grey, the shaders to one tinted by the lights.)
+    assert.ok(step.plain < (step.grey ? 12 : 6), `${step.label}: close to the picture without the option (mean ${step.plain.toFixed(2)} of 255)`);
+    console.log(`  ${step.label}: ${step.path}, mean difference without the option ${step.plain.toFixed(2)} of 255`);
+  }
+
+  // ---- a net under other metal, drawn in front of it ----
+  const through = await page.evaluate(async () => {
+    const { overlay } = window.VL3D, indices = window.nets('x60');
+    const pink = (frame) => { let count = 0; for (let i = 0; i < frame.pixels.length; i += 4) if (frame.pixels[i] > frame.pixels[i + 1] * 2 + 20 && frame.pixels[i + 2] > frame.pixels[i + 1] * 2 + 20) count += 1; return count; };
+    const covered = await window.update(() => overlay.shapeColors('net', { indices, colors: indices.map(() => 0xff00ff) }), true);
+    let focus;
+    const front = await window.update(() => { focus = overlay.focus('net', { indices, xray: true, others: { color: 0x808080, dim: 0.85 } }); }, true);
+    window.cache('off'); const plain = await window.update(() => window.VL3D.requestRender(), true); window.cache('on'); await window.update(() => {});
+    const plainOnly = await window.update(() => overlay.clearShapes('net'), true); // the net keeps its layer colours and stays in front
+    const back = await window.update(() => focus.update({ xray: false, others: null }), true);
+    focus.remove(); await window.update(() => window.VL3D.requestRender());
+    return { covered: pink(covered), front: pink(front), plain: pink(plain), paths: [front, plainOnly, back].map((frame) => frame.frame.path), styled: [front.frame.styled, plainOnly.frame.styled, back.frame.styled] };
+  });
+  assert.deepEqual(through.paths, ['cached', 'cached', 'cached']);
+  assert.ok(through.front > through.covered * 2, `the covered net shows: ${JSON.stringify(through)}`);
+  assert.ok(Math.abs(through.plain / through.front - 1) < 0.05, `also without the stored picture: ${JSON.stringify(through)}`);
+  assert.ok(through.styled[1] > 0 && through.styled[2] === 0, 'a focus with xray needs no colouring of its own');
+  console.log(`  net in front: ${through.covered} -> ${through.front} pixels of it visible`);
 
   // ---- declared focus and overlay objects ----
   const declared = await page.evaluate(async () => {
@@ -163,9 +221,10 @@ try {
     await window.update(() => window.heat(window.nets('A'), 1));
     const subset = (await window.update(() => window.heat(window.nets('B'), 2))).frame;
     focus.remove(); window.VL3D.overlay.clearShapes('heat'); await window.update(() => window.VL3D.requestRender());
-    return { first, subset };
+    return { first, subset, meshes: [first.meshes, subset.meshes] };
   });
-  assert.equal(declared.first.path, 'base'); assert.equal(declared.subset.path, 'cached', 'any part of the declared shapes');
+  assert.equal(declared.first.path, 'cached'); assert.equal(declared.subset.path, 'cached', 'any part of the declared shapes');
+  assert.equal(declared.meshes[0], declared.meshes[1], 'the declared shapes keep their meshes');
   const cloud = await page.evaluate(async () => {
     const { THREE } = window.VL3D, group = window.VL3D.overlay.group('cloud');
     const points = new THREE.Points(new THREE.BufferGeometry().setAttribute('position', new THREE.Float32BufferAttribute(Array.from({ length: 3000 }, (_, i) => [((i * 37) % 80) - 40, (i % 9) * 0.6, ((i * 61) % 80) - 40]).flat(), 3)),

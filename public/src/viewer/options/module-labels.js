@@ -4,7 +4,7 @@ import { S } from '../state.js';
 import { requestRender } from '../render-loop.js';
 import { defineOption } from '../option-registry.js';
 
-function refresh() { S.screenOverlayDirty = true; requestRender(); }
+function refresh() { S.screenOverlayDirty = true; requestRender('overlay'); }
 
 defineOption({
   id: 'moduleLabels', title: 'Module names', group: 'Labels', type: 'number', min: 0, max: 48, step: 4, default: 24, cost: 'light',

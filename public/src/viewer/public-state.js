@@ -102,6 +102,11 @@ function tracedIndexSample() {
   return cachedTraceIndices;
 }
 
+// Nothing is moving and no frame is waiting: what is on screen is the final picture.
+function pictureSettled() {
+  return !S.renderPending && !controls.autoRotate && S.flightFrame == null && !S.fastMode && !S.layerAdjusting;
+}
+
 export function updatePublicState() {
   if (!S.currentData || !S.currentIndex) return;
   // During orbit/zoom the state object is rebuilt at most ~7 times a second instead of every frame.
@@ -154,7 +159,7 @@ export function updatePublicState() {
     highlightedMasterInstances: S.highlightedMasterPaths.size,
     loadMs: S.lastLoadMs,
     buildMs: S.lastGeometryBuildMs,
-    idleRender: !S.renderPending && !controls.autoRotate,
+    get idleRender() { return pictureSettled(); }, // a getter: also right between a request and its frame
     visibleRecords: visibleRecordCount(),
     // Find / pointing / view tools (additive).
     previewRecords: S.previewRecords.size,

@@ -4,6 +4,7 @@
 import { S, app } from '../state.js';
 import { layerHeightRank } from '../layers.js';
 import { updateAllColors } from '../colors.js';
+import { requestRender } from '../render-loop.js';
 import { defineOption } from '../option-registry.js';
 
 function ghostAmount(layer, fill) {
@@ -16,8 +17,8 @@ app.ghostAmount = ghostAmount; // colors.js calls it only while on.ghost
 
 function repaint() {
   if (!S.currentData) return;
-  S.forceFullColorRefresh = true;
   updateAllColors();
+  requestRender(); // the amounts are part of the stored picture (base-cache.js)
 }
 
 defineOption({
