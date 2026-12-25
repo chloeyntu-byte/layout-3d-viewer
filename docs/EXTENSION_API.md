@@ -590,7 +590,7 @@ reliability.** They exist so that a current-density map shows something sensible
 
 * *average* (electromigration): the maximum internal conductor current densities in MIL-PRF-38535, a public
   qualification specification: copper 1×10⁶ A/cm², glassivated aluminium 5×10⁵, gold 6×10⁵, others 2×10⁵ A/cm².
-  Foundry rules differ with temperature, lifetime, width and layer.
+  Real process limits differ with temperature, lifetime, width and layer.
 * *rms* (self-heating): our own estimate, J = √(ΔT·k / (ρ·t·h)) for a line of thickness t on oxide of height h with
   ΔT = 10 K, k = 1.1 W/(m·K) and the resistivity near 100 °C, rounded. A thick line heats more per area and sits
   higher, so its limit is lower.

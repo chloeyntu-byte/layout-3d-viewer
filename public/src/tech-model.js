@@ -22,7 +22,7 @@ const MATERIAL_NAMES = Object.freeze({
   cu: 'Cu', copper: 'Cu', al: 'Al', alcu: 'Al', aluminium: 'Al', aluminum: 'Al', au: 'Au', gold: 'Au', w: 'W', tungsten: 'W', poly: 'poly', polysilicon: 'poly',
 });
 
-// Generic placeholder limits, NOT a foundry's rules (basis: docs/EXTENSION_API.md#default-limits).
+// Generic placeholder limits, NOT the rules of any process (basis: docs/EXTENSION_API.md#default-limits).
 //   average  the maximum internal conductor current densities of MIL-PRF-38535 (Cu 1e6, glassivated Al 5e5,
 //            Au 6e5, other 2e5 A/cm2); 1e6 A/cm2 = 10 mA/um2
 //   rms      10 K self-heating of a wide line over oxide, rounded; thick metal is stricter (it makes more heat
