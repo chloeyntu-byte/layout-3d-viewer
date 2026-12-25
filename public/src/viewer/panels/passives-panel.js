@@ -110,7 +110,7 @@ export function bindPassivesPanel() {
     mark.append(target, ...marks);
 
     const words = element('details', 'passives-words');
-    words.append(element('summary', '', 'Names that count'));
+    words.append(element('summary', '', 'Names that count as passives'));
     const field = (label, hint) => {
       const wrap = element('label', 'passives-field');
       const input = element('textarea', '', null, { rows: 2, spellcheck: 'false' });

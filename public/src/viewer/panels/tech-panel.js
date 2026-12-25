@@ -8,7 +8,7 @@ const TAGS = {
   user: ['yours', 'Your value. Click to undo it'],
   default: ['default', 'Generic placeholder, not your process'],
   assumed: ['assumed', 'Not given by the profile: textbook value or guess'],
-  derived: ['derived', 'Computed from conductivity, sheet resistance and thickness'],
+  derived: ['derived', 'Computed from other values of the layer'],
   layout: ['layout', 'Measured on the drawn cuts'],
 };
 const MATERIAL_OPTIONS = [['Cu', 'Cu'], ['Al', 'Al'], ['Au', 'Au'], ['W', 'W']];
@@ -133,7 +133,7 @@ function createPanel(tech, subscribe) {
     const patch = column.limit ? { limits: { [column.key]: value } } : { [column.key]: value };
     const names = layers.length === 1 ? layers[0].name : `${layers.length} layers`;
     return commit(() => tech.set({ layers: Object.fromEntries(layers.map((layer) => [layer.name, patch])) }),
-      value == null ? `${names}: ${column.label.toLowerCase()} back to profile or default` : `${names}: ${column.label.toLowerCase()} set to ${column.options ? value : `${show(value / column.scale)} ${column.unit}`}`);
+      value == null ? `${names}: ${column.label} back to profile or default` : `${names}: ${column.label} set to ${column.options ? value : `${show(value / column.scale)} ${column.unit}`}`);
   }
 
   // One editable cell for a layer, or for a whole class (then `names` has several entries).
@@ -167,8 +167,9 @@ function createPanel(tech, subscribe) {
         if (event.key === 'Escape' && input.value !== shown) { event.stopPropagation(); input.value = shown; input.classList.remove('is-invalid'); }
         if (event.key !== 'Enter' && event.key !== 'ArrowDown' && event.key !== 'ArrowUp') return;
         event.preventDefault();
-        const column_ = [...scroll.querySelectorAll(`[data-column="${column.key}"] input`)];
-        const next = column_[column_.indexOf(input) + (event.key === 'ArrowUp' ? -1 : 1)];
+        // Down or up the column like a spreadsheet, past the class rows.
+        const inputs = [...scroll.querySelectorAll(`[data-column="${column.key}"] input`)].filter((other) => other === input || !other.closest('.tech-group'));
+        const next = inputs[inputs.indexOf(input) + (event.key === 'ArrowUp' ? -1 : 1)];
         if (next) next.focus(); else { input.blur(); input.focus(); }
       });
     }

@@ -1860,7 +1860,7 @@ button.source-tag[data-source="user"] { cursor: pointer; }
 button.source-tag[data-source="user"]::after { content: " ×"; }
 button.source-tag[data-source="user"]:hover, button.source-tag:focus-visible { background: var(--accent); color: var(--surface); outline: none; }
 
-.tech-panel { position: fixed; right: 344px; bottom: 60px; z-index: 35; display: grid; grid-template-rows: auto auto auto minmax(80px, 1fr) auto; width: min(800px, calc(100vw - 24px)); min-width: 340px; max-width: calc(100vw - 16px); max-height: min(620px, calc(100vh - 80px)); border: 1px solid var(--line-strong); border-radius: 8px; background: var(--surface); color: var(--text); box-shadow: var(--shadow); overflow: hidden; resize: both; font-size: 12px; }
+.tech-panel { position: fixed; right: 344px; bottom: 60px; z-index: 35; display: grid; grid-template-rows: auto auto auto minmax(80px, 1fr) auto; width: min(800px, calc(100vw - 24px)); min-width: 340px; max-width: calc(100vw - 16px); max-height: min(560px, calc(100vh - 80px)); border: 1px solid var(--line-strong); border-radius: 8px; background: var(--surface); color: var(--text); box-shadow: var(--shadow); overflow: hidden; resize: both; font-size: 12px; }
 .tech-head { display: flex; align-items: baseline; gap: 10px; padding: 9px 8px 9px 14px; border-bottom: 1px solid var(--line); cursor: move; touch-action: none; user-select: none; }
 .tech-head h2 { margin: 0; font-size: 14px; }
 .tech-identity { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; color: var(--muted); }
@@ -1881,13 +1881,13 @@ button.source-tag[data-source="user"]:hover, button.source-tag:focus-visible { b
 .tech-table tr > :first-child { padding-left: 14px; }
 .tech-table tr > :last-child { padding-right: 14px; }
 .tech-table tbody th { font-weight: 600; text-align: left; white-space: nowrap; }
-.tech-table tbody th, .tech-table tbody td { padding: 4px; border-bottom: 1px solid var(--line); vertical-align: top; }
+.tech-table tbody th, .tech-table tbody td { padding: 3px 4px; border-bottom: 1px solid var(--line); vertical-align: top; }
 .tech-table tbody tr:not(.tech-group) > th, .tech-table .is-fixed { padding-top: 9px; }
 .tech-table .is-limit { background: color-mix(in srgb, var(--text) 4%, transparent); }
 .tech-table thead .is-limit { background: color-mix(in srgb, var(--text) 4%, var(--surface)); }
 .tech-table .tech-group > * { padding-top: 8px; padding-bottom: 8px; background: var(--surface-raised); }
 .tech-table .tech-group small { display: block; color: var(--muted); font-size: 10.5px; font-weight: 500; }
-.tech-table td > .source-tag { display: block; width: max-content; margin-top: 3px; }
+.tech-table td > .source-tag { display: block; width: max-content; margin-top: 2px; }
 .tech-input { width: 100%; min-width: 54px; max-width: 92px; height: 26px; min-height: 26px !important; padding: 0 6px; border: 1px solid var(--line); border-radius: 4px; background: var(--surface-soft); color: var(--text); font-variant-numeric: tabular-nums; }
 .tech-input::placeholder { color: var(--muted); font-style: italic; }
 .tech-input:hover { border-color: var(--line-strong); }
@@ -1912,7 +1912,7 @@ button.source-tag[data-source="user"]:hover, button.source-tag:focus-visible { b
 .passives-main strong { font-size: 12.5px; }
 .passives-detail { color: var(--muted); font-size: 11.5px; line-height: 1.4; }
 .passives-foot { display: flex; align-items: center; gap: 8px; padding: 0 6px; }
-.passives-foot select { min-height: 26px; }
+.passives-foot select { flex: 0 1 118px; width: auto; min-width: 0; min-height: 26px; }
 .passives-foot .text-button { margin-left: auto; }
 .passives-hidden { display: flex; align-items: center; justify-content: space-between; gap: 8px; margin: 0; padding: 0 6px; color: var(--muted); }
 .passives-mark { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; }
@@ -1926,3 +1926,4 @@ button.source-tag[data-source="user"]:hover, button.source-tag:focus-visible { b
 .vl3d-excitation-dialog:has(th:nth-child(6)) { width: min(860px, calc(100vw - 32px)); }
 .vl3d-excitation-scroll { max-height: min(52vh, 420px); overflow: auto; }
 .vl3d-excitation-scroll th { position: sticky; top: 0; background: var(--surface); }
+body.light-theme .source-tag[data-source="default"], body.light-theme .source-tag[data-source="default"]:disabled { color: color-mix(in srgb, var(--warn) 42%, var(--text)); border-color: color-mix(in srgb, var(--warn) 80%, var(--text)); }

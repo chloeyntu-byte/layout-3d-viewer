@@ -149,7 +149,7 @@ export function buildTechnology({ layers = [], edits = {}, dielectrics = [], sub
         break;
       }
     }
-    if (role === 'metal') put('thickClass', own.thickClass || (thicknessUm >= thickThresholdUm ? 'thick' : 'thin'), own.thickClass ? 'user' : 'default');
+    if (role === 'metal') put('thickClass', own.thickClass || (thicknessUm >= thickThresholdUm ? 'thick' : 'thin'), own.thickClass ? 'user' : 'derived');
 
     // Limits, field by field: user > profile > generic placeholder.
     const fromProfile = profileLimits(electrical, thicknessUm);

@@ -189,6 +189,7 @@ try {
   assert.equal((await limitOf('M1')).limits.jRmsMaPerUm2, 30);
   assert.equal((await limitOf('M6')).limits.jAvgMaPerUm2, 3.2);
   // Material and class are selects; the row moves to its new class and keeps the focus.
+  await cell('M4', 'material').locator('select').focus();
   await cell('M4', 'material').locator('select').selectOption('Al');
   assert.equal((await limitOf('M4')).limits.jAvgMaPerUm2, 5);
   assert.equal(await page.evaluate(() => document.activeElement.closest('tr')?.dataset.layer), 'M4');
@@ -250,8 +251,11 @@ try {
     const count = layout.info().shapeCount;
     const time = async (run) => { const start = performance.now(); const value = await run(); return [performance.now() - start, value]; };
     const [firstMs, first] = await time(() => passives.containing(Math.floor(count / 2)));
-    const samples = [];
-    for (let k = 0; k < 200; k += 1) samples.push((await time(() => passives.containing(Math.floor((k * count) / 200))))[0]);
+    const samples = []; let hitMs = 0; let hits = 0;
+    for (let k = 0; k < 400; k += 1) {
+      const [ms, found] = await time(() => passives.containing(Math.floor((k * count) / 400)));
+      if (found) { hits += 1; hitMs = Math.max(hitMs, ms); } else samples.push(ms);
+    }
     samples.sort((a, b) => a - b);
     const [techMs] = await time(() => tech.get());
     const [techAgainMs] = await time(() => tech.get());
@@ -261,11 +265,11 @@ try {
     setTimeout(watch, 0);
     const [listMs, list] = await time(() => passives.list());
     running = false;
-    return { shapes: count, instances: layout.instances().length, firstMs, firstHit: first?.id ?? null, missMedianMs: samples[100], missMaxMs: samples[199], techMs, techAgainMs, listMs, listCount: list.length, longestBlockMs: longest };
+    return { shapes: count, instances: layout.instances().length, firstMs, firstHit: first?.id ?? null, misses: samples.length, missMedianMs: samples[samples.length >> 1], missMaxMs: samples.at(-1), hits, hitMaxMs: hitMs, techMs, techAgainMs, listMs, listCount: list.length, longestBlockMs: longest };
   });
   assert.equal(evidence.big.firstHit, null);
   assert.ok(evidence.big.shapes >= 100000);
-  assert.ok(evidence.big.missMedianMs < 2, `containing() miss ${evidence.big.missMedianMs} ms`);
+  assert.ok(evidence.big.missMaxMs < 20 && evidence.big.missMedianMs < 1, `containing() miss ${evidence.big.missMaxMs} ms`);
   assert.ok(evidence.big.techAgainMs < 1);
 
   assert.deepEqual(errors, []);
