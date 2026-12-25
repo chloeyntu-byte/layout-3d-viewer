@@ -2361,7 +2361,7 @@ const passivesService = createPassivesService({
   storage: serviceStorage('passives'), emit,
 });
 // Until plugins have moved to api.passives, services.get('passives') answers in the old shape.
-const legacyPassives = createLegacyPassives(passivesService, () => console.warn("[VL3D extensions] services.get('passives') is deprecated: use api.passives"));
+const legacyPassives = createLegacyPassives(passivesService.api, () => console.warn("[VL3D extensions] services.get('passives') is deprecated: use api.passives"));
 const techService = createTechService({
   data: viewData, index: layoutIndex, layers: stackLayers, dielectrics: () => normalizedDielectrics(viewData()?.technology),
   substrate: () => normalizedSubstrate(viewData()?.technology), storage: serviceStorage('tech'), emit,

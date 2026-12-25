@@ -87,6 +87,9 @@ try {
       assert.ok(Math.abs(bars[0].lines[0] - Math.log(30 / 1.46) / Math.log(92 / 1.46)) < 0.02, 'the line is at its value');
       assert.deepEqual(bars.map((bar) => bar.marks), ['keep-out', 'limit', ''], 'marks outside the range are left out');
       await shot(page, 'legends');
+      // The deprecated `passives` service still answers plugins that have not moved to api.passives.
+      const legacy = await page.evaluate(async () => { const service = await window.VL3D.services.get('passives'); const hit = await service.containing(0); return { has: window.VL3D.services.has('passives'), list: (await service.list()).length, ports: hit.ports.map((port) => port.name) }; });
+      assert.deepEqual(legacy, { has: true, list: 1, ports: ['P1', 'P2'] });
     }
     await page.close();
   }
