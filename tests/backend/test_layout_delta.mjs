@@ -1,6 +1,6 @@
 // What changed between two readings of a layout (public/src/layout-delta.js).
 import assert from 'node:assert/strict';
-import { alignShapes, changedNames, mapRuns, scanLayout } from '../../public/src/layout-delta.js';
+import { alignShapes, changedNames, mapRuns, scanLayout, stackChanged } from '../../public/src/layout-delta.js';
 import { buildLayoutIndex, buildLayoutIndexSteps } from '../../public/src/model.js';
 
 const rect = (layer, x, net = '', extra = {}) => ({ id: 0, type: 'rect', layer, net, hierPath: 'TOP/I1', ownerCell: 'UNIT', width: 0, bbox: { min: [x, 0], max: [x + 1, 2] }, points: [[x, 0], [x + 1, 0], [x + 1, 2], [x, 2]], ...extra });
@@ -51,6 +51,15 @@ const others = [{ net: 'b' }, { layer: 'M2' }, { hierPath: 'TOP/I2' }, { purpose
   { width: 0.1 }, { traceRole: 'terminal' }, { net: 'M1', layer: 'a' }, { points: [[0, 0], [1, 0], [2, 1], [0, 2]] }, { routing: true }, { routing: false }, { net: null }];
 assert.equal(new Set([one(shape), ...others.map((change) => one({ ...shape, ...change }))]).size, others.length + 1, 'every difference shows');
 assert.deepEqual(changedNames([rect('M2', 0), rect('M1', 0), rect('M1', 3)], (item) => item.ownerCell), { cells: ['UNIT'], layers: ['M1', 'M2'] });
+
+// the stack: heights and data count, shape counts do not
+const layer = (name, more = {}) => ({ name, kind: 'metal', shapeCount: 3, index: 1, zBottomUm: 1, zTopUm: 2, purposes: [{ purpose: 'drawing', shapeCount: 3 }], ...more });
+const stacked = (layers, technology = {}) => ({ layers, technology: { profile: 'p', ...technology } });
+const old = stacked([layer('M1'), layer('M2')], { observedLpps: [{ shapeCount: 1 }] });
+assert.equal(stackChanged(old, stacked([layer('M1', { shapeCount: 9, index: 4, purposes: [] }), layer('M2')], { observedLpps: [] })), false);
+assert.equal(stackChanged(old, stacked([layer('M1'), layer('M2'), layer('M3')])), false, 'a new layer with its height');
+assert.equal(stackChanged(old, stacked([layer('M1'), layer('M2'), layer('M3', { zTopUm: null })])), true, 'one without is placed among the others');
+for (const changed of [stacked([layer('M1', { zTopUm: 2.5 }), layer('M2')]), stacked([layer('M1'), layer('M2', { conductivitySPerM: 5e7 })]), stacked([layer('M1'), layer('M2')], { dielectrics: [{ epsilonR: 3 }] })]) assert.equal(stackChanged(old, changed), true);
 
 // random edits: the map is one to one, pairs only equal shapes, and leaves nothing out that has a partner
 let seed = 7; const random = () => { seed = (seed * 1103515245 + 12345) & 0x7fffffff; return seed / 0x7fffffff; };

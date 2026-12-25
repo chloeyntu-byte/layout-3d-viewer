@@ -350,8 +350,9 @@ changed = {
   or renamed one is in `removed` under its old index and in `added` under its new one.
 * `added` and `removed` are in ascending order; both empty means that no shape changed. Indices not in `idMap`'s
   values are exactly those in `added`.
-* `parts.stack`: a layer or the technology is different (heights, conductivity, …). Results that use them are then out
-  of date even if no shape changed.
+* `parts.stack`: the layer stack is different (height, role or electrical data of a layer, dielectrics, the profile).
+  Results that use it are then out of date even if no shape changed. Shape counts do not matter, and neither does a
+  new layer as long as the file gives all heights.
 * `shapes`, `idMap`, `runs` and `parts` are `null` together when the pairing is not known: more than half of a
   large layout is new, or the page could not read the file in a worker. Then start over, as for another layout.
 * The arrays are shared by all listeners: read them, do not write.

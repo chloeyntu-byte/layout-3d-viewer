@@ -13,7 +13,7 @@ import { runBuildSliced } from './scene-build.js';
 import { applyViewState, captureViewState } from './bookmarks.js';
 import { layoutLabels } from './labels.js';
 import { refreshHighlightedMasterPaths, updateHierarchyPanel } from './panels/hierarchy.js';
-import { changedNames, mapRuns } from '../layout-delta.js';
+import { changedNames, mapRuns, stackChanged } from '../layout-delta.js';
 import { activateLayout, fetchLayout, layoutDeltas, prepareSelectedLayout } from './loader.js';
 import { beginLayoutLoad, exactCachedRecord, finishLayoutLoad, mergeManifestEntry, waitForImport } from './load-ui.js';
 import { compareLayouts, findSamePin, findSameShape, hiddenAfterReload, recentred, reloadStep, stateId } from './reload-state.js';
@@ -180,7 +180,7 @@ function* describeChange(before, after) {
   return {
     cells: both(old.cells, now.cells), layers: both(old.layers, now.layers),
     shapes: { added: delta.added, removed: delta.removed }, idMap: delta.idMap, runs: mapRuns(delta.idMap),
-    parts: { stack: other('layers') || other('technology'), instances: other('instances') || other('deviceScopes'), pins: other('pins'), connections: other('connections') },
+    parts: { stack: (other('layers') || other('technology')) && stackChanged(before, after), instances: other('instances') || other('deviceScopes'), pins: other('pins'), connections: other('connections') },
   };
 }
 

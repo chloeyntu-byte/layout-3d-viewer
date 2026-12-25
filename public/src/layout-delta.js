@@ -202,3 +202,27 @@ export function changedNames(shapes, cellOf) {
   for (const shape of shapes) { cells.add(cellOf(shape)); layers.add(String(shape.layer || '')); }
   return { cells: [...cells].sort(), layers: [...layers].sort() };
 }
+
+// How many shapes a layer has, and its place in the list, say nothing about the stack.
+const COUNTS = new Set(['shapeCount', 'connectorCount', 'pinCount', 'purposes', 'index', 'z', 'viaDefinitions']);
+const STACK_DATA = ['library', 'profile', 'profileHash', 'dielectrics', 'substrate', 'electricalExtras'];
+
+/**
+ * Is anything different that results on unchanged shapes depend on: heights, roles or electrical data of a
+ * layer both readings have, dielectrics, the profile? A layer more or less counts only while the heights are
+ * not given, because the viewer then spreads the layers itself.
+ */
+export function stackChanged(before, after) {
+  const facts = (value) => JSON.stringify(value, (key, item) => (COUNTS.has(key) ? undefined : item));
+  const layersOf = (layout) => new Map((Array.isArray(layout.layers) ? layout.layers : []).map((layer) => [String(layer?.name ?? ''), layer]));
+  const technologyOf = (layout) => STACK_DATA.map((name) => layout.technology?.[name] ?? null);
+  if (facts(technologyOf(before)) !== facts(technologyOf(after))) return true;
+  const old = layersOf(before), now = layersOf(after);
+  let given = true, sameSet = old.size === now.size;
+  for (const [name, layer] of now) {
+    if (!(layer?.zBottomUm != null && layer?.zTopUm != null)) given = false;
+    if (!old.has(name)) sameSet = false;
+    else if (facts(old.get(name)) !== facts(layer)) return true;
+  }
+  return !given && !sameSet;
+}

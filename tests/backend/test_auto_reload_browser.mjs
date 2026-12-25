@@ -107,7 +107,7 @@ try {
 
   // what changed, in numbers: both shapes of I1 moved, one came
   const changeNow = () => page.evaluate(() => { const { shapes, idMap, runs, parts, recentred } = window.change; return { added: [...shapes.added], removed: [...shapes.removed], idMap: [...idMap], runs, parts, recentred, early: window.loadedWith?.idMap === idMap }; });
-  assert.deepEqual(await changeNow(), { added: [2, 3, 4], removed: [2, 3], idMap: [0, 1, -1, -1], runs: [[0, 0, 2]], parts: { stack: true, instances: true, pins: false, connections: false }, recentred: true, early: true });
+  assert.deepEqual(await changeNow(), { added: [2, 3, 4], removed: [2, 3], idMap: [0, 1, -1, -1], runs: [[0, 0, 2]], parts: { stack: false, instances: true, pins: false, connections: false }, recentred: true, early: true });
   assert.equal(await page.evaluate(() => window.__VL3D_PERF.load.reader), 'worker-delta');
   const contentOf = (view) => view.evaluate(() => JSON.stringify([window.VL3D.layout.nets().map((net) => [net.key, net.shapeCount, net.bbox]), window.VL3D.layout.shapes().map(({ index, layer, netKey, bbox }) => [index, layer, netKey, bbox]), window.VL3D.layout.data().shapes.map((shape) => shape.shapeIndex)]));
   const second = await browser.newPage({ viewport: { width: 800, height: 600 } });
