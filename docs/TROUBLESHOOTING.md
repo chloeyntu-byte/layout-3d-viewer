@@ -250,6 +250,12 @@ Configuration priority is: command line -> `VL3D_*` environment -> user XDG conf
 - **Cause:** A value passed to api.tech.set() or a technology JSON file (vl3d.tech.v1) is missing, mistyped or out of range; the error names the field path.
 - **Recommended action:** Correct the named field (see docs/EXTENSION_API.md, Technology) and apply it again; the previous values stay in effect.
 
+### VL3D-E2027 (E2027) - Passives list is invalid
+
+- **Severity:** error
+- **Cause:** A passives JSON file (vl3d.passives.v1) has a missing, mistyped or unknown field; the error names the field path.
+- **Recommended action:** Correct the named field (see docs/EXTENSION_API.md, Passives) and import it again; the previous marks stay in effect.
+
 ## VL3D-E3xxx - OpenAccess
 
 ### VL3D-E3001 (E3001) - OA loading is disabled

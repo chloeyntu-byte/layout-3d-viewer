@@ -206,7 +206,7 @@ is loaded. API objects are frozen; event handlers run inside `try/catch`.
 | `mode:changed` | `{ id, previous }` | the active analysis mode changed (`id: null` = Off) |
 | `excitation:changed` | `{ source }` | the excitation document was set (`source` of the document) or cleared (`null`) |
 | `plugins:changed` | `{ plugins }` | a plugin was switched, found or lost, or a backend state seen by the page changed (`plugins.list()`) |
-| `passives:changed` | `{ reason, layout }` | the user's list (`reason: 'user'`) or the word table (`'patterns'`) of `api.passives` changed; call `list()` again |
+| `passives:changed` | `{ reason, layout }` | the user's list (`reason: 'user'` or `'import'`) or the word table (`'patterns'`) of `api.passives` changed; call `list()` again |
 | `tech:changed` | `{ technologyId, source }` | a technology value was edited (`source: 'user'`), imported (`'import'`) or reset (`'reset'`). Not sent when a layout loads: use `layout:loaded` |
 
 ### `api.layout`
@@ -494,7 +494,9 @@ const passive = await api.passives.containing(shapeIndex);   // null for a shape
 | `moduleOf(hierPath)` | synchronous, name rules only: `{ id, hierPath, kind, source, matched }` or `null` |
 | `add(hierPath \| shapeIndices, kind, { label? })` | marks a module, or a set of shapes (a net, a trace result), as `'inductor'` or `'transformer'`; returns its id. Overrides the name rules |
 | `remove(id)` | not a passive any more. A module that still matches by name is excluded; `remove('exclude:<path>')` lifts that. Returns whether anything changed |
-| `user()` | the user's entries for this layout: `{ id, type: 'module'\|'exclude'\|'shapes', kind?, hierPath?, shapeIndices?, stale? }`. `stale`: the layout file changed and the shape numbers no longer mean the marked shapes, so the entry is ignored |
+| `user()` | the user's entries for this layout: `{ id, type: 'module'\|'exclude'\|'shapes', kind?, hierPath?, shapeIndices?, stale? }`. `stale` is a reason (`'the layout changed'`: the shape numbers no longer mean the marked shapes; `'not in this layout'`) and means that the entry has no effect |
+| `export()` | the user's entries as JSON: `{ schema: 'vl3d.passives.v1', layout, items, patterns? }`; `patterns` only when the user changed the words |
+| `import(document)` | replaces the user's entries for this layout (and the words, when the file has them); all or nothing, an invalid file throws `VL3D-E2027` with `error.field`. Returns `{ items, stale }`: how many entries, and how many have no effect on this layout |
 | `patterns()` / `setPatterns(p)` | the word table `{ words, exclude, transformer, source }`. A plain word matches a whole part of a name (`ind` matches `IND_2`, not `INDEX`); `*` and `?` make a pattern over the whole name. `setPatterns` takes any subset; `null` goes back to the profile's `electricalExtras.passivePatterns` or the built-in words |
 
 A passive:
@@ -520,7 +522,8 @@ port = { name, layer, at: { x, y }, bbox, pin?: { name, hierPath } }            
 * Records are shared between callers: do not modify them.
 
 In the viewer: *Inspector → Passives* (list, kind, unmark, mark the selection, word table) and the right-click
-menus of the 3D view and of the hierarchy rows. The list is stored per layout key, the word table per browser.
+menus of the 3D view and of the hierarchy rows. The list is stored per layout key, the word table per browser;
+*Import…* and *Export* move both to another browser or machine.
 
 ## Technology
 
@@ -571,8 +574,8 @@ api.on('tech:changed', recompute);
 * **Persistence**: per technology, that is the layout's `technology.profile` id, or the layout library when the
   layout has no profile of its own. All cells of a technology share the edits.
 
-In the viewer: *Layers → Technology…*. Rows are grouped by class (thick/thin × material), the first row of a
-class sets all its layers at once, and every value carries its origin.
+In the viewer: *Layers → Technology…*. The table shows every value with its origin; the editor below changes the
+chosen layer or, with *Apply to*, its whole class (thick/thin × material).
 
 ### Default limits
 

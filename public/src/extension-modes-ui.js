@@ -242,8 +242,7 @@ export function openExcitationDialog({ current, onLoad, onClear }) {
     note.textContent = `${document.label ? `${document.label} · ` : ''}source: ${document.source}${document.frequencyHz ? ` · ${document.frequencyHz} Hz` : ''} · ${terminals.length} terminal(s)`;
     if (document.waveforms || waves) {
       const file = document.waveforms?.path || terminals.find((terminal) => terminal.waveform).waveform.file;
-      const badge = element('span', 'source-tag', `waveforms: ${String(file).split(/[\\/]/).pop()}`);
-      badge.dataset.source = 'profile';
+      const badge = element('span', 'vl3d-kit-badge is-info', `waveforms: ${String(file).split(/[\\/]/).pop()}`);
       badge.title = `${file} · ${waves} of ${terminals.length} terminals refer to it. The file is read by the analysis plugin, not here.`;
       note.append(' ', badge);
     }

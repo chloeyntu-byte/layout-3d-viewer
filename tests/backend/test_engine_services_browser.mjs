@@ -86,12 +86,12 @@ try {
   assert.equal(await page.locator('#passivesPanel').evaluate((node) => node.open), false);
   assert.equal(await page.locator('#passivesBody > *').count(), 0, 'the closed section is empty');
   await page.locator('#passivesPanel > summary').click();
-  const rows = page.locator('.passives-row');
+  const rows = page.locator('.passives-table .vl3d-kit-tr');
   await rows.first().waitFor();
   assert.equal(await rows.count(), 1);
-  assert.match(await rows.first().textContent(), /TANK0.*ports P–N|TANK0.*ports N–P/);
-  assert.match(await rows.first().textContent(), /tap VDD/);
-  await page.locator('.passives-main').click();
+  assert.match(await rows.first().textContent(), /TANK0.*Inductor.*name/);
+  await rows.first().click();
+  assert.match(await page.locator('.passives-detail').textContent(), /ports (P–N|N–P).*tap VDD/);
   await page.waitForFunction(() => window.VL3D.selection.get().instancePaths.includes('RX_DEMO/TANK0'));
   await page.locator('#passivesPanel').scrollIntoViewIfNeeded();
   await shot('passives-list-dark');
@@ -103,8 +103,8 @@ try {
   assert.ok((await menu.locator('button').allTextContents()).includes('Unmark TANK0 as inductor'));
   await shot('passives-menu-unmark');
   await menu.locator('button', { hasText: 'Unmark TANK0' }).click();
-  await page.locator('.passives-hidden').waitFor();
-  assert.equal(await rows.count(), 0);
+  await page.locator('.passives-hidden p').waitFor();
+  assert.equal(await page.locator('.passives-table').isVisible(), false);
   assert.deepEqual(await page.evaluate(async () => (await window.VL3D.passives.list()).length), 0);
   const other = await page.evaluate(() => window.VL3D.layout.instances().map((entry) => entry.hierPath).find((path) => /AMP/.test(path)));
   await page.locator(`.hierarchy-row[data-path="${other}"] .hierarchy-item`).click({ button: 'right' });
@@ -119,10 +119,25 @@ try {
   assert.deepEqual(await page.evaluate(() => window.VL3D.passives.user().map((item) => item.type).sort()), ['exclude', 'module']);
   await page.locator('#passivesPanel > summary').click();
   await rows.first().waitFor();
+  // Export the marks, change them, import the file: back to what was exported.
+  const marks = await page.evaluate(() => window.VL3D.passives.export());
+  assert.deepEqual(marks.items.map((item) => item.type).sort(), ['exclude', 'module']);
+  const saved = page.waitForEvent('download');
+  await page.locator('#passivesBody').getByRole('button', { name: 'Export' }).click();
+  assert.match((await saved).suggestedFilename(), /^passives-.*RX_DEMO.*\.json$/);
   await page.locator('.passives-hidden button').click();
-  await page.waitForFunction(() => document.querySelectorAll('.passives-row').length === 2);
-  await rows.filter({ hasText: other.split('/').pop() }).getByRole('button', { name: 'Unmark' }).click();
-  await page.waitForFunction(() => document.querySelectorAll('.passives-row').length === 1);
+  await page.waitForFunction(() => document.querySelectorAll('.passives-table .vl3d-kit-tr').length === 2);
+  await shot('passives-list-two');
+  const importMarks = (content) => page.locator('#passivesImportFile').setInputFiles({ name: 'marks.json', mimeType: 'application/json', buffer: Buffer.from(content) });
+  await importMarks(JSON.stringify(marks));
+  await page.waitForFunction(() => window.VL3D.passives.user().length === 2);
+  await importMarks('{');
+  await page.locator('.vl3d-ext-toast', { hasText: 'marks.json is not valid JSON' }).waitFor();
+  await page.locator('.passives-hidden button').click();
+  await page.waitForFunction(() => document.querySelectorAll('.passives-table .vl3d-kit-tr').length === 2);
+  await rows.filter({ hasText: other.split('/').pop() }).click();
+  await page.locator('.passives-detail').getByRole('button', { name: 'Unmark' }).click();
+  await page.waitForFunction(() => document.querySelectorAll('.passives-table .vl3d-kit-tr').length === 1);
   // The canvas menu offers the same entries.
   await page.evaluate(() => { window.VL3D.camera.fit(); window.VL3D.selection.clear(); });
   await page.waitForFunction(() => window.__VL3D_STATE.idleRender);
@@ -155,53 +170,67 @@ try {
   const panel = page.locator('#techPanel');
   await panel.waitFor();
   assert.match(await panel.locator('.tech-notice').textContent(), /generic placeholders.*not your process/s);
-  assert.equal(await panel.locator('tbody tr[data-layer]').count(), 6, 'six metals');
-  const cell = (layer, column) => panel.locator(`tr[data-layer="${layer}"] [data-column="${column}"]`);
-  assert.equal(await cell('M6', 'jAvgMaPerUm2').locator('input').inputValue(), '4.5');
-  assert.equal(await cell('M6', 'jAvgMaPerUm2').locator('.source-tag').textContent(), 'profile');
-  assert.equal(await cell('M1', 'jAvgMaPerUm2').locator('.source-tag').textContent(), 'default');
+  const row = (layer) => panel.locator(`.vl3d-kit-tr[data-key="${layer}"]`);
+  const field = (key) => panel.locator(`.tech-editor [data-field="${key}"]`);
+  const limitOf = (layer) => page.evaluate((name) => window.VL3D.tech.get().layers.find((entry) => entry.name === name), layer);
+  assert.equal(await panel.locator('.vl3d-kit-tr[data-key]').count(), 6, 'six metals');
+  assert.equal(await panel.locator('.vl3d-kit-tr.is-group').count(), 2, 'grouped by thickness and material');
+  assert.match(await row('M6').textContent(), /4\.5profile/);
+  assert.match(await row('M1').textContent(), /10default/);
   await page.evaluate(() => { window.__techEvents = []; window.VL3D.on('tech:changed', (event) => window.__techEvents.push(event)); });
   await shot('technology-dark');
-  // Type a limit; Enter goes to the next row like in a spreadsheet.
-  await cell('M6', 'jAvgMaPerUm2').locator('input').fill('3.2');
-  await page.keyboard.press('Enter');
-  assert.equal(await page.evaluate(() => document.activeElement.closest('tr').dataset.layer || document.activeElement.closest('tr').className), 'M5');
-  const limitOf = (layer) => page.evaluate((name) => window.VL3D.tech.get().layers.find((entry) => entry.name === name), layer);
+  // Choose a layer, type a limit.
+  await row('M6').click();
+  assert.equal(await panel.locator('.tech-editor h3').textContent(), 'M6');
+  await field('jAvgMaPerUm2').locator('input').fill('3.2');
+  await page.keyboard.press('Tab');
+  assert.equal(await page.evaluate(() => Boolean(document.activeElement.closest('.tech-editor'))), true, 'Tab goes on inside the editor');
   assert.equal((await limitOf('M6')).limits.jAvgMaPerUm2, 3.2);
   assert.equal((await limitOf('M6')).sources.jAvgMaPerUm2, 'user');
+  await page.waitForFunction(() => /3\.2yours/.test(document.querySelector('#techPanel .vl3d-kit-tr[data-key="M6"]').textContent));
   assert.deepEqual(await page.evaluate(() => window.__techEvents), [{ technologyId: await page.evaluate(() => window.VL3D.tech.get().technologyId), source: 'user' }]);
-  // Invalid input is refused, explained, and Escape restores the value.
-  await cell('M5', 'jAvgMaPerUm2').locator('input').fill('-4');
-  await page.keyboard.press('Tab');
-  assert.match(await panel.locator('.tech-status.is-error').textContent(), /positive number/);
+  // Invalid input is refused with its reason; Escape restores the value and keeps the window.
+  await row('M5').click();
+  await field('jAvgMaPerUm2').locator('input').fill('-4');
+  await page.keyboard.press('Enter');
+  assert.match(await field('jAvgMaPerUm2').locator('.vl3d-kit-problem').textContent(), /above 0/);
   assert.equal((await limitOf('M5')).limits.jAvgMaPerUm2, 9);
-  await cell('M5', 'jAvgMaPerUm2').locator('input').focus();
   await page.keyboard.press('Escape');
-  assert.equal(await cell('M5', 'jAvgMaPerUm2').locator('input').inputValue(), '9');
+  assert.equal(await field('jAvgMaPerUm2').locator('input').inputValue(), '9');
   assert.ok(await panel.isVisible());
-  // One value for a whole class of layers.
-  const group = panel.locator('.tech-group').filter({ hasText: 'Thin Cu' });
-  await group.locator('[data-column="jRmsMaPerUm2"] input').fill('25');
-  await page.keyboard.press('Tab');
-  assert.deepEqual(await page.evaluate(() => window.VL3D.tech.get().layers.filter((entry) => entry.thickClass === 'thin').map((entry) => entry.limits.jRmsMaPerUm2)), [25, 25, 25, 25, 25].slice(0, await page.evaluate(() => window.VL3D.tech.get().layers.filter((entry) => entry.thickClass === 'thin').length)));
+  // One value for a whole class of layers, then undo.
+  const thin = () => page.evaluate(() => window.VL3D.tech.get().layers.filter((entry) => entry.thickClass === 'thin').map((entry) => entry.limits.jRmsMaPerUm2));
+  await panel.getByRole('radio', { name: /All Thin Cu/ }).click();
+  assert.equal(await field('jRmsMaPerUm2').locator('input').getAttribute('placeholder'), 'mixed');
+  await field('jRmsMaPerUm2').locator('input').fill('25');
+  await page.keyboard.press('Enter');
+  assert.deepEqual(await thin(), [25, 25, 25, 25, 25]);
   await shot('technology-edited-dark');
-  await panel.getByRole('button', { name: 'Undo', exact: true }).click();
+  await panel.locator('.tech-foot').getByRole('button', { name: 'Undo' }).click();
   assert.equal((await limitOf('M1')).limits.jRmsMaPerUm2, 30);
   assert.equal((await limitOf('M6')).limits.jAvgMaPerUm2, 3.2);
-  // Material and class are selects; the row moves to its new class and keeps the focus.
-  await cell('M4', 'material').locator('select').focus();
-  await cell('M4', 'material').locator('select').selectOption('Al');
+  // A new material moves the layer to another class; the editor stays on it with the focus.
+  await row('M4').click();
+  await field('material').locator('select').focus();
+  await field('material').locator('select').selectOption('Al');
   assert.equal((await limitOf('M4')).limits.jAvgMaPerUm2, 5);
-  assert.equal(await page.evaluate(() => document.activeElement.closest('tr')?.dataset.layer), 'M4');
-  // The value and the edit survive a page reload.
+  assert.equal(await panel.locator('.tech-editor h3').textContent(), 'M4');
+  assert.equal(await page.evaluate(() => document.activeElement.closest('[data-field]')?.dataset.field), 'material');
+  // One value back to what the profile or the default says.
+  await row('M6').click();
+  await field('jAvgMaPerUm2').getByRole('button', { name: 'Undo' }).click();
+  assert.equal((await limitOf('M6')).limits.jAvgMaPerUm2, 4.5);
+  await field('jAvgMaPerUm2').locator('input').fill('3.2');
+  await page.keyboard.press('Enter');
   await theme('light');
   await shot('technology-light');
-  await panel.locator('.tech-tabs button', { hasText: 'Vias' }).click();
-  assert.ok(await panel.locator('tbody tr[data-layer]').count() >= 5);
+  await panel.getByRole('tab', { name: /Vias/ }).click();
+  assert.equal(await panel.locator('.vl3d-kit-tr[data-key]:visible').count(), 5);
   await shot('technology-vias-light');
   await page.keyboard.press('Escape');
   assert.equal(await panel.count(), 0);
   assert.equal(await page.evaluate(() => document.activeElement.id), 'technologyBtn', 'focus returns to the button');
+  // The edits survive a page reload.
   await openLayout('EXAMPLE_LIB', 'RX_DEMO');
   assert.equal((await limitOf('M6')).limits.jAvgMaPerUm2, 3.2);
   assert.equal((await limitOf('M4')).material, 'Al');
@@ -209,7 +238,8 @@ try {
   await openLayout('EXAMPLE_LIB', 'OCT_IND');
   assert.equal((await limitOf('M6')).limits.jAvgMaPerUm2, 3.2);
   await page.evaluate(() => window.VL3D.tech.openPanel({ layer: 'V5' }));
-  assert.equal(await page.evaluate(() => document.activeElement.closest('tr').dataset.layer), 'V5');
+  assert.equal(await panel.locator('.tech-editor h3').textContent(), 'V5');
+  assert.equal(await page.evaluate(() => document.activeElement.closest('[data-field]')?.dataset.field), 'iAvgMaPerCut');
   const exported = await page.evaluate(() => window.VL3D.tech.export());
   await panel.getByRole('button', { name: 'Reset all' }).click();
   assert.equal(await page.evaluate(() => Object.keys(window.VL3D.tech.edits()).length), 0);
@@ -223,7 +253,7 @@ try {
   assert.ok(box.x >= 0 && box.x + box.width <= 700, 'the window fits a narrow screen');
   await page.setViewportSize({ width: 1440, height: 900 });
   await page.evaluate(() => window.VL3D.tech.reset());
-  await panel.locator('.tech-close').click();
+  await panel.getByRole('button', { name: 'Close' }).click();
 
   // ---- excitation v2 ---------------------------------------------------------------------------------------------------
   await page.locator('#vl3dExcitationButton').click();

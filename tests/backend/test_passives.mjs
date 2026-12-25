@@ -209,7 +209,7 @@ assert.deepEqual(await harness(example('hierarchy-demo')).passives.list(), [], '
   assert.deepEqual([record.id, record.label, record.source, names(record.windings[0].ports)], [id, 'Net OUT', 'user', 'P1,P2']);
   assert.equal((await h.passives.containing(metal[0])).id, id);
   const changed = harness({ ...data, shapes: [...data.shapes].reverse() }, { store });
-  assert.ok(changed.passives.user().find((item) => item.id === id).stale);
+  assert.equal(changed.passives.user().find((item) => item.id === id).stale, 'the layout changed');
   assert.ok(!(await changed.passives.list()).some((passive) => passive.id === id));
 }
 {
@@ -225,6 +225,35 @@ assert.deepEqual(await harness(example('hierarchy-demo')).passives.list(), [], '
   h.passives.setPatterns({ words: ['coil'], exclude: [] });
   assert.equal((await pending).length, 2);
   assert.equal(h.passives.setPatterns(null).source, 'profile');
+}
+{
+  // Export and import: the marks and the changed words move to another browser.
+  const from = harness(example('twin-coils'));
+  from.passives.remove('TWIN_COILS/COIL_B');
+  from.passives.add('TWIN_COILS/NEIGHBOURS', 'transformer');
+  assert.equal(from.passives.export().patterns, undefined, 'default words are not written');
+  from.passives.setPatterns({ exclude: ['x_*'] });
+  const file = JSON.parse(JSON.stringify(from.passives.export()));
+  assert.equal(file.schema, 'vl3d.passives.v1');
+  const to = harness(example('twin-coils'));
+  to.passives.add('TWIN_COILS/COIL_A', 'transformer');
+  assert.deepEqual(to.passives.import(file), { items: 2, stale: 0 });
+  assert.deepEqual(to.passives.user(), from.passives.user(), 'the file replaces what was there');
+  assert.deepEqual(to.passives.patterns(), from.passives.patterns());
+  assert.deepEqual((await to.passives.list()).map((passive) => passive.id), (await from.passives.list()).map((passive) => passive.id));
+  assert.deepEqual(to.events.at(-1), ['passives:changed', { reason: 'import', layout: 'TWIN_COILS' }]);
+  // On another layout the entries are kept without effect and say why.
+  const other = harness(example('coil-in-circuit'));
+  assert.deepEqual(other.passives.import({ ...file, patterns: undefined }), { items: 2, stale: 2 });
+  assert.deepEqual(other.passives.user().map((item) => item.stale), ['not in this layout', 'not in this layout']);
+  assert.deepEqual((await other.passives.list()).map((passive) => passive.id), ['RX_DEMO/TANK0']);
+  const before = to.passives.user();
+  for (const [bad, field] of [
+    [{ items: [] }, 'schema'], [{ ...file, items: {} }, 'items'], [{ ...file, items: [{ type: 'net' }] }, 'items[0].type'],
+    [{ ...file, items: [{ type: 'module', hierPath: 'A', kind: 'cap' }] }, 'items[0].kind'], [{ ...file, items: [{ type: 'exclude' }] }, 'items[0].hierPath'],
+    [{ ...file, items: [{ type: 'shapes', kind: 'inductor', shapeIndices: [1.5], check: '' }] }, 'items[0].shapeIndices'], [{ ...file, patterns: 'x' }, 'patterns'],
+  ]) assert.throws(() => to.passives.import(bad), (error) => error.code === 'VL3D-E2027' && error.field === field, field);
+  assert.deepEqual(to.passives.user(), before, 'a refused file changes nothing');
 }
 {
   // Another layout: everything cached for the old one is dropped.

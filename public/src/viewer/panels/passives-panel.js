@@ -1,30 +1,21 @@
 // Inspector section "Passives" (inductors and transformers) and the mark/unmark menu entries. Closed by
 // default; while it is closed it holds no event listener and nothing is recognised. Built on the public
-// api.passives only. (List and buttons can move to api.ui.kit.table / kit.form when the UI kit is there.)
+// api.passives and the UI kit.
+import { createKit } from '../../kit/index.js';
+import { el } from '../../kit/dom.js';
 import { byId } from '../dom.js';
+import { parseJson, saveJson } from './json-file.js';
 
+const kit = createKit();
 const viewerApi = () => globalThis.VL3D;
-const KIND_TITLE = { inductor: 'Inductor', transformer: 'Transformer' };
+const KINDS = [['inductor', 'Inductor'], ['transformer', 'Transformer']];
 const SOURCE = {
-  user: ['you', 'Marked by you'],
-  device: ['device', 'The layout\'s device data says so'],
-  name: ['name', 'Its instance, cell or layout name matches the word list'],
+  user: ['yours', 'info', 'Marked by you'],
+  device: ['device', 'neutral', 'The layout\'s device data says so'],
+  name: ['name', 'neutral', 'Its instance, cell or layout name matches the word list'],
 };
+const ROW = 24; // of kit.table
 const leafOf = (path) => path.slice(path.lastIndexOf('/') + 1);
-
-function element(tag, className, text, attributes = {}) {
-  const node = document.createElement(tag);
-  if (className) node.className = className;
-  if (text != null) node.textContent = text;
-  for (const [name, value] of Object.entries(attributes)) node.setAttribute(name, value);
-  return node;
-}
-
-function button(label, title, run, className = '') {
-  const node = element('button', className, label, { type: 'button', title });
-  node.addEventListener('click', run);
-  return node;
-}
 
 function attempt(run) {
   try { return run(); } catch (error) { viewerApi().ui.toast(error.message, { kind: 'warn' }); return undefined; }
@@ -38,8 +29,7 @@ export function passiveMenuItems(hierPath, netKey = '') {
   const found = api.passives.moduleOf(hierPath || root);
   if (found) return [{ label: `Unmark ${leafOf(found.hierPath)} as ${found.kind}`, run: () => attempt(() => api.passives.remove(found.id)) }];
   if (hierPath && hierPath !== root) {
-    return Object.entries(KIND_TITLE).map(([kind, title]) => (
-      { label: `Mark ${leafOf(hierPath)} as ${title.toLowerCase()}`, run: () => attempt(() => api.passives.add(hierPath, kind)) }));
+    return KINDS.map(([kind, title]) => ({ label: `Mark ${leafOf(hierPath)} as ${title.toLowerCase()}`, run: () => attempt(() => api.passives.add(hierPath, kind)) }));
   }
   if (!netKey) return [];
   return [{ label: 'Mark this net as inductor', run: () => attempt(() => markNets([netKey], 'inductor')) }];
@@ -72,7 +62,7 @@ function selectionTarget() {
 }
 
 function describe(passive) {
-  if (!passive.windings.length) return 'No metal found in this module';
+  if (!passive.windings.length) return 'No metal found in this module.';
   const parts = [];
   if (passive.windings.length > 1) parts.push(`${passive.windings.length} windings`);
   parts.push(`ports ${passive.windings.map((winding) => (winding.portsGuessed ? 'guessed at the ends' : winding.ports.map((port) => port.name).join('–'))).join(', ')}`);
@@ -97,57 +87,79 @@ export function bindPassivesPanel() {
   let controller = null;
   let parts = null;
 
-  function build() {
-    const note = element('p', 'passives-note', 'Inductors and transformers that analysis tools work on, found by name. Click one to locate it.');
-    const status = element('p', 'passives-status', '', { role: 'status' });
-    const rows = element('ul', 'passives-list', null, { 'aria-label': 'Inductors and transformers' });
-    const excluded = element('div', 'passives-excluded');
-
-    const target = element('span', 'passives-target');
-    const marks = Object.entries(KIND_TITLE).map(([kind, title]) => button(title, `Mark the selection as ${title.toLowerCase()}`,
-      () => attempt(() => { selectionTarget()?.mark(kind); }), 'passives-mark-button'));
-    const mark = element('div', 'passives-mark');
-    mark.append(target, ...marks);
-
-    const words = element('details', 'passives-words');
-    words.append(element('summary', '', 'Names that count as passives'));
-    const field = (label, hint) => {
-      const wrap = element('label', 'passives-field');
-      const input = element('textarea', '', null, { rows: 2, spellcheck: 'false' });
-      wrap.append(element('span', '', label), input, element('small', '', hint));
-      words.append(wrap);
-      return input;
-    };
-    const inputs = {
-      words: field('Passive words', 'A word matches a whole part of a name: ind matches IND_2, not INDEX. * and ? match anything.'),
-      exclude: field('Never', 'Names or patterns to leave out, for example *_dummy'),
-      transformer: field('Transformer words', 'A match with one of these is a transformer'),
-    };
-    const wordActions = element('div', 'selection-actions');
-    const split = (input) => input.value.split(/[\s,;]+/).filter(Boolean);
-    const reset = button('Use default words', 'Back to the profile\'s or the built-in words', () => viewerApi().passives.setPatterns(null));
-    wordActions.append(button('Apply', 'Search again with these words', () => viewerApi().passives.setPatterns(
-      { words: split(inputs.words), exclude: split(inputs.exclude), transformer: split(inputs.transformer) })), reset);
-    words.append(wordActions);
-
-    body.replaceChildren(note, status, rows, excluded, mark, words);
-    parts = { status, rows, excluded, target, marks, inputs, reset };
+  function setKind(passive, kind) {
+    const onShapes = passive.id.startsWith('shapes:');
+    attempt(() => viewerApi().passives.add(onShapes ? passive.shapeIndices : passive.id, kind, { label: passive.label }));
   }
 
-  function row(passive) {
-    const item = element('li', 'passives-row');
-    const main = button('', `Select and show ${passive.hierPath || passive.label}`, () => locate(passive), 'passives-main');
-    const [tag, why] = SOURCE[passive.source];
-    main.append(element('strong', '', passive.label), element('span', 'passives-detail', describe(passive)));
-    const kind = element('select', 'passives-kind', null, { 'aria-label': `Kind of ${passive.label}` });
-    for (const [value, title] of Object.entries(KIND_TITLE)) kind.append(new Option(title, value, false, value === passive.kind));
-    const onShapes = passive.id.startsWith('shapes:');
-    kind.addEventListener('change', () => attempt(() => viewerApi().passives.add(onShapes ? passive.shapeIndices : passive.id, kind.value, { label: passive.label })));
-    const foot = element('div', 'passives-foot');
-    foot.append(kind, element('span', 'source-tag', tag, { title: passive.source === 'user' ? why : `${why}: ${passive.matched}`, 'data-source': passive.source }),
-      button('Unmark', 'Not a passive device', () => attempt(() => viewerApi().passives.remove(passive.id)), 'text-button'));
-    item.append(main, foot);
-    return item;
+  function build() {
+    body.classList.add('vl3d-kit');
+    const status = el('div', 'passives-status');
+    const list = el('div', 'passives-table');
+    const table = kit.table(list, {
+      label: 'Inductors and transformers', noun: 'passive', rowKey: 'id', search: false, exports: false, columnMenu: false,
+      columns: [
+        { key: 'label', title: 'Name', width: 96, grow: true, note: (passive) => passive.hierPath },
+        { key: 'kind', title: 'Kind', width: 84, format: (kind) => KINDS.find(([value]) => value === kind)[1] },
+        { key: 'source', title: 'Found by', width: 76, note: (passive) => (passive.source === 'user' ? SOURCE.user[2] : `${SOURCE[passive.source][2]}: ${passive.matched}`),
+          render: (passive) => kit.badge(SOURCE[passive.source][0], { kind: SOURCE[passive.source][1] }) },
+      ],
+      onSelect: (passive) => { showDetail(passive); locate(passive); },
+    });
+    const detail = el('div', 'passives-detail');
+    const hidden = el('div', 'passives-hidden');
+
+    const target = el('p', 'passives-target');
+    const marks = KINDS.map(([kind, title]) => kit.button(title, { title: `Mark the selection as ${title.toLowerCase()}`, onClick: () => attempt(() => selectionTarget()?.mark(kind)) }));
+    const mark = el('div', 'passives-actions');
+    mark.append(target, ...marks);
+
+    const file = el('input', 'visually-hidden');
+    Object.assign(file, { type: 'file', accept: '.json,application/json', id: 'passivesImportFile', tabIndex: -1 });
+    file.setAttribute('aria-label', 'Passives JSON file');
+    file.addEventListener('change', async () => {
+      const chosen = file.files?.[0];
+      if (!chosen) return;
+      const text = await chosen.text();
+      file.value = '';
+      attempt(() => {
+        const { items, stale } = viewerApi().passives.import(parseJson(text, chosen.name, 'E2027'));
+        viewerApi().ui.toast(`Imported ${items} mark${items === 1 ? '' : 's'}${stale ? `, ${stale} without effect on this layout` : ''}`, { kind: stale ? 'warn' : 'info' });
+      });
+    });
+    const importButton = kit.button('Import…', { icon: 'folder', title: 'Replace your marks for this layout by those of a JSON file', onClick: () => file.click() });
+    const exportButton = kit.button('Export', { icon: 'download', title: 'Save your marks and words as JSON', onClick: () => {
+      const content = viewerApi().passives.export();
+      viewerApi().ui.toast(`Saved ${saveJson(`passives-${content.layout}`, content)}`);
+    } });
+    const files = el('div', 'passives-actions');
+    files.append(importButton, exportButton, file);
+
+    const words = el('details', 'passives-words', el('summary', '', 'Names that count as passives'));
+    const split = (text) => String(text || '').split(/[\s,;]+/).filter(Boolean);
+    const form = kit.form(words, { fields: [
+      { id: 'words', type: 'text', label: 'Words', help: 'A word matches a whole part of a name: ind matches IND_2, not INDEX. * and ? match anything.' },
+      { id: 'exclude', type: 'text', label: 'Never', placeholder: '*_dummy', help: 'Names or patterns to leave out' },
+      { id: 'transformer', type: 'text', label: 'Transformers', help: 'A match with one of these is a transformer' },
+      { id: 'actions', type: 'buttons', buttons: [
+        { label: 'Apply', title: 'Search again with these words', run: (values) => viewerApi().passives.setPatterns({ words: split(values.words), exclude: split(values.exclude), transformer: split(values.transformer) }) },
+        { label: 'Use default words', quiet: true, title: 'Back to the profile\'s or the built-in words', run: () => viewerApi().passives.setPatterns(null) },
+      ] },
+    ] });
+    body.replaceChildren(status, list, detail, hidden, mark, files, words);
+    parts = { status, list, table, detail, hidden, target, marks, files: [importButton, exportButton], form, selected: null };
+  }
+
+  function showDetail(passive) {
+    parts.selected = passive?.id ?? null;
+    parts.detail.replaceChildren();
+    if (!passive) return;
+    parts.detail.append(el('strong', '', passive.label), el('p', '', describe(passive)));
+    kit.form(parts.detail, { fields: [{ id: 'kind', type: 'segmented', label: 'Kind', value: passive.kind, options: KINDS }], onChange: ({ kind }) => setKind(passive, kind) });
+    const row = el('div', 'passives-actions');
+    row.append(kit.button('Show', { icon: 'target', title: `Select and show ${passive.hierPath || passive.label}`, onClick: () => locate(passive) }),
+      kit.button('Unmark', { title: 'Not a passive device', onClick: () => attempt(() => viewerApi().passives.remove(passive.id)) }));
+    parts.detail.append(row);
   }
 
   function renderSelection() {
@@ -157,9 +169,17 @@ export function bindPassivesPanel() {
   }
 
   function renderWords() {
-    const patterns = viewerApi().passives.patterns();
-    for (const name of ['words', 'exclude', 'transformer']) parts.inputs[name].value = patterns[name].join(' ');
-    parts.reset.disabled = patterns.source !== 'user';
+    const { words, exclude, transformer, source } = viewerApi().passives.patterns();
+    parts.form.set({ words: words.join(' '), exclude: exclude.join(' '), transformer: transformer.join(' ') });
+    parts.form.element.querySelector('.vl3d-kit-btn.is-quiet').disabled = source !== 'user';
+  }
+
+  function show(list) {
+    count.textContent = list.length ? String(list.length) : '';
+    parts.list.hidden = !list.length;
+    parts.list.style.height = `${Math.min(300, 66 + ROW * Math.max(2, list.length))}px`;
+    parts.table.setRows(list);
+    showDetail(list.find((passive) => passive.id === parts.selected) || null);
   }
 
   async function refresh() {
@@ -168,27 +188,31 @@ export function bindPassivesPanel() {
     const { signal } = controller;
     const api = viewerApi();
     renderSelection();
-    if (!api.layout.info()) {
-      parts.rows.replaceChildren(); parts.excluded.replaceChildren(); count.textContent = '';
-      parts.status.textContent = 'Open a layout first.';
+    parts.status.replaceChildren();
+    const loaded = Boolean(api.layout.info());
+    for (const node of parts.files) node.disabled = !loaded;
+    if (!loaded) {
+      show([]); parts.hidden.replaceChildren();
+      kit.empty(parts.status, { title: 'No layout', text: 'Open a layout first.' });
       return;
     }
-    parts.status.textContent = 'Searching…';
+    const progress = kit.progress(parts.status, { label: 'Searching', value: 0 });
     let list;
     try {
-      list = await api.passives.list({ signal, onProgress: ({ fraction }) => { if (!signal.aborted) parts.status.textContent = `Searching… ${Math.round(100 * fraction)}%`; } });
+      list = await api.passives.list({ signal, onProgress: ({ fraction }) => { if (!signal.aborted) progress.update({ value: fraction }); } });
     } catch (error) {
-      if (!signal.aborted) parts.status.textContent = error.name === 'AbortError' ? 'Search stopped.' : `Search failed: ${error.message}`;
+      if (!signal.aborted) { parts.status.replaceChildren(); kit.empty(parts.status, { title: 'Search failed', text: error.message, actions: [{ label: 'Try again', onClick: refresh }] }); }
       return;
     }
     if (signal.aborted) return;
-    count.textContent = list.length ? String(list.length) : '';
-    parts.status.textContent = list.length ? '' : 'None found by name. Select the module of an inductor or transformer and mark it below.';
-    parts.rows.replaceChildren(...list.map(row));
-    const hidden = api.passives.user().filter((item) => item.type === 'exclude' || item.stale);
-    parts.excluded.replaceChildren(...hidden.map((item) => {
-      const line = element('p', 'passives-hidden', item.stale ? `${item.label || 'Marked shapes'}: the layout changed, mark it again` : `Unmarked: ${leafOf(item.hierPath)}`);
-      line.append(button(item.stale ? 'Remove' : 'Restore', item.stale ? 'Forget this entry' : 'Count it as a passive again', () => api.passives.remove(item.id), 'text-button'));
+    parts.status.replaceChildren();
+    if (!list.length) kit.empty(parts.status, { title: 'None found', text: 'No module is named like an inductor or transformer. Select one and mark it below.' });
+    show(list);
+    const idle = api.passives.user().filter((item) => item.type === 'exclude' || item.stale);
+    parts.hidden.replaceChildren(...idle.map((item) => {
+      const name = item.label || (item.hierPath ? leafOf(item.hierPath) : 'Marked shapes');
+      const line = el('p', '', item.stale ? `${name}: ${item.stale}` : `Unmarked: ${name}`);
+      line.append(kit.button(item.stale ? 'Remove' : 'Restore', { quiet: true, title: item.stale ? 'Forget this mark' : 'Count it as a passive again', onClick: () => api.passives.remove(item.id) }));
       return line;
     }));
   }
@@ -200,7 +224,7 @@ export function bindPassivesPanel() {
     if (!details.open) return;
     if (!parts) build();
     const { on } = viewerApi();
-    listeners = [on('passives:changed', () => { renderWords(); refresh(); }), on('layout:loaded', refresh), on('layout:cleared', () => { controller?.abort(); parts.rows.replaceChildren(); }),
+    listeners = [on('passives:changed', () => { renderWords(); refresh(); }), on('layout:loaded', refresh), on('layout:cleared', () => { controller?.abort(); show([]); }),
       on('selection:changed', renderSelection)];
     renderWords();
     refresh();

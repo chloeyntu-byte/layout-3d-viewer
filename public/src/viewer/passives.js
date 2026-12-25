@@ -14,6 +14,8 @@ const SLICE_MS = 12;             // main-thread work between two yields
 const INLINE_INSTANCES = 2000;   // instance lists up to this size are matched in the page
 const WORKER_IDLE_MS = 10000;
 const abortError = () => Object.assign(new Error('aborted'), { name: 'AbortError', cancelled: true });
+const PASSIVES_SCHEMA = 'vl3d.passives.v1';
+const listError = (field, message) => Object.assign(new Error(`Passives list ${field}: ${message}`), { code: 'VL3D-E2027', field });
 const usageError = (message) => Object.assign(new Error(message), { code: 'VL3D-E9003' });
 const upper = (value) => String(value || '').trim().toUpperCase();
 
@@ -175,6 +177,34 @@ export function createPassivesService(host) {
   const rootPath = () => host.index()?.rootPath || String(current()?.data.cell || '');
   const canonical = (path) => { const p = String(path ?? ''); return p === rootPath() ? '' : p; };
 
+  // Why a stored entry has no effect on the open layout, or ''.
+  function staleReason(s, item) {
+    if (item.type === 'shapes') {
+      const all = s.data.shapes || [];
+      return shapesCheck(item.shapeIndices.map((i) => all[i] || {})) === item.check ? '' : 'the layout changed';
+    }
+    return !item.hierPath || instanceAt(s)(item.hierPath) || s.data.deviceScopes?.[item.hierPath] ? '' : 'not in this layout';
+  }
+  const moduleEntries = (s) => storedList().filter((item) => item.type !== 'shapes' && !staleReason(s, item));
+
+  // Entries of an imported file, checked and reduced to the known fields.
+  function checkedItems(document) {
+    if (!document || typeof document !== 'object' || document.schema !== PASSIVES_SCHEMA) throw listError('schema', `must be "${PASSIVES_SCHEMA}"`);
+    if (!Array.isArray(document.items)) throw listError('items', 'must be an array');
+    return document.items.map((item, k) => {
+      const at = `items[${k}]`;
+      if (!['module', 'exclude', 'shapes'].includes(item?.type)) throw listError(`${at}.type`, 'must be module, exclude or shapes');
+      if (item.type !== 'exclude' && !PASSIVE_KINDS.includes(item.kind)) throw listError(`${at}.kind`, `must be ${PASSIVE_KINDS.join(' or ')}`);
+      if (item.type === 'shapes') {
+        if (!Array.isArray(item.shapeIndices) || !item.shapeIndices.length || !item.shapeIndices.every((i) => Number.isInteger(i) && i >= 0)) throw listError(`${at}.shapeIndices`, 'must be a list of shape numbers');
+        if (typeof item.check !== 'string') throw listError(`${at}.check`, 'is required');
+        return { type: 'shapes', shapeIndices: [...item.shapeIndices], kind: item.kind, check: item.check, ...(item.label ? { label: String(item.label) } : {}) };
+      }
+      if (typeof item.hierPath !== 'string') throw listError(`${at}.hierPath`, 'must be a hierarchy path');
+      return { type: item.type, hierPath: canonical(item.hierPath), ...(item.type === 'module' ? { kind: item.kind } : {}) };
+    });
+  }
+
   function patternsInfo() {
     const own = host.storage.get('patterns');
     if (own && typeof own === 'object') return { ...normalizePatterns(own), source: 'user' };
@@ -219,7 +249,7 @@ export function createPassivesService(host) {
   // The passive module around a hierarchy path (cost: the hierarchy depth).
   function moduleAt(s, path) {
     return passiveModuleOf(canonical(path), {
-      instanceAt: instanceAt(s), deviceScopes: s.data.deviceScopes || {}, topCell: s.data.cell || '', patterns: patternsInfo(), user: storedList(),
+      instanceAt: instanceAt(s), deviceScopes: s.data.deviceScopes || {}, topCell: s.data.cell || '', patterns: patternsInfo(), user: moduleEntries(s),
     });
   }
 
@@ -227,7 +257,7 @@ export function createPassivesService(host) {
     const source = (s.data.instances || []).filter((instance) => canonical(instance.hierPath));
     const input = () => ({
       instances: source.map((i) => ({ hierPath: i.hierPath, name: i.name, master: { cell: i.master?.cell || i.masterCell || '' } })),
-      deviceScopes: s.data.deviceScopes || {}, topCell: s.data.cell || '', patterns: patternsInfo(), user: storedList(),
+      deviceScopes: s.data.deviceScopes || {}, topCell: s.data.cell || '', patterns: patternsInfo(), user: moduleEntries(s),
     });
     return source.length <= INLINE_INSTANCES ? passiveModules(input()) : client.run('match', input, { signal });
   }
@@ -335,8 +365,8 @@ export function createPassivesService(host) {
 
   function shapesRecord(s, item) {
     const all = s.data.shapes || [];
+    if (staleReason(s, item)) return null;
     const shapes = item.shapeIndices.map((index) => all[index]);
-    if (shapes.some((shape) => !shape) || shapesCheck(shapes) !== item.check) return null;
     const plain = shapes.map((shape, k) => ({ index: item.shapeIndices[k], layer: shape.layer, footprints: shapeFootprints(shape), holes: shape.holes, bbox: shape.bbox }));
     const { layers } = stackOf(s);
     const winding = windingOf(plain, layers, pinsForShapes(plain, host.pins()));
@@ -421,11 +451,33 @@ export function createPassivesService(host) {
     user() {
       const s = current();
       if (!s) return [];
-      const all = s.data.shapes || [];
-      return storedList().map((item) => ({
-        ...item, id: itemId(item), ...(item.type === 'shapes' ? {} : { hierPath: item.hierPath || rootPath() }),
-        ...(item.type === 'shapes' && shapesCheck(item.shapeIndices.map((i) => all[i] || {})) !== item.check ? { stale: true } : {}),
-      }));
+      return storedList().map((item) => {
+        const stale = staleReason(s, item);
+        return { ...item, id: itemId(item), ...(item.type === 'shapes' ? {} : { hierPath: item.hierPath || rootPath() }), ...(stale ? { stale } : {}) };
+      });
+    },
+
+    // The user's entries for this layout as a JSON document, with the word table when the user changed it.
+    export() {
+      if (!current()) return null;
+      const { source, ...patterns } = patternsInfo();
+      return {
+        schema: PASSIVES_SCHEMA, layout: host.layoutKey(),
+        items: storedList().map((item) => (item.type === 'shapes' ? item : { ...item, hierPath: item.hierPath || rootPath() })),
+        ...(source === 'user' ? { patterns } : {}),
+      };
+    },
+
+    // Replaces the user's entries by those of an exported document (all or nothing). Entries that do not fit the
+    // open layout are kept but have no effect: { items, stale } counts both.
+    import(document) {
+      const s = current();
+      if (!s) throw usageError('passives.import needs an open layout');
+      const items = checkedItems(document);
+      if (document.patterns != null && (typeof document.patterns !== 'object' || Array.isArray(document.patterns))) throw listError('patterns', 'must be an object');
+      if (document.patterns) host.storage.set('patterns', normalizePatterns(document.patterns));
+      save(items, 'import');
+      return { items: items.length, stale: items.filter((item) => staleReason(s, item)).length };
     },
 
     add(target, kind = 'inductor', options = {}) {
