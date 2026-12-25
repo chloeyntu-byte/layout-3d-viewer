@@ -1849,3 +1849,12 @@ body[data-vl3d-style="studio"] .vl3d-ext-label { box-shadow: none; }
 body[data-vl3d-style="studio"] .vl3d-dock, body[data-vl3d-style="studio"] .vl3d-modes-menu { box-shadow: none; }
 .vl3d-modes .vl3d-modes-item { height: auto; min-height: 0; padding: 6px 8px 6px 26px; font-size: 12px; }
 .vl3d-modes .vl3d-modes-item.vl3d-modes-item { border-color: transparent; }
+
+/* Reload when the file changes (viewer/reload.js): the button in the status bar. */
+.statusbar.has-reload { grid-template-columns: minmax(0, 1.25fr) auto minmax(120px, 0.8fr) minmax(0, 1fr); }
+.reload-status { min-height: 0; height: 18px; margin: -4px 0; padding: 0 8px; border: 1px solid var(--line); border-radius: 999px; background: transparent; color: var(--muted); font: inherit; font-variant-numeric: tabular-nums; line-height: 1; white-space: nowrap; cursor: pointer; }
+.reload-status:hover:not(:disabled), .reload-status:focus-visible { border-color: var(--accent-2); color: var(--text); outline: none; }
+.reload-status[data-state="changed"] { border-color: var(--accent); color: var(--accent); font-weight: 700; }
+.reload-status[data-state="failed"] { border-color: var(--danger, #e5484d); color: var(--danger, #e5484d); }
+.reload-status[data-state="loading"] { cursor: progress; opacity: 0.75; }
+.reload-status[hidden] { display: none; }

@@ -1,0 +1,228 @@
+// Reload when the file behind the opened layout changes: asks the local server now and then, reads
+// the new data beside the running scene and swaps it in with the camera, layers, selection, section and
+// analysis mode as they were. A file that cannot be read leaves the scene alone. The view option
+// `reload.auto` (options/reload.js) decides between reloading, telling and not looking at all.
+import { S, app, viewHistory } from './state.js';
+import { SRC_URL, byId, highlightSelect } from './dom.js';
+import { codedError, errorDetails, responseError } from './util.js';
+import { camera } from './scene-graph.js';
+import { normalizedLayerName } from './layers.js';
+import { controls } from './controls.js';
+import { updateAllColors } from './colors.js';
+import { runBuildSliced } from './scene-build.js';
+import { applyViewState, captureViewState } from './bookmarks.js';
+import { layoutLabels } from './labels.js';
+import { refreshHighlightedMasterPaths, updateHierarchyPanel } from './panels/hierarchy.js';
+import { activateLayout, fetchLayout, prepareSelectedLayout } from './loader.js';
+import { beginLayoutLoad, exactCachedRecord, finishLayoutLoad, mergeManifestEntry, waitForImport } from './load-ui.js';
+import { compareLayouts, findSamePin, findSameShape, hiddenAfterReload, recentred, reloadStep, stateId } from './reload-state.js';
+
+const LOOK_MS = 1500;
+const LOOK_AGAIN_MS = 400;
+const watched = { key: '', known: '', failed: '', kind: '', loading: false };
+let mode = 'off';
+let timer = null;
+let early = null; // { key, state } requested when a load began: its revision is the one being loaded
+
+async function lookAt(key) {
+  try {
+    const query = new URLSearchParams({ key, ...(S.librarySession?.sessionId ? { session: S.librarySession.sessionId } : {}) });
+    const response = await fetch(new URL(`../../api/layouts/watch?${query}`, SRC_URL), { cache: 'no-store' });
+    return response.ok ? await response.json() : null;
+  } catch { return null; } // static deployment, or the server is gone for the moment
+}
+
+// ---- status button -------------------------------------------------------------------------------------
+function show(state, text = 'Reload', title = 'Read the layout file again; view, selection and analysis mode stay') {
+  const button = byId('reloadStatus');
+  if (!button) return;
+  const visible = Boolean(watched.key);
+  button.hidden = !visible;
+  button.closest('.statusbar')?.classList.toggle('has-reload', visible);
+  button.dataset.state = state;
+  button.textContent = text;
+  button.title = title;
+  button.disabled = state === 'loading';
+}
+const clock = () => new Date().toLocaleTimeString('en-GB');
+
+// ---- looking -------------------------------------------------------------------------------------------
+const busy = () => controls.isInteracting() || S.flightFrame != null || S.layerAdjusting || (S.fastMode && !controls.autoRotate) || Boolean(S.pendingLoadKey);
+
+function schedule(delay = LOOK_MS) {
+  window.clearTimeout(timer);
+  timer = null;
+  if (mode !== 'off' && watched.key && !document.hidden) timer = window.setTimeout(look, delay);
+}
+
+async function look() {
+  timer = null;
+  const { key } = watched;
+  if (watched.loading || S.pendingLoadKey) { schedule(LOOK_AGAIN_MS); return; }
+  const state = await lookAt(key);
+  if (key !== watched.key || watched.loading || mode === 'off') return;
+  const step = reloadStep({ mode, state, known: watched.known, failed: watched.failed, busy: busy() });
+  if (step.action === 'reload') { await reloadLayout(state); return; }
+  if (step.action === 'ask') {
+    show('changed', state.kind === 'oa' && step.reason === 'source' ? 'source changed — refresh' : 'file changed — reload',
+      state.kind === 'oa' ? 'The OA layout is newer than this export. Click to export and reload it' : undefined);
+  }
+  schedule(step.action === 'wait' ? LOOK_AGAIN_MS : LOOK_MS);
+}
+
+/** Called by beginLayoutLoad() with the key being loaded. */
+export function noteLoadStart(key) {
+  early = watched.loading || !key || /^(local|stream)\//.test(key) ? null : { key, state: lookAt(key) };
+}
+
+/** Called after every activated layout. */
+async function noteLoaded() {
+  const key = S.extensionHooks.serverLayoutKey() || '';
+  Object.assign(watched, { key: '', known: '', failed: '', kind: '' });
+  schedule();
+  show('hidden');
+  if (!key) return;
+  const data = S.currentData;
+  const state = await (early?.key === key ? early.state : lookAt(key));
+  early = null;
+  if (!state || data !== S.currentData) return;
+  Object.assign(watched, { key, known: state.revision, kind: state.kind });
+  show('idle');
+  schedule();
+}
+
+// ---- keeping the view -------------------------------------------------------------------------------------
+function captureForReload() {
+  const record = S.selectedRenderRecord;
+  const shape = record && record.kind !== 'pin' ? record.shape || record.source : null;
+  return {
+    view: captureViewState(''), bounds: S.currentBounds, visibility: new Map(S.layerVisibility), solo: S.layerSoloState, focusDim: S.focusDim,
+    position: camera.position.toArray(), target: controls.target.toArray(), history: viewHistory.map((entry) => ({ position: entry.position.clone(), target: entry.target.clone() })),
+    pin: record?.kind === 'pin' ? { ...record.pin } : null,
+    shape: shape ? { layer: shape.layer, netKey: shape.netKey, hierPath: shape.hierPath, bbox: shape.bbox } : null,
+    instancePath: S.selectedInstancePath, textLabels: S.showTextLabels, master: S.highlightedMasterKey, depth: byId('hierarchyDepth')?.value,
+  };
+}
+
+function restoreAfterReload(saved, traced) {
+  const move = (position) => recentred(position, saved.bounds, S.currentBounds);
+  const pin = findSamePin(S.currentIndex.pins, saved.pin);
+  const visibleNow = S.currentData.layers.map((layer) => [normalizedLayerName(layer.name), S.layerVisibility.get(normalizedLayerName(layer.name)) !== false]);
+  applyViewState({
+    ...saved.view, pin: pin ? pin.figureIndex : null, hiddenLayers: hiddenAfterReload(saved.visibility, visibleNow),
+    camera: { ...saved.view.camera, position: move(saved.position), target: move(saved.target) },
+  });
+  viewHistory.length = 0;
+  for (const entry of saved.history) viewHistory.push({ position: entry.position.fromArray(move(entry.position.toArray())), target: entry.target.fromArray(move(entry.target.toArray())) });
+  if (byId('backViewBtn')) byId('backViewBtn').disabled = !viewHistory.length;
+  S.layerSoloState = saved.solo && S.layerMeta.has(saved.solo.layer) ? saved.solo : null;
+  if (S.currentIndex.instancesByPath.has(saved.instancePath)) S.selectedInstancePath = saved.instancePath;
+  const shape = findSameShape(S.currentData.shapes, saved.shape);
+  const record = shape ? S.shapeRecordIndex[shape.shapeIndex] : null;
+  if (record) S.selectedRenderRecord = Array.isArray(record) ? record[0] : record;
+  if (saved.master && highlightSelect && [...highlightSelect.options].some((option) => option.value === saved.master)) {
+    highlightSelect.value = saved.master;
+    S.highlightedMasterKey = saved.master;
+    refreshHighlightedMasterPaths();
+  }
+  if (S.showTextLabels !== saved.textLabels && layoutLabels().length) {
+    S.showTextLabels = saved.textLabels;
+    if (byId('textLabelsToggle')) byId('textLabelsToggle').checked = saved.textLabels;
+  }
+  const depth = byId('hierarchyDepth');
+  if (depth && saved.depth) { depth.value = String(Math.min(Number(depth.max) || 0, Number(saved.depth))); updateHierarchyPanel(); }
+  S.focusDim = saved.focusDim && S.focusDim;
+  S.forceFullColorRefresh = true;
+  S.screenOverlayDirty = true;
+  updateAllColors();
+  // A physical trace belongs to the old geometry: trace the same pin again.
+  if (traced && pin) app.startPhysicalTrace();
+}
+
+// ---- reloading ----------------------------------------------------------------------------------------------
+async function readNew(state, signal) {
+  const { key } = watched;
+  if (key.startsWith('example/')) {
+    const response = await fetch(new URL(`../../api/examples/${encodeURIComponent(key.slice(8))}`, SRC_URL), { cache: 'no-store', signal });
+    if (!response.ok) throw responseError(await response.json().catch(() => ({})), 'The example is unavailable');
+    return { data: await response.json(), entry: null };
+  }
+  const record = S.layoutCatalog.get(key) || exactCachedRecord(key);
+  let entry = record?.entry;
+  if (state.sourceChanged && state.kind === 'stream') {
+    const response = await fetch(new URL('../../api/layouts/reimport', SRC_URL), { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ key }), signal });
+    const operation = await response.json().catch(() => ({}));
+    if (!response.ok) throw responseError(operation, `Layout import failed (${response.status})`);
+    entry = (await waitForImport(operation, () => !signal.aborted))?.entry;
+  } else if (state.sourceChanged && state.kind === 'oa') {
+    const generation = beginLayoutLoad(key);
+    try { entry = await prepareSelectedLayout(record, true, generation, signal); } finally { finishLayoutLoad(generation, key); }
+  }
+  if (!entry?.path) throw codedError('E8006', 'The layout is no longer listed by the server');
+  mergeManifestEntry(entry);
+  return { data: await fetchLayout(entry, signal), entry };
+}
+
+const quiet = () => new Promise((resolve) => { const check = () => (controls.isInteracting() || S.flightFrame != null ? window.setTimeout(check, 100) : resolve()); check(); });
+
+/** Reads the layout again and swaps it in; resolves to true when the new one is on screen. */
+export async function reloadLayout(known = null) {
+  if (!watched.key || watched.loading) return false;
+  const startedAt = performance.now(), before = S.currentElectricalData, sourceName = S.currentSourceName, { key } = watched;
+  watched.loading = true;
+  show('loading', 'reloading…');
+  const controller = new AbortController();
+  const superseded = () => S.currentElectricalData !== before || Boolean(S.pendingLoadKey);
+  let state = known;
+  try {
+    state ||= await lookAt(key);
+    if (!state) throw codedError('E8006', 'The local server does not answer');
+    const { data, entry } = await readNew(state, controller.signal);
+    if (!data?.cell || !Array.isArray(data.shapes) || !Array.isArray(data.instances)) throw codedError('E9003', 'Unsupported layout JSON: expected cell, shapes, and instances');
+    if (superseded()) return false;
+    let changed = { cells: [], layers: [] };
+    const comparing = function* comparing() { changed = yield* compareLayouts(before, data); };
+    if (!(await runBuildSliced(comparing(), S.loadGeneration)) || superseded()) return false;
+    const traced = Boolean(S.physicalTraceResult || S.physicalTraceController);
+    const generation = beginLayoutLoad(key);
+    let saved = null, done = false;
+    try {
+      done = await activateLayout(data, entry?.path || sourceName, generation, startedAt, {
+        quiet: true,
+        beforeCommit: async () => { await quiet(); saved = captureForReload(); },
+        afterLoaded: () => { restoreAfterReload(saved, traced); S.extensionHooks.layoutReloaded({ changed }); },
+      });
+    } finally { finishLayoutLoad(generation, key); }
+    if (!done) return false;
+    // The state asked for before reading: a change while reading is found by the next look.
+    const after = state.sourceChanged ? await lookAt(key) : state;
+    watched.known = after?.revision || state.revision;
+    watched.failed = '';
+    const cells = changed.cells.length;
+    show('reloaded', `reloaded ${clock()}`, `${cells ? `${cells} cell${cells === 1 ? '' : 's'} changed: ${changed.cells.slice(0, 8).join(', ')}${cells > 8 ? ', …' : ''}` : 'No shape changed'}. Click to reload again`);
+    return true;
+  } catch (error) {
+    watched.failed = stateId(state);
+    const { code, message } = errorDetails(error);
+    show('failed', 'reload failed', `${code ? `${code}: ` : ''}${message}. The layout on screen is the last one that could be read; click to try again`);
+    console.warn('Layout reload failed', error);
+    return false;
+  } finally {
+    watched.loading = false;
+    if (byId('reloadStatus')?.dataset.state === 'loading') show('idle');
+    schedule();
+  }
+}
+
+export function setReloadMode(next) {
+  mode = next;
+  schedule(0);
+}
+export function resumeLooking() { schedule(0); }
+
+export function bindReload() {
+  byId('reloadStatus')?.addEventListener('click', () => reloadLayout());
+  Object.assign(app, { noteLoadStart, noteLoaded, reloadLayout });
+}
+/** For tests and automation. */
+window.__VL3D_RELOAD = Object.freeze({ state: () => ({ ...watched, mode }), now: () => reloadLayout() });

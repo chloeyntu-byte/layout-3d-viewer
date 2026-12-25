@@ -18,3 +18,4 @@ import './bookmarks.js';
 import './rendering.js';
 import './screen-lod.js';
 import './base-cache.js';
+import './reload.js';

@@ -40,6 +40,7 @@ import { bindFindBox, closeFindResults, searchExtras } from './viewer/find.js';
 import { resetUxStateForLayout } from './viewer/ux-reset.js';
 import { applyRenderStyle, applyTheme } from './viewer/appearance.js';
 import { bindEvents, loadFileChosenDuringStartup } from './viewer/events.js';
+import { bindReload } from './viewer/reload.js';
 import { startOptions, startupOverrides } from './viewer/option-registry.js';
 import './viewer/options/index.js';
 import { buildViewOptionsPanel, showLowResourceNotice } from './viewer/panels/view-options.js';
@@ -122,6 +123,7 @@ async function main() {
   syncNavigationControls();
   restoreRememberedSettings();
   bindEvents();
+  bindReload();
   // View options: build the panel (adopting the existing controls), then turn the enabled ones on.
   buildViewOptionsPanel();
   const viewOptionStart = startupOverrides({ params, gl: renderer.getContext() });

@@ -121,7 +121,7 @@ async function fetchLayoutOnPage(entry, signal) {
   }
 }
 
-async function prepareSelectedLayout(record, refresh, generation, signal) {
+export async function prepareSelectedLayout(record, refresh, generation, signal) {
   if (!record) throw codedError('E2015', 'Select a layout cell');
   if (record.entry && record.cacheState === 'ready' && !refresh) return record.entry;
   if (record.sourceType !== 'oa') {
@@ -259,7 +259,10 @@ function* copyInputRecords(records, target) {
   }
 }
 
-export async function activateLayout(rawData, sourceName, generation, startedAt) {
+// `options` (a reload of the layout on screen, viewer/reload.js): { quiet } keeps the scene in view
+// instead of the loading card, { beforeCommit } is awaited right before the scene is swapped and
+// { afterLoaded } runs right after it, before the first frame of the new scene.
+export async function activateLayout(rawData, sourceName, generation, startedAt, options = {}) {
   if (Object.hasOwn(rawData || {}, 'units') && (typeof rawData.units !== 'string' || !['um', 'µm', 'μm'].includes(rawData.units.trim().toLowerCase()))) {
     throw codedError('E4003', "Viewer geometry requires micrometre units (um, µm or μm). Convert all XY coordinates, widths, extensions, bounding boxes and pin/instance geometry consistently; changing only the units label is insufficient. The current layout is kept.");
   }
@@ -293,7 +296,7 @@ export async function activateLayout(rawData, sourceName, generation, startedAt)
     const collectIndex = function* collectIndex() { index = yield* indexSteps; };
     if (!(await runBuildSliced(collectIndex(), generation, `${normalized.cell} · `))) return false;
     phase('indexMs');
-    showLoading(`Building GPU batches for ${normalized.cell}`);
+    if (!options.quiet) showLoading(`Building GPU batches for ${normalized.cell}`);
     await new Promise((resolve) => requestAnimationFrame(resolve));
     if (generation !== S.loadGeneration) return false;
     phaseAt = performance.now();
@@ -305,6 +308,7 @@ export async function activateLayout(rawData, sourceName, generation, startedAt)
     const physical = physicalMode();
     if (!(await runBuildSliced(prepareConnectorRecords(plan, viaGrid, physical), generation, `${normalized.cell} · `))) return false;
     phase('prepareConnectorMs');
+    if (options.beforeCommit) await options.beforeCommit();
     if (generation !== S.loadGeneration) return false;
 
     // ---- commit: swap the scene in one synchronous step ----
@@ -390,6 +394,7 @@ export async function activateLayout(rawData, sourceName, generation, startedAt)
     window.__VL3D_APP_BOOTING = false;
     setPhysicalTraceStatus(physicalMode() ? 'Select a pin to trace connected geometry.' : 'Named nets follow exported electrical metadata.');
     S.extensionHooks.layoutLoaded(); // extension-host hook: 'layout:loaded'
+    if (options.afterLoaded) options.afterLoaded(); else app.noteLoaded();
     requestRender();
     return true;
   } finally {

@@ -65,6 +65,7 @@ export function beginLayoutLoad(key = '') {
   S.prepareController = null;
   S.loadController = null;
   S.pendingLoadKey = key;
+  app.noteLoadStart(key);
   syncLoadControls();
   requestRender();
   return S.loadGeneration;
@@ -526,6 +527,30 @@ function cancelImportOperation() {
   fetch(new URL(`../../api/operations/${encodeURIComponent(id)}`, SRC_URL), { method: 'DELETE' }).catch(() => {});
 }
 
+// Follows an import running on the server (its operation as returned by the POST) to its result; null
+// when it was cancelled or `wanted()` turned false (the import is then cancelled too).
+export async function waitForImport(state, wanted, onProgress = null) {
+  const operationId = state.operationId || '';
+  const drop = () => { if (operationId) fetch(new URL(`../../api/operations/${encodeURIComponent(operationId)}`, SRC_URL), { method: 'DELETE' }).catch(() => {}); return null; };
+  if (!wanted()) return drop();
+  S.pendingImportOperation = operationId;
+  const deadline = Date.now() + 600000;
+  while (operationId && !['succeeded', 'failed', 'cancelled'].includes(state.state)) {
+    if (!wanted()) return null;
+    if (Date.now() > deadline) { cancelImportOperation(); throw codedError('E6005', 'Layout import timed out and was canceled. Check the source or choose a smaller top cell.'); }
+    const poll = await fetch(new URL(`../../api/operations/${encodeURIComponent(operationId)}`, SRC_URL), { cache: 'no-store' });
+    state = await poll.json().catch(() => ({}));
+    if (!wanted()) return null;
+    if (!poll.ok) throw responseError(state, 'Layout import status is unavailable');
+    if (state.progress) onProgress?.(state.progress.message || state.progress.phase || 'Importing layout…');
+    if (!['succeeded', 'failed', 'cancelled'].includes(state.state)) await new Promise((resolve) => setTimeout(resolve, 250));
+  }
+  if (S.pendingImportOperation === operationId) S.pendingImportOperation = '';
+  if (state.state === 'failed') throw responseError(state, 'Layout import failed');
+  if (state.state === 'cancelled') return null;
+  return state.result || state;
+}
+
 async function loadServerFile() {
   const path = byId('streamPathInput').value.trim();
   if (!path.startsWith('/')) { showLoadIssue(codedError('E6001', 'Enter an absolute file path on the machine running VL3D.')); return false; }
@@ -548,29 +573,10 @@ async function loadServerFile() {
     const response = await fetch(new URL('../../api/streams/import', SRC_URL), {
       method: 'POST', headers: { 'content-type': 'application/json', prefer: 'respond-async' }, body: JSON.stringify(payload),
     });
-    let state = await response.json().catch(() => ({}));
+    const state = await response.json().catch(() => ({}));
     if (!response.ok) throw responseError(state, `Layout import failed (${response.status})`);
-    const operationId = state.operationId || '';
-    if (generation !== S.loadGeneration) {
-      if (operationId) fetch(new URL(`../../api/operations/${encodeURIComponent(operationId)}`, SRC_URL), { method: 'DELETE' }).catch(() => {});
-      return false;
-    }
-    S.pendingImportOperation = operationId;
-    const deadline = Date.now() + 600000;
-    while (operationId && !['succeeded', 'failed', 'cancelled'].includes(state.state)) {
-      if (generation !== S.loadGeneration) return false;
-      if (Date.now() > deadline) { cancelImportOperation(); throw codedError('E6005', 'Layout import timed out and was canceled. Check the source or choose a smaller top cell.'); }
-      const poll = await fetch(new URL(`../../api/operations/${encodeURIComponent(operationId)}`, SRC_URL), { cache: 'no-store' });
-      state = await poll.json().catch(() => ({}));
-      if (generation !== S.loadGeneration) return false;
-      if (!poll.ok) throw responseError(state, 'Layout import status is unavailable');
-      if (state.progress) showLoading(state.progress.message || state.progress.phase || 'Importing layout…');
-      if (!['succeeded', 'failed', 'cancelled'].includes(state.state)) await new Promise((resolve) => setTimeout(resolve, 250));
-    }
-    if (S.pendingImportOperation === operationId) S.pendingImportOperation = '';
-    if (state.state === 'failed') throw responseError(state, 'Layout import failed');
-    if (state.state === 'cancelled') return false;
-    const result = state.result || state;
+    const result = await waitForImport(state, () => generation === S.loadGeneration, (message) => showLoading(message));
+    if (!result) return false;
     if (!result.entry?.path) throw codedError('E9003', 'Layout importer returned no layout entry');
     const controller = new AbortController(); S.loadController = controller;
     const data = await app.fetchLayout(result.entry, controller.signal);

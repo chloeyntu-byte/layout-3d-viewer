@@ -64,6 +64,7 @@ import {
 import { errorPayload, getErrorDefinition } from './error_catalog.mjs';
 import { TraceService, TRACE_REQUEST_MAX_BYTES } from './trace_service.mjs';
 import { createExtensionRegistry } from './plugins.mjs';
+import { LayoutWatch, fileState, importStateFile } from './layout_watch.mjs';
 
 const RAW_MAX_BYTES = 256 * 1024 * 1024;
 const JSON_MAX_BYTES = 384 * 1024 * 1024;
@@ -1564,6 +1565,13 @@ async function applyPinAnnotations(source, stagedSidecar, outputPath, temporaryR
   renameSync(publishGzip, `${outputPath}.gz`);
 }
 
+// A profile picked from the profile directories is an input file too, known only after the import.
+function rememberStreamImport(entry, body, files, signature, fromDirectories) {
+  const profile = fromDirectories ? profileSourceFile(String(entry.technology?.profile || '')) : null;
+  const inputs = profile ? [...files, profile] : files;
+  layoutWatch.remember(layoutKey(entry.library, entry.cell, entry.view || 'layout'), body, inputs, profile ? fileState(inputs).signature : signature);
+}
+
 async function importStreamLayout(body, operation = null) {
   if (!pythonExecutable) throw codedError(503, 'E6007', 'Python 3 is required for stream import');
   if (activeStreamImport) {
@@ -1627,6 +1635,10 @@ async function importStreamLayout(body, operation = null) {
     );
     const pdkProfileDirectories = (pdkProfilePath || layerMapPath) ? []
       : copyPdkProfileDirectoriesToStage(effectivePdkProfileDirs, temporaryRoot, owner);
+    // What this import is made from, as it is now: GET /api/layouts/watch compares with it later.
+    const inputFiles = [source.path, annotationSource?.path, hasRequestLayerMap ? body.layerMapPath : startupStreamLayerMap, effectivePdkProfilePath]
+      .filter((path) => typeof path === 'string' && isAbsolute(path));
+    const inputState = fileState(inputFiles).signature;
     const outputPath = join(temporaryRoot, 'layout.json');
     const importerArgs = [
       join(root, 'tools', 'import_stream_layout.py'),
@@ -1686,6 +1698,7 @@ async function importStreamLayout(body, operation = null) {
       assertAnnotationSource(annotationSource);
       return publishStreamStage(stage);
     });
+    rememberStreamImport(entry, body, inputFiles, inputState, pdkProfileDirectories.length > 0);
     return {
       cached: false,
       entry,
@@ -2124,6 +2137,40 @@ async function handlePluginManager(req, res) {
   }
 }
 
+const layoutWatch = new LayoutWatch({
+  servedFile: layoutSourceFile,
+  entryOf: (key) => strictPublicManifest().cells.find((entry) => layoutKey(entry.library || '', entry.cell || '', entry.view || 'layout') === key) || null,
+  oaFiles: async (entry, sessionId) => {
+    const libraries = sessionId ? new Map(librarySessions.get(sessionId).libraries) : opts.enableOa ? (await currentCatalog()).libraries : new Map();
+    const views = Array.isArray(entry.sourceViews) ? entry.sourceViews : [{ library: entry.library, cell: entry.cell, view: entry.view }];
+    return views.slice(0, 512).map((view) => (libraries.get(view.library) ? resolveOaViewSource(libraries.get(view.library), view.cell, view.view)?.oaPath : null)).filter(Boolean);
+  },
+  stateFile: importStateFile(stateRoot),
+});
+
+// Reload support: has the file behind an opened layout changed, and import a changed stream file again.
+async function handleReloadApi(req, res, pathname, search) {
+  if (pathname === '/api/layouts/watch' && req.method === 'GET') {
+    const query = new URLSearchParams(search || '');
+    const key = query.get('key') || '';
+    const state = key ? await layoutWatch.state(key, query.get('session') || '') : null;
+    if (!state) sendApiError(res, 404, new Error(`No server-side layout file is known for ${key || 'an empty key'}`), 'E8006');
+    else sendJson(res, 200, state);
+    return true;
+  }
+  if (pathname === '/api/layouts/reimport' && req.method === 'POST') {
+    try {
+      const { key } = await readJsonBody(req);
+      const record = layoutWatch.importOf(String(key || ''));
+      if (!record) throw codedError(404, 'E8006', `The server does not know how ${key || 'this layout'} was imported; open the file again`);
+      const operation = createOperation('stream-import', (current) => importStreamLayout(record.body, current));
+      sendJson(res, 202, publicOperation(operation), { location: `/api/operations/${operation.id}` });
+    } catch (error) { sendApiError(res, error.status || 500, error, 'E6004'); }
+    return true;
+  }
+  return false;
+}
+
 async function handleExtensionApi(req, res, pathname, search) {
   if (pathname === '/api/profiles/source' && req.method === 'GET') {
     const id = new URLSearchParams(search || '').get('id') || '';
@@ -2173,6 +2220,7 @@ async function handleApi(req, res, pathname, search = '') {
     return true;
   }
   if (await handleExtensionApi(req, res, pathname, search)) return true;
+  if (await handleReloadApi(req, res, pathname, search)) return true;
   if (pathname === '/api/guides/pin-annotation' && req.method === 'GET') {
     try {
       const bytes = regularFileBuffer(join(root, 'docs/PIN_ANNOTATION.md'), 1024 * 1024, 'public pin annotation guide');
