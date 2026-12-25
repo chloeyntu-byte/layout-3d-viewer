@@ -1629,7 +1629,7 @@ body.demo-mode .topbar, body.demo-mode .statusbar { width: auto; inset: auto; tr
 .pin-annotation small { display: block; font-size: 10px; color: var(--muted); }
 
 /* ---- unified find box ---- */
-.find-box { position: relative; display: flex; align-items: center; min-width: 260px; flex: 0 1 340px; }
+.find-box { position: relative; display: flex; align-items: center; min-width: 150px; max-width: 340px; flex: 1 1 150px; }
 .find-box .search-icon { position: absolute; left: 10px; pointer-events: none; }
 .find-box input { width: 100%; height: 34px; padding: 0 12px 0 30px; border-radius: 8px; border: 1.5px solid var(--accent, #ec5aa5); background: var(--surface); color: var(--text); font-size: 13px; }
 .find-box input:focus { outline: none; box-shadow: 0 0 0 3px color-mix(in srgb, var(--accent, #ec5aa5) 35%, transparent); }
@@ -1907,3 +1907,22 @@ body[data-vl3d-style="studio"] .tech-panel { box-shadow: none; }
 .vl3d-excitation-dialog:has(th:nth-child(6)) { width: min(860px, calc(100vw - 32px)); }
 .vl3d-excitation-scroll { max-height: min(52vh, 420px); overflow: auto; }
 .vl3d-excitation-scroll th { position: sticky; top: 0; background: var(--surface); }
+
+/* ---- toolbar in one row from 1280 px: the find box takes what the groups leave ---- */
+.view-toolbar > .toolbar-cluster { flex: none; }
+.vl3d-modes-button { display: inline-flex; align-items: center; gap: 6px; max-width: 240px; }
+.vl3d-modes-button > span { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.vl3d-modes-button::after { content: ""; flex: none; width: 6px; height: 6px; margin: -3px 1px 0 0; border: solid currentColor; border-width: 0 1.5px 1.5px 0; transform: rotate(45deg); }
+@media (max-width: 1800px) { .navigation-short-help { display: none; } }
+@media (max-width: 1500px) {
+  .view-toolbar { gap: 7px 8px; }
+  .view-toolbar .toolbar-cluster button { min-width: 32px; padding: 0 6px; }
+  .view-toolbar .toggle { padding: 0 6px; }
+  .vl3d-modes-button { max-width: 180px; }
+}
+@media (max-width: 900px) { .view-toolbar > .toolbar-cluster { flex: 0 1 auto; } }
+
+/* Technology: placeholder layer heights, with the way out next to them. */
+.tech-heights { display: flex; align-items: center; justify-content: space-between; gap: 14px; }
+.tech-heights p { margin: 0; }
+.tech-heights .vl3d-kit-btn { flex: none; }

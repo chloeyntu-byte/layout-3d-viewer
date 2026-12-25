@@ -20,6 +20,41 @@ export function normalizeColumn(column) {
 export const defaultHidden = (columns) => new Set(columns.filter((column) => column.hidden).map((column) => column.key));
 export const visibleColumns = (columns, hidden) => columns.filter((column) => column.fixed || !hidden.has(column.key));
 
+export const MIN_COLUMN_WIDTH = 36;
+const NARROW = 480; // below this, columns without a priority give way too
+/**
+ * Columns that do not fit `available` pixels, as a Set of keys. Those with a `priority` go first, the highest
+ * number before lower ones; in a narrow container (a side panel) the others follow from the right. Kept in any
+ * case: fixed columns, the sorted one, those the user asked for, and at least two.
+ */
+export function crowdedOut(columns, available, { widthOf = (column) => column.width, keep = new Set(), sortKey = null } = {}) {
+  const out = new Set();
+  let total = columns.reduce((sum, column) => sum + widthOf(column), 0);
+  const candidates = columns.map((column, position) => ({ column, position }))
+    .filter(({ column }) => !column.fixed && column.key !== sortKey && !keep.has(column.key) && (column.priority != null || (available < NARROW && column.kind !== 'status')))
+    .sort((a, b) => (b.column.priority ?? -1) - (a.column.priority ?? -1) || b.position - a.position);
+  for (const { column } of candidates) {
+    if (total <= available || columns.length - out.size <= 2) break;
+    out.add(column.key);
+    total -= widthOf(column);
+  }
+  return out;
+}
+
+/** Where a menu of `size` goes next to its button (`owner` rectangle), inside the window: below, else above. */
+export function placeMenu(owner, size, view, gap = 4, margin = 8) {
+  const below = view.height - margin - owner.bottom - gap;
+  const above = owner.top - gap - margin;
+  const down = size.height <= below || below >= above;
+  const maxHeight = Math.max(80, down ? below : above);
+  const height = Math.min(size.height, maxHeight);
+  return {
+    left: Math.max(margin, Math.min(owner.right - size.width, view.width - margin - size.width)),
+    top: down ? owner.bottom + gap : owner.top - gap - height,
+    maxHeight,
+  };
+}
+
 /** Header click: numbers start descending, text ascending; the second click flips, the third restores the default. */
 export function nextSort(current, column, defaultSort = null) {
   if (column.sortable === false) return current;

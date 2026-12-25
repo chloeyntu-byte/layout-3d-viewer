@@ -1,6 +1,6 @@
 {
   "name": "layout-3d-viewer",
-  "version": "1.2.0",
+  "version": "1.3.0",
   "description": "3D engine for IC layouts (JSON, GDSII, OASIS and optionally Virtuoso OA) with a plugin platform for analysis.",
   "type": "module",
   "bin": {
@@ -119,6 +119,8 @@
     "examples/plugins/field-points/vl3d-extension.json",
     "examples/plugins/field-points/web/*.js",
     "public/src/passives-legacy.js",
+    "public/src/passives-migration.js",
+    "tools/user_data.mjs",
     "tests/fixtures/*.json",
     "tests/fixtures/*.py"
   ],
@@ -135,7 +137,7 @@
     "serve": "node tools/server.mjs --root . --host 127.0.0.1 --port 5177 --enable-oa",
     "test": "npm run test:fast",
     "test:fast": "npm run test:node && npm run test:python",
-    "test:node": "node tools/test_runtime_paths.mjs && node tools/test_library_sessions.mjs && node tools/test_doctor.mjs && node tools/test_server_runtime.mjs && node tests/backend/test_native_backend.mjs && node tests/backend/test_model.mjs && node tests/backend/test_geometry.mjs && node tests/backend/test_search_index.mjs && node tests/backend/test_view_math.mjs && node tests/backend/test_view_options.mjs && node tests/backend/test_base_cache.mjs && node tests/backend/test_layout_watch.mjs && node tests/backend/test_section_ruler.mjs && node tools/test_release.mjs && node tests/backend/test_physical_trace_api.mjs && node tests/backend/test_trace_client.mjs && node tests/backend/test_pin_annotations_api.mjs && node tests/backend/test_layer_stack.mjs && node tests/backend/test_extension_host.mjs && node tests/backend/test_extension_server.mjs && node tests/backend/test_plugins.mjs && node tests/backend/test_kit.mjs && node tests/backend/test_passives.mjs && node tests/backend/test_tech.mjs",
+    "test:node": "node tools/test_runtime_paths.mjs && node tools/test_library_sessions.mjs && node tools/test_doctor.mjs && node tools/test_server_runtime.mjs && node tests/backend/test_native_backend.mjs && node tests/backend/test_model.mjs && node tests/backend/test_geometry.mjs && node tests/backend/test_search_index.mjs && node tests/backend/test_view_math.mjs && node tests/backend/test_view_options.mjs && node tests/backend/test_base_cache.mjs && node tests/backend/test_layout_watch.mjs && node tests/backend/test_section_ruler.mjs && node tools/test_release.mjs && node tests/backend/test_physical_trace_api.mjs && node tests/backend/test_trace_client.mjs && node tests/backend/test_pin_annotations_api.mjs && node tests/backend/test_layer_stack.mjs && node tests/backend/test_extension_host.mjs && node tests/backend/test_extension_server.mjs && node tests/backend/test_plugins.mjs && node tests/backend/test_kit.mjs && node tests/backend/test_passives.mjs && node tests/backend/test_tech.mjs && node tests/backend/test_user_store.mjs",
     "test:python": "npm run test:native && npm run test:pdk && npm run test:stream:preflight && python3 tests/backend/test_stream_import_gdstk.py && python3 tests/backend/test_layer_recognition.py && python3 tests/backend/test_trace_rules.py && python3 tests/backend/test_trace_metadata.py && python3 tests/backend/test_pin_annotations.py && python3 tests/backend/test_technology_layers.py && python3 tests/backend/test_profile_registry.py && python3 tests/backend/test_profile_electrical.py",
     "test:native": "python3 -m unittest discover -s tests/native -p 'test_*.py' && python3 -m unittest tests.test_ui_smoke",
     "test:pdk": "python3 tools/test_pdk_compat.py",
@@ -151,6 +153,7 @@
     "test:ux:browser": "node tests/backend/test_viewer_ux_browser.mjs",
     "test:extensions:browser": "node tests/backend/test_extension_api_browser.mjs",
     "test:plugins:browser": "node tests/backend/test_plugins_browser.mjs",
+    "test:interface:browser": "node tests/backend/test_interface_browser.mjs",
     "test:moved:browser": "node tests/backend/test_moved_modes_browser.mjs",
     "test:lod:browser": "node tests/backend/test_lod_ruler_browser.mjs",
     "test:cache:browser": "node tests/backend/test_base_cache_browser.mjs",

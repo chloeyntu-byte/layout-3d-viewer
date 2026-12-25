@@ -18,6 +18,8 @@ import { createDock, createModeSwitcher, openExcitationDialog } from './extensio
 import { combineOpacity, createArrows, createPointCloud } from './extension-primitives.js';
 import { createKit } from './kit/index.js';
 import { createLegacyPassives } from './passives-legacy.js';
+import { createUserStore } from './viewer/user-store.js';
+import { emFieldLeftovers } from './passives-migration.js';
 import { createPassivesService } from './viewer/passives.js'; // engine-services
 import { createTechService } from './viewer/tech.js'; // engine-services
 
@@ -1628,7 +1630,7 @@ async function applyPluginPayload(payload) {
   const usable = (entry) => entry?.id && typeof entry.entry === 'string' && entry.entry.startsWith('/ext/');
   const next = (Array.isArray(payload?.extensions) ? payload.extensions : []).filter(usable);
   const signature = JSON.stringify([next, payload?.rejected]);
-  const enabled = new Set(next.filter((entry) => entry.enabled !== false).map((entry) => entry.id));
+  const enabled = new Set(next.filter((entry) => entry.enabled !== false && !entry.incompatible).map((entry) => entry.id));
   // Gone, switched off, or declared differently since the last look (after a rescan): unload.
   const declaration = (entry) => JSON.stringify([entry.entry, entry.name, entry.version, entry.activation, entry.modes, entry.provides, entry.hasBackend, entry.backend?.service]);
   const changedEntries = new Set();
@@ -1687,7 +1689,7 @@ function pluginList() {
     ...pluginEntries.map((entry) => ({
       id: entry.id, name: entry.name || entry.id, description: entry.description || '', version: entry.version || '', enabled: entry.enabled !== false, builtin: false,
       modes: modesOf(entry.id, entry.modes), backend: entry.backend ? { ...entry.backend } : null, installed: entry.plugin === true,
-      hasSettings: entry.settings === true || settingsPages.has(entry.id), directory: entry.directory || '', source: entry.source || '', ...common(entry.id),
+      hasSettings: entry.settings === true || settingsPages.has(entry.id), directory: entry.directory || '', source: entry.source || '', ...common(entry.id), ...(entry.incompatible ? { incompatible: entry.incompatible } : {}),
     })),
     ...builtinPlugins.map((entry) => ({
       id: entry.id, name: entry.name, description: entry.modes?.[0]?.description || '', version: '', enabled: true, builtin: true,
@@ -1813,7 +1815,7 @@ function modeList() {
     .map((entry) => {
       const availability = modeAvailability(entry);
       return {
-        id: entry.id, title: entry.title, description: entry.description, available: availability.available,
+        id: entry.id, title: entry.title, ...(entry.shortLabel ? { shortLabel: entry.shortLabel } : {}), description: entry.description, available: availability.available,
         ...(availability.reason ? { reason: availability.reason } : {}), active: activeMode?.id === entry.id, extension: entry.extension,
         plugin: (lazyExtensions.get(entry.extension) || extensions.get(entry.extension))?.descriptor?.name || entry.extension,
       };
@@ -1850,6 +1852,7 @@ function modeSpec(spec, extensionId, declared) {
   return {
     id, extension: extensionId, declared,
     title: String(spec.title || id).slice(0, 120),
+    shortLabel: spec.shortLabel ? String(spec.shortLabel).slice(0, 24) : '',
     description: spec.description ? String(spec.description).slice(0, 300) : '',
     order: Number.isFinite(Number(spec.order)) ? Number(spec.order) : 100,
     requires: normalizeRequires(spec.requires),
@@ -1866,7 +1869,7 @@ function registerMode(owner, spec = {}) {
     throw codedError('E9003', `Mode id ${entry.id} is already registered by ${existing.extension || 'window.VL3D'}`);
   }
   // A lazily declared mode keeps the manifest's title/order unless the module gives its own.
-  const merged = existing ? { ...existing, ...entry, title: spec.title ? entry.title : existing.title,
+  const merged = existing ? { ...existing, ...entry, title: spec.title ? entry.title : existing.title, shortLabel: entry.shortLabel || existing.shortLabel,
     description: spec.description ? entry.description : existing.description, order: spec.order != null ? entry.order : existing.order,
     requires: spec.requires ? entry.requires : existing.requires, declared: true } : entry;
   merged.impl = { activate: spec.activate, deactivate: typeof spec.deactivate === 'function' ? spec.deactivate : () => {} };
@@ -1945,6 +1948,7 @@ function activateMode(id, params = {}) {
         throw codedError('E8011', `Extension ${entry?.extension || '?'} did not register mode ${id}`);
       }
     }
+    if (layoutPresent && bootFinished) await Promise.race([userDataReady, new Promise((resolveWait) => setTimeout(resolveWait, 1500))]); // the user's technology and passives
     const availability = modeAvailability(entry);
     if (!availability.available) throw codedError('E9003', `${entry.title} is not available: ${availability.reason}`);
     const previous = deactivateModeNow();
@@ -2078,8 +2082,8 @@ function maybeDeepLink() {
   if (!modeEntries.has(request.id)) {
     if (!request.moved) { showToast(`Unknown analysis mode in the URL: ${request.id}`, { kind: 'warn' }); return; }
     const { title, plugin } = request.moved;
-    const off = pluginEntries.some((entry) => entry.enabled === false && entry.modes?.some((mode) => mode.id === request.id));
-    showToast(off ? `${title} is in the ${plugin} plugin, which is switched off.` : `${title} moved to the ${plugin} plugin.`,
+    const off = pluginEntries.some((entry) => (entry.enabled === false || entry.incompatible) && entry.modes?.some((mode) => mode.id === request.id));
+    showToast(off ? `${title} is in the ${plugin} plugin, which is not running.` : `${title} moved to the ${plugin} plugin.`,
       { kind: 'info', ms: 15000, action: { label: off ? 'Manage plugins…' : 'How to install', run: () => openPluginManager({ help: true }) } });
     return;
   }
@@ -2119,6 +2123,7 @@ function onLayoutLoaded() {
   stackCache = null;
   lastSelection = null;
   labelsDirty = true;
+  syncUserData();
   emit('layout:loaded', () => ({ info: layoutInfo() }));
   if (listenerCount('selection:changed')) selectionChanged();
   renderSelectionActions();
@@ -2336,35 +2341,55 @@ export const internals = Object.freeze({
 
 // ---- engine-services: api.passives and api.tech -----------------------------------------------------------
 // Shared by every extension (not namespaced by owner). Both are inert until their first call. Settings live in
-// localStorage under vl3d.<service>.<key>, with an in-memory copy when the browser refuses to store them.
-function serviceStorage(service) {
-  const memory = new Map();
-  const name = (key) => `vl3d.${service}.${key}`;
-  return {
-    get(key) {
-      if (memory.has(key)) return memory.get(key);
-      try { return JSON.parse(globalScope.localStorage?.getItem(name(key)) ?? 'null'); } catch { return null; }
-    },
-    set(key, value) {
-      memory.delete(key);
-      try {
-        if (value === undefined) globalScope.localStorage.removeItem(name(key));
-        else globalScope.localStorage.setItem(name(key), JSON.stringify(value));
-      } catch { memory.set(key, value ?? null); }
-    },
-  };
-}
+// localStorage under vl3d.<service>.<key> and on the local server (viewer/user-store.js).
+let storeWarned = false;
+const userStore = createUserStore({
+  local: () => globalScope.localStorage,
+  async request(method, body) {
+    const response = await fetch(new URL('../../api/user-data', import.meta.url), { method, headers: { 'content-type': 'application/json' }, body: JSON.stringify(body), keepalive: method === 'PUT' });
+    const payload = await response.json().catch(() => null);
+    if (!response.ok) throw codedError(payload?.error?.code || 'E8010', payload?.error?.message || `Settings request failed (${response.status})`);
+    return payload;
+  },
+  onError(error) {
+    warn('settings could not be kept on the server', error);
+    if (!storeWarned) { storeWarned = true; showToast(`Technology and passive settings stay in this browser only: ${error.message}`, { kind: 'warn', ms: 9000 }); }
+  },
+});
+if (hasDocument) globalScope.addEventListener?.('pagehide', () => userStore.flush());
 
+// The open layout's settings from the server, and once per layout what the former field view had stored. Modes
+// wait for it (briefly), so that their first result already uses the user's values.
+let userDataReady = Promise.resolve();
+function syncUserData() {
+  const key = layoutInfo()?.key;
+  if (!key) return;
+  const run = async () => {
+    await bootDone;
+    if (layoutInfo()?.key !== key) return;
+    if (serverReachable) {
+      const technology = techService.technologyId();
+      const changed = await userStore.pull([{ kind: 'tech', key: technology }, { kind: 'passives', key: `user:${key}` }, { kind: 'passives', key: 'patterns' }]);
+      if (layoutInfo()?.key !== key) return;
+      if (changed.some((entry) => entry.kind === 'tech')) techService.reload();
+      if (changed.some((entry) => entry.kind === 'passives')) passivesService.reload();
+    }
+    const { carried, lost } = emFieldLeftovers(globalScope.localStorage, key, passivesService.api);
+    if (carried) showToast(`${carried} coil ${carried === 1 ? 'mark' : 'marks'} of the former field view moved to Inspector → Passives.`, { ms: 9000 });
+    if (lost) showToast(`${lost} coil ${lost === 1 ? 'mark' : 'marks'} of the former field view no longer ${lost === 1 ? 'fits' : 'fit'} this layout. Mark ${lost === 1 ? 'it' : 'them'} again under Inspector → Passives.`, { kind: 'warn', ms: 12000 });
+  };
+  userDataReady = run().catch((error) => warn('user settings', error));
+}
 const passivesService = createPassivesService({
   layoutKey: () => layoutInfo()?.key || '', data: viewData, index: layoutIndex, layers: stackLayers,
   pins: () => (layoutIndex()?.pins || []).map(pinRecord), extras: () => viewData()?.technology?.electricalExtras || null,
-  storage: serviceStorage('passives'), emit,
+  storage: userStore.storage('passives'), emit,
 });
 // Until plugins have moved to api.passives, services.get('passives') answers in the old shape.
 const legacyPassives = createLegacyPassives(passivesService.api, () => console.warn("[VL3D extensions] services.get('passives') is deprecated: use api.passives"));
 const techService = createTechService({
   data: viewData, index: layoutIndex, layers: stackLayers, dielectrics: () => normalizedDielectrics(viewData()?.technology),
-  substrate: () => normalizedSubstrate(viewData()?.technology), storage: serviceStorage('tech'), emit,
+  substrate: () => normalizedSubstrate(viewData()?.technology), storage: userStore.storage('tech'), emit,
   subscribe: (type, handler) => subscribe('', type, handler),
 });
 

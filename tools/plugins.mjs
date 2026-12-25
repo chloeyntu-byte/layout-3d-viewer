@@ -160,7 +160,7 @@ export async function runPluginsCommand(registry, { action = 'list', target: id 
     // Every enabled backend is started once and stopped again: the check that matters for "does it work".
     const started = new Set();
     for (const extension of registry.extensions.values()) {
-      if (!extension.enabled || !extension.backend) continue;
+      if (!extension.enabled || extension.incompatible || !extension.backend) continue;
       const key = extension.backend.service || extension.id;
       if (started.has(key)) continue;
       started.add(key);
@@ -183,13 +183,14 @@ export async function runPluginsCommand(registry, { action = 'list', target: id 
   }
   const list = registry.managerList();
   if (json) { line(JSON.stringify({ command: 'plugins list', ...list }, null, 2)); return 0; }
-  const rows = list.extensions.map((entry) => [entry.id, entry.version, entry.enabled ? 'enabled' : 'disabled',
+  const rows = list.extensions.map((entry) => [entry.id, entry.version, !entry.enabled ? 'disabled' : entry.incompatible ? 'incompatible' : 'enabled',
     entry.modes.map((mode) => mode.id).join(', ') || '-', entry.backend ? entry.backend.service || 'own backend' : '-', sourceText(entry.source), entry.directory]);
   if (rows.length) {
     const table = [['ID', 'VERSION', 'STATE', 'MODES', 'BACKEND', 'FROM', 'DIRECTORY'], ...rows];
     const widths = table[0].map((_, column) => Math.max(...table.map((row) => row[column].length)));
     for (const row of table) line(row.map((cell, column) => (column === row.length - 1 ? cell : cell.padEnd(widths[column]))).join('  '));
   } else line('No plugins are installed.');
+  for (const entry of list.extensions) if (entry.incompatible) line(`${entry.id}: ${entry.incompatible}.`);
   for (const entry of list.rejected) line(`${entry.code}: ${entry.path || entry.source}: ${entry.message}`);
   for (const entry of list.shadowed) line(`Not used: ${entry.path} (${entry.by} has the same id)`);
   line();

@@ -66,10 +66,10 @@ export function openPluginDialog({ kit, list, details, manage, doctor, available
     const { backend } = plugin;
     const line = el('div', 'vl3d-plugin-backend');
     if (!backend) { line.append(el('p', '', 'Runs in the browser')); return line; }
-    const [text, kind] = !plugin.enabled ? ['Off', 'neutral'] : backend.external && backend.state === 'stopped' ? ['Not contacted yet', 'neutral'] : BACKEND_TEXT[backend.state] || [backend.state, 'neutral'];
+    const [text, kind] = !plugin.enabled ? ['Off', 'neutral'] : plugin.incompatible ? ['Not started', 'neutral'] : backend.external && backend.state === 'stopped' ? ['Not contacted yet', 'neutral'] : BACKEND_TEXT[backend.state] || [backend.state, 'neutral'];
     const sharing = backend.service ? list().filter((entry) => entry.enabled && entry.backend?.service === backend.service && entry.id !== plugin.id).map((entry) => entry.name) : [];
     line.append(badge(text, { kind }), el('p', '', backend.service ? `Service ${backend.service}${sharing.length ? `, shared with ${sharing.join(' and ')}` : ''}` : backend.external ? 'External backend' : 'Own backend'));
-    if (plugin.enabled && backend.state !== 'starting') {
+    if (plugin.enabled && !plugin.incompatible && backend.state !== 'starting') {
       const label = backend.external ? 'Test' : backend.state === 'ready' ? 'Restart' : 'Start now';
       const restart = button(label, { title: `${label} the backend${sharing.length ? ` (also used by ${sharing.join(' and ')})` : ''}`,
         onClick: () => { restart.disabled = true; act({ action: 'restart', id: plugin.id }, `Starting the backend of ${plugin.name}…`, () => `The backend of ${plugin.name} is running`); } });
@@ -85,6 +85,7 @@ export function openPluginDialog({ kit, list, details, manage, doctor, available
     const heading = el('div', 'vl3d-plugin-title');
     heading.append(el('h3', '', plugin.name));
     if (plugin.version) heading.append(el('span', 'vl3d-plugin-version', plugin.version));
+    if (plugin.enabled && plugin.incompatible) heading.append(badge('Incompatible', { kind: 'error' }));
     if (plugin.builtin) heading.append(badge('Built in'));
     else if (!plugin.installed) heading.append(badge('Mounted', { title: 'Mounted with --extension, VL3D_EXTENSIONS or the configuration: it is on again after a restart of the server' }));
     const side = el('div', 'vl3d-plugin-side');
@@ -94,7 +95,7 @@ export function openPluginDialog({ kit, list, details, manage, doctor, available
         act({ action: on ? 'enable' : 'disable', id: plugin.id }, `${on ? 'Enabling' : 'Disabling'} ${plugin.name}…`, () => `${plugin.name} is ${on ? 'enabled' : 'disabled'}`).then(() => body.querySelector(`[data-plugin="${CSS.escape(plugin.id)}"] .vl3d-switch`)?.focus());
       }));
     }
-    if (plugin.hasSettings && plugin.enabled) side.append(button('Settings', { icon: 'settings', onClick: () => showSettings(plugin) }));
+    if (plugin.hasSettings && plugin.enabled && !plugin.incompatible) side.append(button('Settings', { icon: 'settings', onClick: () => showSettings(plugin) }));
     const modes = plugin.modes.map((mode) => mode.title);
     row.append(heading, side);
     if (plugin.description) row.append(el('p', '', plugin.description));
@@ -107,7 +108,7 @@ export function openPluginDialog({ kit, list, details, manage, doctor, available
       place.title = plugin.directory;
       row.append(place);
     }
-    const problem = plugin.enabled ? plugin.error || (plugin.backend?.state === 'error' ? plugin.backend.detail : '') : '';
+    const problem = plugin.enabled ? plugin.incompatible || plugin.error || (plugin.backend?.state === 'error' ? plugin.backend.detail : '') : '';
     if (problem) {
       const box = el('div', 'vl3d-plugin-error', problem);
       if (plugin.backend?.output) { const output = el('pre', '', plugin.backend.output); output.tabIndex = 0; box.append(output); }

@@ -529,5 +529,5 @@ export function createPassivesService(host) {
     },
   });
 
-  return { api, clear, get active() { return Boolean(state) || Boolean(client.worker); } };
+  return { api, clear, reload: () => changed('sync'), get active() { return Boolean(state) || Boolean(client.worker); } };
 }

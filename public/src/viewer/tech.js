@@ -88,5 +88,11 @@ export function createTechService(host) {
       return (await panel).openTechPanel(api, host.subscribe, options);
     },
   });
-  return { api, clear() { cache = null; } };
+  return {
+    api,
+    clear() { cache = null; },
+    technologyId,
+    // The stored edits were replaced from outside (user-store.js).
+    reload() { cache = null; host.emit('tech:changed', { technologyId: technologyId(), source: 'sync' }); },
+  };
 }

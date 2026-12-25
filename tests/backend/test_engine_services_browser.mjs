@@ -41,7 +41,8 @@ const cells = [['EXAMPLE_LIB', 'RX_DEMO', 'circuit'], ['EXAMPLE_LIB', 'OCT_IND',
 writeFileSync(join(dataDirectory, 'manifest.json'), JSON.stringify({ schemaVersion: 2, cells }));
 
 const child = spawn(process.execPath, [join(root, 'tools/server.mjs'), '--root', root, '--host', '127.0.0.1', '--port', '0',
-  '--data-dir', dataDirectory, '--state-dir', join(directory, 'state')], { stdio: ['ignore', 'pipe', 'pipe'] });
+  '--data-dir', dataDirectory, '--state-dir', join(directory, 'state')],
+{ stdio: ['ignore', 'pipe', 'pipe'], env: { ...process.env, VL3D_CONFIG_DIR: join(directory, 'config'), XDG_DATA_HOME: join(directory, 'xdg') } });
 const pause = (ms) => new Promise((done) => setTimeout(done, ms));
 let output = '';
 let browser;

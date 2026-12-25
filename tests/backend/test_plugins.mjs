@@ -7,7 +7,7 @@ import { request } from 'node:http';
 import { tmpdir } from 'node:os';
 import { delimiter, dirname, join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { loadExtensionManifest } from '../../tools/extensions.mjs';
+import { VIEWER_VERSION, incompatibility, loadExtensionManifest } from '../../tools/extensions.mjs';
 import { createExtensionRegistry, pluginDirectories, pluginHome, scanPluginDirectory } from '../../tools/plugins.mjs';
 
 const root = resolve(dirname(fileURLToPath(import.meta.url)), '../..');
@@ -46,7 +46,7 @@ function plugin(base, name, manifest = {}) {
 const starts = join(directory, 'starts.log');
 const failFlag = join(directory, 'fail');
 const backend = { service: 'fake-core', command: [process.execPath, 'service.mjs', '--port', '{port}'], cwd: '{extensionDir}/..', env: { STARTS: starts, FAIL_FLAG: failFlag, PYTHONPATH: '{extensionDir}/..' } };
-const alpha = plugin(suite, 'alpha', { backend, activation: 'lazy', modes: [{ id: 'alpha-mode', title: 'Alpha' }], settings: true, description: 'First' });
+const alpha = plugin(suite, 'alpha', { backend, activation: 'lazy', modes: [{ id: 'alpha-mode', title: 'Alpha', shortLabel: 'A mode' }], settings: true, description: 'First' });
 plugin(suite, 'beta', { backend });
 plugin(suite, 'gamma');
 mkdirSync(join(suite, 'not-a-plugin'));
@@ -75,6 +75,12 @@ rmSync(join(suite, 'too-far'), { recursive: true });
 assert.equal(loaded.backend.healthPath, '/health', 'services default to /health');
 assert.throws(() => loadExtensionManifest(plugin(directory, 'badservice', { backend: { ...backend, service: 'a b' } })), /backend\.service/);
 assert.throws(() => loadExtensionManifest(plugin(directory, 'legacy-escape', { backend: { ...backend, service: undefined } })), /inside the extension/, 'without a service, cwd stays inside');
+
+// Plugins made for a newer viewer.
+assert.equal(incompatibility(undefined), '');
+for (const [wanted, viewer, ok] of [['1.3', '1.3.0', true], ['1.3.1', '1.3.0', false], ['1.2.9', '1.3.0', true], ['2', '1.9.9', false], ['1.3.0', '1.3.0-rc1', true], ['1.10', '1.9.0', false]]) assert.equal(incompatibility(wanted, viewer) === '', ok, `${wanted} on ${viewer}`);
+assert.throws(() => incompatibility('new'), /minViewerVersion/);
+assert.equal(loaded.modes[0].shortLabel, 'A mode');
 
 // ---- registry: state, one process, failures, reclaim ---------------------------------------------------------
 const development = plugin(join(directory, 'dev'), 'gamma', { version: '9.9.9' });
@@ -132,6 +138,14 @@ assert.deepEqual(registry.rejected.map((entry) => /not valid JSON|already declar
 assert.ok(registry.doctor().filter((entry) => entry.level === 'error').length >= 2);
 rmSync(join(suite, 'delta'), { recursive: true });
 rmSync(join(suite, 'broken'), { recursive: true });
+const future = plugin(suite, 'future', { backend, minViewerVersion: '99.0', activation: 'lazy', modes: [{ id: 'future-mode', title: 'Future' }] });
+await registry.rescan();
+const early = registry.publicList().extensions.find((entry) => entry.id === 'future');
+assert.equal(early.incompatible, `Needs Layout 3D Viewer 99.0.0 or newer; this is ${VIEWER_VERSION}`);
+assert.equal(early.enabled, true, 'the user\'s switch is a separate matter');
+assert.throws(() => registry.require('future'), /cannot run: Needs/);
+assert.match(registry.doctor().find((entry) => entry.id === 'future').message, /Needs Layout 3D Viewer/);
+rmSync(future, { recursive: true });
 const twin = plugin(suite, 'twin', { backend: { ...backend, env: { STARTS: starts, OTHER: '1' } } });
 await registry.rescan();
 assert.match(registry.doctor().find((entry) => entry.id === 'twin').message, /differently from alpha/);

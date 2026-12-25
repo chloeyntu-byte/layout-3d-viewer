@@ -6,7 +6,7 @@ export const TECH_SCHEMA = 'vl3d.tech.v1';
 export const DEFAULT_THICK_THRESHOLD_UM = 1;
 export const J_LIMITS = Object.freeze(['jAvgMaPerUm2', 'jRmsMaPerUm2', 'jPeakMaPerUm2']);
 export const CUT_LIMITS = Object.freeze(['iAvgMaPerCut', 'iRmsMaPerCut', 'iPeakMaPerCut']);
-const NUMBER_FIELDS = Object.freeze(['conductivitySPerM', 'sheetResistanceOhmSq', 'resistancePerCutOhm']);
+const NUMBER_FIELDS = Object.freeze(['thicknessUm', 'conductivitySPerM', 'sheetResistanceOhmSq', 'resistancePerCutOhm']);
 const LIMIT_FIELDS = Object.freeze([...J_LIMITS, ...CUT_LIMITS]);
 const LAYER_FIELDS = new Set(['material', 'thickClass', 'cutSizeUm', 'limits', ...NUMBER_FIELDS]);
 
@@ -55,6 +55,7 @@ const cutPair = (value) => {
   return pair.length === 2 && pair.every((side) => side != null) ? pair : null;
 };
 const tidy = (value) => Number(value.toPrecision(6));
+const tidyHeight = (value) => Number(value.toFixed(6));
 
 export function materialName(value) {
   return MATERIAL_NAMES[String(value ?? '').trim().toLowerCase()] || null;
@@ -83,6 +84,20 @@ function profileLimits(electrical, thicknessUm) {
   return limits;
 }
 
+// Heights after the user's thickness edits: a layer grows or shrinks upwards from its bottom face, and what lies
+// above moves along, so the gaps (the dielectric between the layers) stay as they were. Returns z -> new z.
+function heightMap(layers, thicknessOf) {
+  const steps = [];
+  for (const layer of layers) {
+    const bottom = Number(layer.zBottomUm); const top = Number(layer.zTopUm);
+    const change = thicknessOf(layer);
+    if (change != null && Number.isFinite(bottom) && Number.isFinite(top)) steps.push({ bottom, height: Math.max(0, top - bottom), delta: change - Math.max(0, top - bottom) });
+  }
+  if (!steps.length) return (z) => z;
+  const within = (z, step) => (step.height > 0 ? Math.min(1, Math.max(0, (z - step.bottom) / step.height)) : z > step.bottom ? 1 : 0);
+  return (z) => (Number.isFinite(Number(z)) ? tidyHeight(steps.reduce((sum, step) => sum + step.delta * within(Number(z), step), Number(z))) : z);
+}
+
 // Metal above (preferred) or below a via or contact, among `metals` ({ layer, … } sorted bottom to top).
 function metalNextTo(layer, metals) {
   const named = (name) => metals.find((entry) => upper(entry.name) === upper(name));
@@ -97,15 +112,22 @@ export function buildTechnology({ layers = [], edits = {}, dielectrics = [], sub
   let anyProfile = dielectrics.length > 0;
   const anyUser = edits.thickThresholdUm != null || Object.keys(edits.layers || {}).length > 0;
   const metals = [];
+  const editsOf = (layer) => edits.layers?.[upper(layer.name)] || {};
+  const EDITABLE = ['metal', 'poly', 'via', 'contact'];
+  const ownThickness = (layer) => (EDITABLE.includes(roleOf(layer)) ? positive(editsOf(layer).thicknessUm) : null);
+  const heightOf = heightMap(layers, ownThickness);
 
   const build = (layer) => {
     const role = roleOf(layer);
-    const own = edits.layers?.[upper(layer.name)] || {};
+    const own = editsOf(layer);
     const electrical = layer.electrical || {};
-    const thicknessUm = Number(layer.thicknessUm) || 0;
-    const sources = {};
+    const set = ownThickness(layer);
+    const thicknessUm = set ?? (Number(layer.thicknessUm) || 0);
+    const sources = EDITABLE.includes(role) ? { thicknessUm: set != null ? 'user' : layer.approximate === true ? 'assumed' : 'profile' } : {};
+    const zBottomUm = heightOf(layer.zBottomUm);
     const record = {
-      name: layer.name, role, zBottomUm: layer.zBottomUm, zTopUm: layer.zTopUm, thicknessUm, approximate: layer.approximate === true,
+      name: layer.name, role, zBottomUm, zTopUm: set != null || zBottomUm !== layer.zBottomUm ? tidyHeight(zBottomUm + thicknessUm) : layer.zTopUm, thicknessUm,
+      approximate: layer.approximate === true && set == null,
       ...(layer.lowerLayer ? { lowerLayer: layer.lowerLayer } : {}), ...(layer.upperLayer ? { upperLayer: layer.upperLayer } : {}),
       material: null, materialSource: 'assumed', conductivitySPerM: null, sheetResistanceOhmSq: null, resistancePerCutOhm: null, cutSizeUm: null,
       thickClass: null, limits: {}, limitsSource: 'default', sources,
@@ -180,7 +202,8 @@ export function buildTechnology({ layers = [], edits = {}, dielectrics = [], sub
   for (const layer of layers) if (!built.has(layer)) built.set(layer, build(layer));
   return {
     schema: TECH_SCHEMA, technologyId, source: anyUser ? (anyProfile ? 'mixed' : 'user') : (anyProfile ? 'profile' : 'default'),
-    thickThresholdUm, layers: layers.map((layer) => built.get(layer)), dielectrics, substrate,
+    thickThresholdUm, layers: layers.map((layer) => built.get(layer)),
+    dielectrics: dielectrics.map((entry) => ({ ...entry, zBottomUm: heightOf(entry.zBottomUm), zTopUm: heightOf(entry.zTopUm) })), substrate,
   };
 }
 
@@ -253,10 +276,37 @@ export function mergeEdits(edits, patch) {
   return result;
 }
 
-// A JSON file -> edits. An exported file carries its `edits`; a hand-written vl3d.tech.v1 file is read by its
-// layers: values marked as default, assumed, derived or taken from the layout are skipped, the rest are edits.
+// A layer profile (docs/LAYER_PROFILES.md) -> edits: electrical data, and thicknesses it does not call approximate.
+function editsFromProfile(profile) {
+  const found = new Map();
+  const take = (name, properties) => { if (name && isObject(properties)) found.set(upper(name), { ...(found.get(upper(name)) || {}), ...properties }); };
+  for (const rule of Array.isArray(profile.rules) ? profile.rules : []) for (const name of Array.isArray(rule?.layers) ? rule.layers : []) if (!/[*?]/.test(name)) take(name, rule.properties);
+  for (const layer of Object.values(isObject(profile.streamLayers) ? profile.streamLayers : {})) take(layer?.name, layer);
+  const layers = {};
+  for (const [name, properties] of found) {
+    const electrical = isObject(properties.electrical) ? properties.electrical : {};
+    const value = (key) => positive(properties[key]) ?? positive(electrical[key]);
+    const entry = {};
+    const height = positive(properties.thicknessUm) ?? positive(Number(properties.zTopUm) - Number(properties.zBottomUm));
+    if (height != null && properties.approximate !== true) entry.thicknessUm = tidy(height);
+    if (materialName(electrical.material)) entry.material = materialName(electrical.material);
+    for (const key of ['conductivitySPerM', 'sheetResistanceOhmSq', 'resistancePerCutOhm']) if (value(key) != null) entry[key] = value(key);
+    const cut = cutPair(properties.cutSizeUm ?? electrical.cutSizeUm);
+    if (cut) entry.cutSizeUm = cut;
+    const limits = profileLimits(electrical, height);
+    if (Object.keys(limits).length) entry.limits = limits;
+    if (Object.keys(entry).length) layers[name] = entry;
+  }
+  if (!found.size) throw techError('layers', 'this layer profile names no layers');
+  if (!Object.keys(layers).length) throw techError('layers', 'this layer profile has no electrical data and only approximate thicknesses');
+  return mergeEdits({}, { layers });
+}
+
+// A JSON file -> edits: a layer profile (schemaVersion 1), or an exported file, which carries its `edits`; a
+// hand-written vl3d.tech.v1 file is read by its layers: values marked as default, assumed, derived or taken from the layout are skipped, the rest are edits.
 export function editsFromDocument(document) {
-  if (!isObject(document) || document.schema !== TECH_SCHEMA) throw techError('schema', `must be "${TECH_SCHEMA}"`);
+  if (isObject(document) && document.schema === undefined && document.schemaVersion === 1 && (document.streamLayers || document.rules)) return editsFromProfile(document);
+  if (!isObject(document) || document.schema !== TECH_SCHEMA) throw techError('schema', `must be "${TECH_SCHEMA}" (or choose a layer profile, schemaVersion 1)`);
   if (document.edits !== undefined) return mergeEdits({}, document.edits);
   if (!Array.isArray(document.layers)) throw techError('layers', 'must be an array');
   const generic = new Set(['default', 'assumed', 'derived', 'layout']);
@@ -265,7 +315,11 @@ export function editsFromDocument(document) {
     const sources = { material: layer.materialSource, ...(layer.sources || {}) };
     const limitSource = (key) => sources[key] ?? layer.limitsSource;
     const entry = { name: layer.name };
-    for (const key of ['material', 'thickClass', 'cutSizeUm', ...NUMBER_FIELDS]) if (layer[key] != null && !generic.has(sources[key])) entry[key] = layer[key];
+    for (const key of ['material', 'thickClass', 'cutSizeUm', ...NUMBER_FIELDS]) {
+      // A stack thickness belongs to the layout it was exported from; only one that somebody typed is carried over.
+      if (key === 'thicknessUm' && sources[key] === 'profile') continue;
+      if (layer[key] != null && !generic.has(sources[key])) entry[key] = layer[key];
+    }
     const limits = Object.fromEntries(Object.entries(layer.limits || {}).filter(([key, value]) => value != null && !generic.has(limitSource(key))));
     if (Object.keys(limits).length) entry.limits = limits;
     return entry;

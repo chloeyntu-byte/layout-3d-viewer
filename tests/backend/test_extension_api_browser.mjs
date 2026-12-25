@@ -137,7 +137,7 @@ try {
   assert.deepEqual(modeModuleRequests, [], 'a lazy extension is not imported before use');
   assert.ok(!(await page.evaluate(() => window.VL3D.extensions.list().map((entry) => entry.id))).includes('hello-mode'));
   const switcherButton = page.locator('#vl3dModeButton');
-  assert.equal((await switcherButton.textContent()).trim(), 'Analysis: Off ▾');
+  assert.equal((await switcherButton.textContent()).trim(), 'Analysis: Off');
   await switcherButton.focus();
   await page.keyboard.press('Enter');
   await page.locator('#vl3dModeMenu').waitFor({ state: 'visible' });

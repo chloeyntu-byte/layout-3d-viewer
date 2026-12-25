@@ -11,6 +11,7 @@ import { findExecutable } from './runtime_paths.mjs';
 
 export const EXTENSION_MANIFEST = 'vl3d-extension.json';
 export const EXTENSION_API_VERSION = 1;
+export const VIEWER_VERSION = JSON.parse(readFileSync(new URL('../package.json', import.meta.url), 'utf8')).version;
 export const PROXY_BODY_LIMIT_BYTES = 256 * 1024 * 1024;
 const MANIFEST_MAX_BYTES = 64 * 1024;
 const BACKEND_START_TIMEOUT_MS = 30 * 1000;
@@ -93,6 +94,22 @@ export function extensionMountRequests({ cli = [], environment = process.env, co
     seen.add(request.path);
     return true;
   });
+}
+
+// "1.3" or "1.3.0" -> [1, 3, 0]; null when it is not a version.
+function versionParts(text) {
+  const match = /^\s*v?(\d+)(?:\.(\d+))?(?:\.(\d+))?\s*$/.exec(String(text ?? ''));
+  return match ? match.slice(1).map((part) => Number(part || 0)) : null;
+}
+
+// Why this viewer cannot run a plugin that declares `minViewerVersion`, or ''.
+export function incompatibility(wanted, viewer = VIEWER_VERSION) {
+  if (wanted == null) return '';
+  const least = versionParts(wanted);
+  if (!least) throw new ExtensionError(400, 'E2024', 'minViewerVersion must be a version such as "1.3.0"');
+  const own = versionParts(String(viewer).replace(/-.*$/, '')) || [0, 0, 0];
+  const difference = least.map((part, index) => part - own[index]).find((value) => value !== 0) || 0;
+  return difference > 0 ? `Needs Layout 3D Viewer ${least.join('.')} or newer; this is ${viewer}` : '';
 }
 
 function relativeInside(value, label) {
@@ -185,6 +202,7 @@ function normalizeModesDeclaration(manifest, id) {
     return {
       id: modeId,
       title: String(mode.title || modeId).slice(0, 120),
+      ...(mode.shortLabel ? { shortLabel: String(mode.shortLabel).slice(0, 24) } : {}),
       ...(mode.description ? { description: String(mode.description).slice(0, 300) } : {}),
       ...(Number.isFinite(Number(mode.order)) ? { order: Number(mode.order) } : {}),
       requires: { backend: requires.backend === true, layout: requires.layout === true },
@@ -231,6 +249,7 @@ export function loadExtensionManifest(path, { mountRoot = null } = {}) {
     settings: manifest.settings === true,
     version: String(manifest.version || '0.0.0').slice(0, 40),
     apiVersion,
+    incompatible: incompatibility(manifest.minViewerVersion),
     entry,
     directory,
     backend: normalizeBackend(manifest.backend, directory, mountRoot),
@@ -378,11 +397,12 @@ export class ExtensionRegistry {
     const extension = this.extensions.get(id);
     if (!extension) throw new ExtensionError(404, 'E2024', `No extension ${id} is mounted`);
     if (!extension.enabled) throw new ExtensionError(404, 'E2024', `Extension ${id} is disabled`);
+    if (extension.incompatible) throw new ExtensionError(409, 'E2024', `Extension ${id} cannot run: ${extension.incompatible}`);
     return extension;
   }
 
   usersOf(key) {
-    return [...this.extensions.values()].filter((extension) => extension.enabled && extension.backend && backendKey(extension) === key);
+    return [...this.extensions.values()].filter((extension) => extension.enabled && !extension.incompatible && extension.backend && backendKey(extension) === key);
   }
 
   // Plugins keep the choice across restarts; an explicit mount is switched for this server run only.
@@ -422,6 +442,7 @@ export class ExtensionRegistry {
   publicList() {
     return {
       apiVersion: EXTENSION_API_VERSION,
+      viewerVersion: VIEWER_VERSION,
       extensions: [...this.extensions.values()].map((extension) => ({
         id: extension.id,
         name: extension.name,
@@ -436,6 +457,7 @@ export class ExtensionRegistry {
         settings: extension.settings,
         enabled: extension.enabled,
         plugin: extension.plugin,
+        ...(extension.incompatible ? { incompatible: extension.incompatible } : {}),
         backend: this.backendState(extension),
       })),
       rejected: this.rejected.map(({ code, message, source }) => ({ code, message, source })),
@@ -472,6 +494,7 @@ export class ExtensionRegistry {
     for (const extension of this.extensions.values()) {
       const { backend } = extension;
       if (!extension.enabled) { add(extension.id, 'ok', 'Disabled'); continue; }
+      if (extension.incompatible) { add(extension.id, 'error', extension.incompatible, 'Update the viewer, or install a version of the plugin made for this one.'); continue; }
       if (!backend) { add(extension.id, 'ok', 'Ready (no backend)'); continue; }
       const state = this.backendState(extension);
       if (state.state === 'error') { add(extension.id, 'error', state.detail, 'Restart the backend after fixing the cause.'); continue; }

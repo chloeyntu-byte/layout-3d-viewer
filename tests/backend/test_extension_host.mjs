@@ -615,5 +615,16 @@ assert.equal(api.plugins.list()[0].enabled, false, 'but stays in the list');
 assert.deepEqual(pluginEvents, [['p-one', 'p-two'], ['p-two']], 'one event per real change');
 await internals.applyPluginPayload(payload(true));
 assert.equal(ours().length, 3, 'and comes back without a reload');
+const tooNew = payload(true);
+tooNew.extensions[0].incompatible = 'Needs Layout 3D Viewer 9.0.0 or newer; this is 1.3.0';
+await internals.applyPluginPayload(tooNew);
+assert.deepEqual(ours(), ['Two/p-mid'], 'a plugin made for a newer viewer is not loaded');
+assert.match(api.plugins.list()[0].incompatible, /9\.0\.0/);
+await internals.applyPluginPayload(payload(true));
+// What the switcher shows.
+const { activeLabel, modeLabel } = await import('../../public/src/extension-modes-ui.js');
+const listed = [{ id: 'a', extension: 'rc', plugin: 'RCprobe', title: 'Parasitics' }, { id: 'b', extension: 'rc', plugin: 'RCprobe', title: 'Coupling neighbours', shortLabel: 'Coupling' }, { id: 'c', extension: 'em', plugin: 'EMprobe', title: 'EMprobe: field & skin depth' }];
+assert.deepEqual([null, 'a', 'b', 'c'].map((id) => activeLabel(listed, id)), ['Analysis: Off', 'RCprobe · Parasitics', 'RCprobe · Coupling', 'EMprobe']);
+assert.deepEqual([modeLabel(listed[2]), modeLabel({ plugin: 'Iprobe', title: 'Current density (Iprobe)' }), modeLabel({ plugin: 'X', title: 'X' })], ['Field & skin depth', 'Current density', 'X'], 'the plugin name is not repeated');
 
 console.log('Extension host tests passed: colormaps, stack mapping, events, readers, overlays, heat-map override, primitives, plugins');

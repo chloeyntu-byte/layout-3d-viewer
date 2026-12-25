@@ -64,6 +64,7 @@ import {
 import { errorPayload, getErrorDefinition } from './error_catalog.mjs';
 import { TraceService, TRACE_REQUEST_MAX_BYTES } from './trace_service.mjs';
 import { createExtensionRegistry } from './plugins.mjs';
+import { USER_DATA_MAX_BYTES, UserDataStore } from './user_data.mjs';
 import { LayoutWatch, fileState, importStateFile } from './layout_watch.mjs';
 
 const RAW_MAX_BYTES = 256 * 1024 * 1024;
@@ -217,6 +218,7 @@ const extensionRegistry = createExtensionRegistry({
   configDirectory: runtimePaths.configDirectory,
   serverUrl: () => (listeningPort ? `http://127.0.0.1:${listeningPort}` : ''),
 });
+const userData = new UserDataStore(runtimePaths.configDirectory);
 const acceptedHosts = new Set();
 const types = new Map([
   ['.html', 'text/html; charset=utf-8'],
@@ -2183,6 +2185,14 @@ async function handleExtensionApi(req, res, pathname, search) {
   if (pathname === '/api/extensions' && (req.method === 'GET' || req.method === 'HEAD')) {
     await extensionRegistry.syncEnabled();
     sendJson(res, 200, extensionRegistry.publicList());
+    return true;
+  }
+  // Technology edits and marked passives: POST { entries: [{ kind, key }] } reads, PUT { kind, key, value } writes.
+  if (pathname === '/api/user-data' && (req.method === 'POST' || req.method === 'PUT')) {
+    try {
+      const body = await readJsonBody(req, USER_DATA_MAX_BYTES);
+      sendJson(res, 200, req.method === 'PUT' ? { entry: userData.write(body.kind, body.key, body.value) } : { entries: userData.readMany(body.entries) });
+    } catch (error) { sendApiError(res, error.status || 500, error, 'E9001'); }
     return true;
   }
   if (pathname === '/api/plugins') { await handlePluginManager(req, res); return true; }

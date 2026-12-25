@@ -121,4 +121,32 @@ const by = (table, name) => table.layers.find((entry) => entry.name === name);
   assert.match(defaults.note, /placeholder/i);
   for (const cls of ['thick', 'thin']) for (const material of ['Cu', 'Al']) for (const key of J_LIMITS) assert.ok(defaults.limits[cls][material][key] > 0);
 }
+// ---- thickness --------------------------------------------------------------------------------------------------
+{
+  const rough = STACK.map((entry) => ({ ...entry, approximate: true }));
+  const before = buildTechnology({ layers: rough, dielectrics: [{ zBottomUm: 0, zTopUm: 0.5, epsilonR: 4 }, { zBottomUm: 0.7, zTopUm: 6, epsilonR: 4 }] });
+  assert.deepEqual([by(before, 'MA').sources.thicknessUm, by(before, 'WELL').sources.thicknessUm], ['assumed', undefined], 'a drawing height is no layer data');
+  assert.equal(by(buildTechnology({ layers: STACK }), 'MA').sources.thicknessUm, 'profile');
+  const edits = mergeEdits({}, { layers: { MA: { thicknessUm: 1.2 }, MB: { thicknessUm: 1 }, WELL: { thicknessUm: 5 } } });
+  const after = buildTechnology({ layers: rough, edits, dielectrics: [{ zBottomUm: 0, zTopUm: 0.5, epsilonR: 4 }, { zBottomUm: 0.7, zTopUm: 6, epsilonR: 4 }] });
+  const span = (name) => [by(after, name).zBottomUm, by(after, name).zTopUm, by(after, name).thicknessUm];
+  assert.deepEqual([span('GP'), span('MA'), span('VA'), span('MB'), span('RDL1')], [[0, 0.2, 0.2], [0.5, 1.7, 1.2], [1.7, 2.1, 0.4], [2.1, 3.1, 1], [3.6, 5.1, 1.5]], 'layers above move along, gaps stay');
+  assert.deepEqual(after.dielectrics.map((entry) => [entry.zBottomUm, entry.zTopUm]), [[0, 0.5], [1.7, 6]]);
+  const ma = by(after, 'MA');
+  assert.deepEqual([ma.thickClass, ma.approximate, ma.sources.thicknessUm, by(after, 'VA').approximate], ['thick', false, 'user', true]);
+  assert.ok(Math.abs(ma.sheetResistanceOhmSq - 1 / (5.8e7 * 1.2e-6)) < 1e-6, 'sheet resistance follows');
+  assert.deepEqual(by(buildTechnology({ layers: rough, edits: mergeEdits(edits, { layers: { MA: { thicknessUm: null } } }) }), 'MA').thicknessUm, 0.2, 'null undoes it');
+  assert.throws(() => mergeEdits({}, { layers: { MA: { thicknessUm: 0 } } }), /positive/);
+  assert.deepEqual(rough[3].zTopUm, 0.7, 'the drawing stack is untouched');
+}
+
+// ---- a layer profile as the source -----------------------------------------------------------------------------------
+{
+  const edits = editsFromDocument({ schemaVersion: 1, id: 'fictional', rules: [{ layers: ['MA', 'M*'], properties: { thicknessUm: 0.35 } }, { layers: ['MB'], properties: { thicknessUm: 9, approximate: true } }],
+    streamLayers: { '1/0': { name: 'MB', zBottomUm: 1, zTopUm: 3, electrical: { material: 'Al', limits: { jAvgMaPerUm2: 4 } } }, '2/0': { name: 'VA', cutSizeUm: [0.3, 0.3], resistancePerCutOhm: 1.5 } } });
+  assert.deepEqual(edits.layers, { MA: { thicknessUm: 0.35 }, MB: { material: 'Al', limits: { jAvgMaPerUm2: 4 } }, VA: { resistancePerCutOhm: 1.5, cutSizeUm: [0.3, 0.3] } }, 'approximate thicknesses are not taken');
+  assert.throws(() => editsFromDocument({ schemaVersion: 1, rules: [] }), /names no layers/);
+  assert.throws(() => editsFromDocument({ schemaVersion: 1, streamLayers: { '1/0': { name: 'M1', thicknessUm: 1, approximate: true } } }), /only approximate/);
+}
+
 console.log('Technology tests passed: generated table, origins, edits, persistence, import/export, validation');

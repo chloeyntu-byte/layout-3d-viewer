@@ -3,7 +3,7 @@
 import assert from 'node:assert/strict';
 import * as THREE from '../../public/vendor/three.module.min.js';
 import * as format from '../../public/src/kit/format.js';
-import { flatten, localSource, matches, nextSort, normalizeColumn, pagesFor, toCsv, virtualWindow, visibleColumns, defaultHidden, cellText } from '../../public/src/kit/table-model.js';
+import { crowdedOut, flatten, localSource, placeMenu, matches, nextSort, normalizeColumn, pagesFor, toCsv, virtualWindow, visibleColumns, defaultHidden, cellText } from '../../public/src/kit/table-model.js';
 import { numberProblem, parseNumber } from '../../public/src/kit/controls.js';
 import { arrowColors, arrowMatrices, combineOpacity, createArrows, createPointCloud, shaderValues, worldPositions } from '../../public/src/extension-primitives.js';
 import { scalarRange } from '../../public/src/extension-colormap.js';
@@ -68,6 +68,22 @@ assert.equal(flatten(3, null).at(3), null);
 assert.deepEqual(virtualWindow(2400, 240, 1000), { start: 92, end: 118, top: 2208 });
 assert.deepEqual(virtualWindow(9e6, 240, 10), { start: 10, end: 10, top: 240 }, 'a stale scroll position after the table shrank');
 assert.deepEqual(pagesFor([5, 199, 200, 401]), [0, 1, 2]);
+// Columns without room: declared priorities first, then (only in a side panel) from the right.
+const wide = [{ key: 'net', fixed: true, width: 100 }, { key: 'a', width: 100 }, { key: 'b', width: 100, priority: 1 }, { key: 'c', width: 100, priority: 2 }, { key: 'd', width: 100 }].map(normalizeColumn);
+const gone = (width, options) => [...crowdedOut(wide, width, options)];
+assert.deepEqual(gone(500), []);
+assert.deepEqual(gone(499), ['c'], 'the highest number goes first');
+assert.deepEqual(gone(490, { widthOf: (column) => (column.key === 'a' ? 200 : column.width) }), ['c', 'b'], 'widths set by the user count');
+assert.deepEqual(gone(485, { keep: new Set(['c']), sortKey: 'b' }), [], 'kept: what the user asked for and the sorted column');
+assert.deepEqual(gone(300), ['c', 'b'], 'a side panel');
+assert.deepEqual(gone(200), ['c', 'b', 'd']);
+assert.deepEqual(gone(50), ['c', 'b', 'd'], 'two columns stay');
+// Menus stay in the window.
+const view = { width: 1000, height: 600 };
+assert.deepEqual(placeMenu({ right: 990, top: 100, bottom: 128 }, { width: 220, height: 200 }, view), { left: 770, top: 132, maxHeight: 460 });
+assert.equal(placeMenu({ right: 60, top: 100, bottom: 128 }, { width: 220, height: 200 }, view).left, 8, 'not past the left edge');
+assert.equal(placeMenu({ right: 900, top: 500, bottom: 528 }, { width: 220, height: 200 }, view).top, 296, 'above when there is no room below');
+assert.equal(placeMenu({ right: 900, top: 300, bottom: 328 }, { width: 220, height: 900 }, view).maxHeight, 288, 'and scrolls when it is too tall');
 const many = Array.from({ length: 100000 }, (_, index) => ({ net: `N${index}`, c: (index * 7919) % 100003, kind: `k${index % 7}` }));
 const big = localSource(() => many, () => columns);
 const started = performance.now();

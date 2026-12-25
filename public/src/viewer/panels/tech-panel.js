@@ -18,7 +18,9 @@ const ORIGIN = {
 const limit = (key, title, unit, help) => ({ key, title, unit, help, limit: true, scale: 1, width: title === 'Average' ? 126 : 114 });
 const MATERIAL = { key: 'material', title: 'Material', width: 96, options: [['Cu', 'Copper'], ['Al', 'Aluminium'], ['Au', 'Gold'], ['W', 'Tungsten']] };
 const SHEET = { key: 'sheetResistanceOhmSq', title: 'Sheet R', unit: 'mΩ/□', scale: 1e-3, width: 124 };
-const THICKNESS = { key: 'thicknessUm', title: 't', unit: 'µm', scale: 1, width: 66, fixed: true, help: 'thickness; ≈ when the profile marks the stack as not calibrated' };
+const THICKNESS = { key: 'thicknessUm', title: 'Thickness', short: 't', unit: 'µm', scale: 1, width: 134, thickness: true, help: 'thickness; sets sheet resistance, skin depth share and current density' };
+// A thickness nobody measured: the drawing's placeholder height.
+const PLACEHOLDER = ['placeholder', 'warn', 'The layout has no real layer data: a drawing height, not your process'];
 const VIEWS = {
   metal: {
     title: 'Metals', roles: ['metal'], groupTitle: 'Thickness and material',
@@ -37,6 +39,7 @@ const VIEWS = {
     title: 'Vias and contacts', roles: ['via', 'contact'], groupTitle: 'Kind',
     fields: [
       { key: 'cutSizeUm', title: 'Cut size', unit: 'µm', width: 142, fixed: true },
+      { ...THICKNESS, title: 'Height', short: 'Height', help: 'from the metal below to the metal above' },
       { ...MATERIAL, title: 'Fill' },
       { key: 'resistancePerCutOhm', title: 'R per cut', unit: 'Ω', scale: 1, width: 124 },
       limit('iAvgMaPerCut', 'Average', 'mA', 'average (DC) current limit of one cut'),
@@ -53,8 +56,8 @@ const rounded = (value) => (value == null ? null : Number(Number(value).toPrecis
 const shown = (value, field) => (Array.isArray(value) ? value.map(rounded).join(' × ') : field.options ? value : String(rounded(value / field.scale)));
 const same = (list) => list.every((value) => value === list[0]);
 
-function originBadge(source) {
-  const [text, kind, title] = ORIGIN[source];
+function originBadge(source, field) {
+  const [text, kind, title] = field?.thickness && source === 'assumed' ? PLACEHOLDER : ORIGIN[source];
   const node = kit.badge(text, { kind, title });
   node.dataset.source = source;
   return node;
@@ -92,6 +95,8 @@ function createPanel(tech, subscribe) {
 
   const notice = el('p', 'tech-notice');
   notice.setAttribute('role', 'note');
+  const heights = el('div', 'tech-notice tech-heights');
+  heights.setAttribute('role', 'note');
   const body = el('div', 'tech-body');
   const form = el('section', 'tech-editor');
   const status = el('p', 'tech-status');
@@ -109,10 +114,11 @@ function createPanel(tech, subscribe) {
   const file = el('input', 'visually-hidden');
   Object.assign(file, { type: 'file', accept: '.json,application/json', id: 'techImportFile', tabIndex: -1 });
   file.setAttribute('aria-label', 'Technology JSON file');
-  const importButton = kit.button('Import…', { icon: 'folder', title: 'Replace your values by those of a JSON file', onClick: () => file.click() });
+  const chooseFile = () => file.click();
+  const importButton = kit.button('Import…', { icon: 'folder', title: 'Replace your values by those of a layer profile or an exported technology file (JSON)', onClick: chooseFile });
   const exportButton = kit.button('Export', { icon: 'download', title: 'Save the table and your values as JSON', onClick: exportFile });
   foot.append(status, undo, reset, importButton, exportButton, file);
-  root.append(head, notice, body, form, foot);
+  root.append(head, heights, notice, body, form, foot);
 
   function aboveZero(value) { return value > 0 ? '' : 'Must be above 0'; }
   function say(text, isError = false) { status.textContent = text; status.classList.toggle('is-error', isError); }
@@ -139,8 +145,7 @@ function createPanel(tech, subscribe) {
     const value = readValue(row.layer, field);
     if (value == null) return el('span', 'vl3d-kit-na', '—');
     const node = el('span', 'tech-cell', el('span', 'vl3d-kit-num', shown(value, field)));
-    if (!field.fixed || Array.isArray(value)) node.append(originBadge(row.layer.sources[field.key]));
-    else if (row.layer.approximate) node.prepend('≈ ');
+    if (!field.fixed || Array.isArray(value)) node.append(originBadge(row.layer.sources[field.key], field));
     return node;
   }
 
@@ -155,7 +160,7 @@ function createPanel(tech, subscribe) {
       columns: [{ key: 'name', title: 'Layer', width: 84, grow: true, fixed: true },
         ...spec.fields.filter((field) => !field.editorOnly).map((field) => ({
           key: field.key, title: field.unit ? `${field.short || field.title}, ${field.unit}` : field.title, width: field.width, align: 'left', numeric: !field.options, help: field.help,
-          render: (row) => cell(row, field), note: (row) => ORIGIN[row.layer.sources[field.key]]?.[2] || '',
+          render: (row) => cell(row, field), note: (row) => (field.thickness && row.layer.sources.thicknessUm === 'assumed' ? PLACEHOLDER : ORIGIN[row.layer.sources[field.key]])?.[2] || '',
         }))],
       rows: rowsOf(id),
       onSelect: (row) => { chosen[id] = row.name; wholeClass = false; showEditor(); },
@@ -239,7 +244,7 @@ function createPanel(tech, subscribe) {
           }
           const sources = [...new Set(now.map((layer) => layer.sources[field.key]).filter(Boolean))];
           const hadFocus = origin.contains(document.activeElement);
-          origin.replaceChildren(...sources.map(originBadge));
+          origin.replaceChildren(...sources.map((source) => originBadge(source, field)));
           if (sources.includes('user')) {
             const revert = kit.button('Undo', { quiet: true, title: `Back to the profile or default ${field.title.toLowerCase()}`, onClick: () => setValue(field, null) });
             origin.append(revert);
@@ -276,7 +281,7 @@ function createPanel(tech, subscribe) {
     if (!layerCount) {
       destroyTables();
       signature = '';
-      identity.textContent = ''; notice.hidden = true; form.hidden = true;
+      identity.textContent = ''; notice.hidden = true; heights.hidden = true; form.hidden = true;
       body.replaceChildren();
       kit.empty(body, table ? { icon: 'cube', title: 'No conductor layers', text: 'This layout has no layer known as metal, via, contact or poly. Open it with a layer profile.' }
         : { icon: 'cube', title: 'No layout', text: 'Open a layout to see its layers.' });
@@ -288,6 +293,16 @@ function createPanel(tech, subscribe) {
     const [kind, ...rest] = table.technologyId.split(':');
     identity.textContent = `${kind === 'profile' ? 'Layer profile' : 'No layer profile, library'} ${rest.join(':')}`;
     thresholdInput.set(table.thickThresholdUm);
+
+    // Without a real stack every result that uses a thickness is only as good as the placeholder.
+    const metals = table.layers.filter((layer) => layer.role === 'metal');
+    const guessed = metals.filter((layer) => layer.sources.thicknessUm === 'assumed');
+    heights.hidden = !guessed.length;
+    if (guessed.length) {
+      const text = el('p', '', el('strong', '', `${guessed.length === metals.length ? 'All' : `${guessed.length} of ${metals.length}`} metal thicknesses are placeholders. `));
+      text.append('Skin depth, sheet resistance and current density need the real ones: type them below or load your process\'s layer profile. They change the analysis only, not the heights drawn in 3D.');
+      heights.replaceChildren(text, kit.button('Import profile…', { icon: 'folder', title: 'A layer profile or an exported technology file (JSON)', onClick: chooseFile }));
+    }
 
     const limits = { profile: 0, user: 0, default: 0 };
     for (const layer of table.layers) for (const key of Object.keys(layer.limits)) limits[layer.sources[key]] += 1;
@@ -326,6 +341,10 @@ function createPanel(tech, subscribe) {
     const text = await chosenFile.text();
     file.value = '';
     commit(() => tech.import(parseJson(text, chosenFile.name, 'E2026')), `Imported ${chosenFile.name}`);
+    const table = tech.get();
+    const given = Object.keys(tech.edits().layers || {});
+    const here = given.filter((name) => table?.layers.some((layer) => layer.name.toUpperCase() === name)).length;
+    if (!status.classList.contains('is-error') && given.length) say(`Imported ${chosenFile.name}: ${here} of its ${given.length} layers are in this layout`, !here);
   });
 
   // Drag by the header (pointer only; the window also resizes from its corner).

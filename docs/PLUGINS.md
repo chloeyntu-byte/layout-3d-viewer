@@ -139,7 +139,8 @@ Guidelines:
 | `apiVersion` | `1` |
 | `entry` | browser module inside the directory, default `web/plugin.js` |
 | `activation` | `"lazy"` or `"startup"` (default) |
-| `modes` | `[{ id, title, description?, order?, requires?: { layout?, backend? } }]`; listed in the *Analysis* menu under the plugin's name |
+| `modes` | `[{ id, title, shortLabel?, description?, order?, requires?: { layout?, backend? } }]`; listed in the *Analysis* menu under the plugin's name, so leave that name out of `title`. `shortLabel` (at most 24 characters) is what the toolbar shows after the plugin's name; a plugin with one mode is shown by its name alone. `description` is one line in the menu |
+| `minViewerVersion` | the oldest viewer the plugin works with, such as `"1.3.0"`. An older viewer lists the plugin as *Incompatible*, says which version it needs, and does not load it. Viewers before 1.3 ignore the field |
 | `provides` | names of services for other plugins |
 | `settings` | `true` when the module registers a page with `api.ui.settings()`; shows *Settings* before the plugin is loaded |
 | `backend` | see below; without it the plugin runs in the browser only |
@@ -203,7 +204,8 @@ Loopback and same-origin only, like the rest of the local API.
 | `GET /api/plugins/doctor` | `{ checks: [{ id, level: "ok" \| "warning" \| "error", message, hint? }] }`; starts nothing |
 | `ANY /api/services/<service>/<path>` | proxy to the root of a shared service, while an enabled plugin uses it |
 
-`state` is `stopped`, `starting`, `ready` or `error`.
+`state` is `stopped`, `starting`, `ready` or `error`. A plugin made for a newer viewer has `incompatible` with the reason; the lists also give
+`viewerVersion`.
 
 ## Security
 

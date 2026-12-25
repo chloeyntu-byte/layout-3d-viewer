@@ -7,7 +7,7 @@ three of them official: RCprobe, EMprobe and Iprobe.
 
 ### Moved
 
-- **Moved: skin depth & magnetic field → EMprobe plugin**, together with the keep-out check and `docs/EM_OVERLAY.md`. Links with `?mode=em-field` or `?em=1` open the plugin's mode, or say how to install it. Coil lists and name words saved by the old view are not carried over; the engine has its own list (*Inspector → Passives*).
+- **Moved: skin depth & magnetic field → EMprobe plugin**, together with the keep-out check and `docs/EM_OVERLAY.md`. Links with `?mode=em-field` or `?em=1` open the plugin's mode, or say how to install it. Coils marked by hand and name words saved by the old view move to *Inspector → Passives* when a layout is first opened.
 - The examples `stacked-transformer`, `inductor-long-leads` and `coil-in-circuit` are now test fixtures (`tests/fixtures/`). `octagon-inductor` and `twin-coils` stay.
 
 ### Added
@@ -18,16 +18,20 @@ Plugins (`docs/PLUGINS.md`)
 - `vl3d plugins list | add | remove | enable | disable | doctor`.
 - `backend.service`: plugins that name the same service share one backend process, with `/api/services/<service>/…` for its root. New routes `/api/plugins`, `/api/plugins/doctor` and `/api/guides/plugins`; `/api/extensions` entries carry `enabled` and `backend`.
 - `examples/plugins/`: two plugins on one Python backend.
+- `minViewerVersion` in a manifest: a plugin made for a newer viewer is listed as *Incompatible* with the reason instead of failing.
+- The *Analysis* button names the plugin and a short mode label (`shortLabel`), and the toolbar fits one row from 1280 px.
 
 Engine services
 - `api.passives`: inductors and transformers of a layout with their windings, ports, taps and shields, found by name, device data or marked by the user. *Inspector → Passives* lists them; the right-click menus of the 3D view and of the hierarchy rows mark and unmark modules, and the marks can be exported and imported as JSON. Nothing runs before the first use.
 - `api.tech` and the *Technology* window (*Layers → Technology…*): one table of material, thick/thin class, conductivity, sheet resistance, resistance per cut and current limits, editable per layer or per class, stored per technology, with JSON import/export. Every value shows whether it comes from the profile, from you or is a generic default. **The default current limits are placeholders, not a process's rules.**
+- Thickness can be edited in the *Technology* window or loaded from a layer profile; placeholder stacks are marked as such. It changes the analysis table, not the 3D view.
+- Technology edits and marked passives are kept on the computer that runs the viewer (`user-data/` in the configuration directory), so they survive another browser.
 - `vl3d.excitation.v2`: average, rms and peak current per terminal and references to a waveform file. Version 1 documents stay valid.
 - Layer profiles: `electrical.material` and `electrical.limits` (optional; the schema version is unchanged).
 - Error codes `VL3D-E2026` (invalid technology data) and `VL3D-E2027` (invalid passives list).
 
 Extension API (`docs/EXTENSION_API.md`)
-- `api.ui.kit`: virtual-scrolling table, form, tabs, progress, empty state, badge, number input, and `kit.css` for a plugin's own windows.
+- `api.ui.kit`: virtual-scrolling table (resizable columns; columns without room move to the *Columns* menu), form, tabs, progress, empty state, badge, number input, and `kit.css` for a plugin's own windows.
 - `api.overlay.shapeOpacity`, `api.overlay.points` (point clouds, linear or log), `api.overlay.arrows`, and `marks` (threshold lines) on colour bars.
 - `api.plugins`, `api.ui.settings`, `api.backend.service`, `action` buttons on toasts and the `plugins:changed` event.
 

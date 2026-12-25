@@ -64,6 +64,12 @@ try {
     'public/kit.css', 'tools/plugins.mjs', 'docs/PLUGINS.md', 'examples/plugins/shared-service/serve.py', 'examples/plugins/net-table/vl3d-extension.json']) {
     assert.ok(existsSync(join(output, file)), `Missing distributable ${file}`);
   }
+  // One version everywhere a user or a plugin manifest may meet it.
+  const { version } = JSON.parse(readFileSync(join(root, 'package.json'), 'utf8'));
+  assert.equal(JSON.parse(readFileSync(join(root, 'package-lock.json'), 'utf8')).version, version);
+  assert.match(readFileSync(join(root, 'native/__init__.py'), 'utf8'), new RegExp(`'${version.replaceAll('.', '\\.')}'`));
+  assert.match(readFileSync(join(root, 'RELEASE_NOTES.md'), 'utf8').split('\n')[0], new RegExp(`${version.replaceAll('.', '\\.')}$`));
+  assert.match(readFileSync(join(root, 'CHANGELOG.md'), 'utf8'), new RegExp(`^## ${version.replaceAll('.', '\\.')} `, 'm'));
   const rebuilt = run('--output-dir', output, '--json');
   assert.equal(rebuilt.status, 0, rebuilt.stderr);
   assert.equal(JSON.parse(rebuilt.stdout).archiveSha256, report.archiveSha256, 'Release must be reproducible');

@@ -3,7 +3,7 @@
 import { button, el, icon, uid } from './dom.js';
 import { formatterFor } from './format.js';
 import {
-  PAGE_SIZE, ROW_HEIGHT, cellText, cellValue, defaultHidden, flatten, localSource, nextSort, normalizeColumn, pagesFor, toCsv, virtualWindow, visibleColumns,
+  MIN_COLUMN_WIDTH, PAGE_SIZE, ROW_HEIGHT, cellText, cellValue, crowdedOut, defaultHidden, flatten, localSource, nextSort, normalizeColumn, pagesFor, placeMenu, toCsv, virtualWindow, visibleColumns,
 } from './table-model.js';
 
 const NO_STORE = { get: (_key, fallback) => fallback, set: () => {} };
@@ -34,10 +34,12 @@ export function createTable(container, options = {}) {
   const groupings = options.groupings || [];
   const defaultSort = options.sort || null;
   const hidden = new Set(store.get('hidden', null) || defaultHidden(columns));
+  const widths = { ...(store.get('widths', null) || {}) }; // px, set by the user
+  const keep = new Set(store.get('shown', null) || []);    // columns the user wants even when they do not fit
   const actions = options.rowActions || [];
   const state = {
     search: options.search?.value || '', groupBy: options.groupBy ?? store.get('group', ''), sort: defaultSort, collapsed: new Set(),
-    pages: new Map(), loading: new Set(), generation: 0, meta: null, flat: flatten(0, null, null),
+    pages: new Map(), loading: new Set(), generation: 0, view: 0, meta: null, flat: flatten(0, null, null),
     cursor: -1, selected: null, selectedSignature: null, error: null, destroyed: false,
   };
   if (!groupings.some(([value]) => value === state.groupBy)) state.groupBy = '';
@@ -73,7 +75,8 @@ export function createTable(container, options = {}) {
   if (options.search !== false) bar.append(find);
   if (groupings.length) bar.append(groupLabel, expandAll, collapseAll);
   bar.append(el('span', 'vl3d-kit-spring'), count);
-  if (options.columnMenu !== false && columns.length > 3) bar.append(columnsButton);
+  const columnMenu = options.columnMenu !== false;
+  if (columnMenu) bar.append(columnsButton);
   if (exports.length) bar.append(exportButton);
 
   const frame = el('div', 'vl3d-kit-frame');
@@ -93,15 +96,72 @@ export function createTable(container, options = {}) {
   frame.append(head, body, message);
   const popover = el('div', 'vl3d-kit-popover');
   popover.hidden = true;
+  // In the top layer no scrolling panel can cut the menu off; older browsers place it like any other box.
+  if (typeof popover.showPopover === 'function') popover.popover = 'manual';
   root.append(bar, frame, popover);
   container.append(root);
 
   // ---- columns --------------------------------------------------------------------------------------
   let shown = [];
+  let crowded = new Set();
+  const widthOf = (column) => widths[column.key] || column.width;
+  const track = (column) => (column.grow && !widths[column.key] ? `minmax(${column.width}px, ${column.grow === true ? 1 : column.grow}fr)` : `${widthOf(column)}px`);
+  function layoutTracks(measured = null) {
+    root.style.setProperty('--kit-columns', shown.map((column) => (column.key === measured ? 'max-content' : track(column))).join(' '));
+    root.style.setProperty('--kit-width', `${shown.reduce((sum, column) => sum + widthOf(column), 0)}px`);
+  }
+  function fitting() {
+    const wanted = visibleColumns(columns, hidden);
+    return columnMenu && body.clientWidth ? crowdedOut(wanted, body.clientWidth, { widthOf, keep, sortKey: state.sort?.key }) : new Set();
+  }
+  const setWidth = (column, value) => { widths[column.key] = Math.round(Math.min(900, Math.max(MIN_COLUMN_WIDTH, value))); layoutTracks(); };
+  const saveWidths = () => { store.set('widths', Object.keys(widths).length ? { ...widths } : undefined); refit(); };
+  // As wide as the title and the rows on screen need.
+  function autosize(column) {
+    const position = shown.indexOf(column);
+    layoutTracks(column.key);
+    const cells = [head, ...rowsElement.querySelectorAll('.vl3d-kit-tr:not(.is-group)')].map((line) => line.children[position]).filter(Boolean);
+    const widest = Math.max(0, ...cells.map((cell) => cell.getBoundingClientRect().width));
+    setWidth(column, Math.min(600, Math.ceil(widest) + 2));
+    saveWidths();
+  }
+  function resizer(column) {
+    const grip = el('span', 'vl3d-kit-resize');
+    grip.title = 'Drag to resize, double-click to fit';
+    grip.addEventListener('pointerdown', (event) => {
+      if (event.button !== 0) return;
+      event.preventDefault();
+      event.stopPropagation();
+      const from = event.clientX;
+      const width = grip.parentElement.getBoundingClientRect().width;
+      const move = (next) => setWidth(column, width + next.clientX - from);
+      const stop = (last) => {
+        for (const [type, handler] of [['pointermove', move], ['pointerup', stop], ['pointercancel', stop]]) grip.removeEventListener(type, handler);
+        grip.classList.remove('is-dragging');
+        if (Math.abs(last.clientX - from) > 1) saveWidths();
+      };
+      grip.setPointerCapture(event.pointerId);
+      grip.classList.add('is-dragging');
+      for (const [type, handler] of [['pointermove', move], ['pointerup', stop], ['pointercancel', stop]]) grip.addEventListener(type, handler);
+    });
+    grip.addEventListener('click', (event) => event.stopPropagation());
+    grip.addEventListener('dblclick', (event) => { event.stopPropagation(); autosize(column); });
+    return grip;
+  }
+  // The container or a width changed: other columns may fit now.
+  function refit() {
+    const next = fitting();
+    if (next.size === crowded.size && [...next].every((key) => crowded.has(key))) return false;
+    layoutHead();
+    return true;
+  }
   function layoutHead() {
-    shown = visibleColumns(columns, hidden);
-    root.style.setProperty('--kit-columns', shown.map((column) => (column.grow ? `minmax(${column.width}px, ${column.grow === true ? 1 : column.grow}fr)` : `${column.width}px`)).join(' '));
-    root.style.setProperty('--kit-width', `${shown.reduce((sum, column) => sum + column.width, 0)}px`);
+    crowded = fitting();
+    shown = visibleColumns(columns, hidden).filter((column) => !crowded.has(column.key));
+    layoutTracks();
+    columnsButton.dataset.crowded = crowded.size ? String(crowded.size) : '';
+    columnsButton.title = crowded.size ? `Columns: ${crowded.size} without room here` : 'Columns';
+    columnsButton.hidden = columns.length <= 3 && !crowded.size && !Object.keys(widths).length;
     const focused = head.contains(document.activeElement) ? document.activeElement.dataset.key : null;
     head.textContent = '';
     for (const column of shown) {
@@ -118,6 +178,15 @@ export function createTable(container, options = {}) {
       }
       cell.title = column.help ? `${column.title}: ${column.help}` : column.title || 'State';
       cell.append(title);
+      if (options.resizable !== false && column.kind !== 'status') {
+        cell.append(resizer(column));
+        title.addEventListener('keydown', (event) => {
+          if (!event.shiftKey || (event.key !== 'ArrowLeft' && event.key !== 'ArrowRight')) return;
+          event.preventDefault();
+          setWidth(column, cell.getBoundingClientRect().width + (event.key === 'ArrowRight' ? 8 : -8));
+          saveWidths();
+        });
+      }
       head.append(cell);
     }
     if (focused) head.querySelector(`[data-key="${CSS.escape(focused)}"]`)?.focus();
@@ -157,6 +226,12 @@ export function createTable(container, options = {}) {
     state.pages.set(page, result.rows);
     state.error = null;
     applyMeta(result);
+    // New results may have moved the chosen row: the cursor stays on it, not on its old place.
+    if (state.selected != null && state.cursor >= 0) {
+      const at = result.rows.findIndex((row) => rowKey(row) === state.selected);
+      const index = at < 0 ? -1 : state.flat.indexOfRow(page * PAGE_SIZE + at);
+      if (index >= 0) state.cursor = index;
+    }
     noticeSelected(result.rows);
   }
   function failed(error) {
@@ -182,6 +257,7 @@ export function createTable(container, options = {}) {
   }
   function restart(keepScroll = false) {
     state.generation += 1;
+    state.view += 1;
     state.pages.clear();
     state.loading.clear();
     state.error = null;
@@ -391,7 +467,7 @@ export function createTable(container, options = {}) {
     if (row && !event.target.closest('button')) options.onActivate?.(row);
   });
   body.addEventListener('scroll', () => { head.scrollLeft = body.scrollLeft; schedule(); }, { passive: true });
-  const resize = typeof ResizeObserver === 'function' ? new ResizeObserver(schedule) : null;
+  const resize = typeof ResizeObserver === 'function' ? new ResizeObserver(() => { refit(); schedule(); }) : null;
   resize?.observe(body);
 
   // ---- toolbar ----------------------------------------------------------------------------------------
@@ -417,12 +493,17 @@ export function createTable(container, options = {}) {
   let popoverOwner = null;
   const closePopover = (refocus = false) => {
     if (!popoverOwner) return;
+    if (popover.popover) popover.hidePopover();
     popover.hidden = true;
     popoverOwner.setAttribute('aria-expanded', 'false');
     if (refocus) popoverOwner.focus();
     popoverOwner = null;
     document.removeEventListener('pointerdown', outside, true);
+    window.removeEventListener('resize', onResize);
+    document.removeEventListener('scroll', onScroll, true);
   };
+  const onResize = () => closePopover();
+  const onScroll = (event) => { if (!popover.contains(event.target)) closePopover(); };
   function outside(event) { if (!popover.contains(event.target) && !popoverOwner?.contains(event.target)) closePopover(); }
   function openPopover(owner, title, fill) {
     if (popoverOwner === owner) { closePopover(); return; }
@@ -430,12 +511,21 @@ export function createTable(container, options = {}) {
     popover.replaceChildren(el('div', 'vl3d-kit-popover-title', title));
     fill();
     popover.hidden = false;
-    popover.style.top = `${owner.offsetTop + owner.offsetHeight + 4}px`;
-    popover.style.right = `${Math.max(0, root.clientWidth - owner.offsetLeft - owner.offsetWidth)}px`;
+    if (popover.popover) {
+      Object.assign(popover.style, { left: '0', top: '0', maxHeight: '' });
+      popover.showPopover();
+      const place = placeMenu(owner.getBoundingClientRect(), { width: popover.offsetWidth, height: popover.offsetHeight }, { width: window.innerWidth, height: window.innerHeight });
+      Object.assign(popover.style, { left: `${place.left}px`, top: `${place.top}px`, maxHeight: `${place.maxHeight}px` });
+    } else {
+      popover.style.top = `${owner.offsetTop + owner.offsetHeight + 4}px`;
+      popover.style.right = `${Math.max(0, root.clientWidth - owner.offsetLeft - owner.offsetWidth)}px`;
+    }
     owner.setAttribute('aria-expanded', 'true');
     popoverOwner = owner;
     document.addEventListener('pointerdown', outside, true);
-    popover.querySelector('input, button')?.focus();
+    window.addEventListener('resize', onResize);
+    popover.querySelector('input, button')?.focus({ preventScroll: true });
+    document.addEventListener('scroll', onScroll, true);
   }
   popover.addEventListener('keydown', (event) => { if (event.key === 'Escape') { event.preventDefault(); event.stopPropagation(); closePopover(true); } });
   columnsButton.addEventListener('click', () => openPopover(columnsButton, 'Columns', () => {
@@ -444,15 +534,30 @@ export function createTable(container, options = {}) {
       const item = el('label', 'vl3d-kit-popover-item');
       const box = el('input');
       box.type = 'checkbox';
-      box.checked = !hidden.has(column.key);
+      const noRoom = crowded.has(column.key);
+      box.checked = !hidden.has(column.key) && !noRoom;
       box.addEventListener('change', () => {
-        if (box.checked) hidden.delete(column.key); else hidden.add(column.key);
+        if (box.checked) { hidden.delete(column.key); if (noRoom) keep.add(column.key); } else { hidden.add(column.key); keep.delete(column.key); }
         store.set('hidden', [...hidden]);
+        store.set('shown', keep.size ? [...keep] : undefined);
         if (remote && column.extra) restart(true); else { layoutHead(); render(); }
       });
       item.append(box, el('span', '', column.title));
-      if (column.help) item.append(el('small', '', column.help));
+      if (noRoom || column.help) item.append(el('small', '', [noRoom ? 'No room here; the table scrolls sideways when it is shown.' : '', column.help || ''].filter(Boolean).join(' ')));
       popover.append(item);
+    }
+    if (Object.keys(widths).length || keep.size || columns.some((column) => Boolean(column.hidden) !== hidden.has(column.key))) {
+      const reset = button('Reset columns', { quiet: true, onClick: () => {
+        closePopover(true);
+        for (const key of Object.keys(widths)) delete widths[key];
+        keep.clear();
+        hidden.clear();
+        for (const key of defaultHidden(columns)) hidden.add(key);
+        for (const key of ['widths', 'shown', 'hidden']) store.set(key, undefined);
+        if (remote && columns.some((column) => column.extra)) restart(true); else { layoutHead(); render(); }
+      } });
+      reset.classList.add('vl3d-kit-popover-item');
+      popover.append(reset);
     }
   }));
   exportButton.addEventListener('click', () => openPopover(exportButton, `Export ${state.search ? `matching ${nouns}` : `all ${nouns}`}`, () => {
@@ -489,9 +594,14 @@ export function createTable(container, options = {}) {
     /** Scrolls to a row and selects it. In-memory tables take a row key or a predicate; a source gets `target` as request.locate and answers { located, page }. */
     async locate(target, { notify = false } = {}) {
       const locate = remote || typeof target === 'function' ? target : (row) => rowKey(row) === target;
-      const { generation } = state;
-      const result = await source.page(request(0, { locate }));
-      if (state.destroyed || generation !== state.generation || !(result.located >= 0)) return false;
+      // Results that arrive meanwhile (refresh) do not matter; another search, sort or grouping means asking again.
+      let result;
+      for (let view = null; view !== state.view;) {
+        view = state.view;
+        result = await source.page(request(0, { locate }));
+        if (state.destroyed) return false;
+      }
+      if (!(result.located >= 0)) return false;
       keepPage(result, result.page || 0);
       const group = state.flat.groupOfRow(result.located);
       if (group && state.collapsed.has(group.key)) toggleGroup(group.key, true);

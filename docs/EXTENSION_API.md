@@ -138,7 +138,7 @@ Analysis-mode fields (optional; unknown fields are ignored):
 | Field | Meaning |
 |---|---|
 | `activation` | `"startup"` (default): import the entry at boot and call `activate(api)`. `"lazy"`: import it only on the first activation of one of its `modes` or the first `api.services.get()` of something it `provides`; until then none of its code runs |
-| `modes` | `[{ id, title, description?, order?, requires?: { layout?, backend? } }]`, listed in the *Analysis* switcher without loading the extension. `id` is `[a-z0-9-]`, unique across all extensions (a duplicate is rejected with `VL3D-E2024`). The module registers the implementation with `api.modes.register({ id, activate, deactivate })` when it is loaded |
+| `modes` | `[{ id, title, shortLabel?, description?, order?, requires?: { layout?, backend? } }]`, listed in the *Analysis* switcher without loading the extension. `id` is `[a-z0-9-]`, unique across all extensions (a duplicate is rejected with `VL3D-E2024`). The module registers the implementation with `api.modes.register({ id, activate, deactivate })` when it is loaded |
 | `provides` | service names (`[A-Za-z0-9._-]`) the extension provides with `api.services.provide()` |
 | `settings` | `true` when the module registers a settings page (`api.ui.settings()`) |
 
@@ -166,6 +166,7 @@ New routes (all loopback-only and same-origin, like the rest of the local API):
 |---|---|
 | `GET /api/extensions` | `{ apiVersion: 1, extensions: [{ id, name, version, apiVersion, entry: "/ext/<id>/<entry>", hasBackend, activation, modes, provides, enabled, plugin, settings, backend }], rejected: [{ code, message, source }] }` |
 | `GET /ext/<id>/<file>` | a file inside the extension directory; `..`, dot-files and symlinks that leave the directory are refused (403); JS is `text/javascript` |
+| `POST /api/user-data`, `PUT /api/user-data` | read `{ entries: [{ kind, key }] }` and write `{ kind, key, value }` the user's technology edits (`kind: "tech"`) and marked passives (`"passives"`); `value: null` removes. Used by the engine, not meant for extensions |
 | `/api/plugins`, `/api/services/<service>/<rest>` | plugin manager and shared services, see [PLUGINS.md](PLUGINS.md#server-routes) |
 | `ANY /api/ext/<id>/<rest>` | reverse proxy to the backend: method, path, query, JSON and binary bodies (up to 256 MiB), status and headers. `Authorization`, `Cookie`, `Origin` and `Referer` are not forwarded; `X-Forwarded-Prefix: /api/ext/<id>` and `X-VL3D-Extension: <id>` are added. Backend down or not starting: 502/504 with `VL3D-E8010` |
 | `GET /api/profiles/source?id=<profileId>` | `{ id, path }` of the layer profile file with that id among the profiles the server uses, or 404 `VL3D-E5008` |
@@ -354,7 +355,7 @@ const table = kit.table(dock, {
 
 | Option | Meaning |
 |---|---|
-| `columns` | `{ key, title, kind?, width?, grow?, align?, fixed?, hidden?, sortable?, help?, sum?, value?(row), format?(value, row), render?(row), note?(row), pending?(row), unit?, digits?, extra?, search? }`. Kinds: `text`, `list`, `badge`, `status`, and the numbers `count`, `number`, `percent` (0–1), `cap` (fF), `ohm`, `um`, `amp`, `volt`, `hertz`, `si` (with `unit`). `note` is a tooltip, `pending` shows *computing…* for a missing value, `extra` asks the source again when the column is switched on |
+| `columns` | `{ key, title, kind?, width?, grow?, priority?, align?, fixed?, hidden?, sortable?, help?, sum?, value?(row), format?(value, row), render?(row), note?(row), pending?(row), unit?, digits?, extra?, search? }`. Kinds: `text`, `list`, `badge`, `status`, and the numbers `count`, `number`, `percent` (0–1), `cap` (fF), `ohm`, `um`, `amp`, `volt`, `hertz`, `si` (with `unit`). `note` is a tooltip, `pending` shows *computing…* for a missing value, `extra` asks the source again when the column is switched on. `priority` says which columns give way when the table is too narrow: the highest number first; without one a column gives way only below 480 px, from the right. The user finds them under *Columns* |
 | `rows` or `source` | rows in memory, or `source.page({ page, pageSize, sort, search, groupBy, columns, locate? })` returning (a promise of) `{ total, rows, groups?: [{ key, count, offset, sums? }], pending?, located?, page? }`. While `pending` is above 0 the visible rows are fetched again every `pollMs` (800) |
 | `groupings`, `groupBy` | `[[key, title]]` for the *Group* menu, and the first choice |
 | `search` | `false`, or `{ placeholder, label, value }`. In memory: every text column, `*` and `?` as wildcards |
@@ -363,7 +364,9 @@ const table = kit.table(dock, {
 | `onSelect`, `onActivate`, `onRowUpdate`, `onStatus` | a row was chosen (arrow keys report once they settle), double-clicked or Enter; the selected row came back with new values; `{ total, pending, meta, error }` changed |
 
 Returns `{ element, setRows, setColumns, reload, refresh, setSearch, setGroup, selectedRow, locate(target, { notify }), clearSelection, focus, destroy }`.
-Keys: arrows, Page Up / Down, Home, End, Enter, ← → on groups, `/` for the search box. Give the container a height; a table that is alone in a dock fills it.
+Keys: arrows, Page Up / Down, Home, End, Enter, ← → on groups, `/` for the search box, Shift ← → on a column title for its width. Columns are
+resized by dragging their right edge and fitted by a double click on it; with an `id` the widths are remembered (`resizable: false` turns it off).
+`locate()` also works while new results are arriving. Give the container a height; a table that is alone in a dock fills it.
 
 **`kit.form(container, { fields, onChange(values, id) })`**: labelled rows.
 
@@ -439,7 +442,8 @@ await api.modes.deactivate()
 handle.remove()
 ```
 
-* **Switcher.** When any mode is registered or declared, the view toolbar shows *Analysis: Off ▾*
+* **Switcher.** When any mode is registered or declared, the view toolbar shows *Analysis: Off*, or the active mode as
+  *Plugin · short label*
   (`#vl3dModeButton`, a menu of radio items grouped by plugin, with availability and the reason when unavailable,
   Off first, arrow keys / Enter / Escape) and *Excitation…* (`#vl3dExcitationButton`). With the local server the menu ends
   with *Manage plugins…* and is there even without modes; in a static deployment without modes neither control exists.
@@ -531,8 +535,8 @@ port = { name, layer, at: { x, y }, bbox, pin?: { name, hierPath } }            
 * Records are shared between callers: do not modify them.
 
 In the viewer: *Inspector → Passives* (list, kind, unmark, mark the selection, word table) and the right-click
-menus of the 3D view and of the hierarchy rows. The list is stored per layout key, the word table per browser;
-*Import…* and *Export* move both to another browser or machine.
+menus of the 3D view and of the hierarchy rows. Both are kept on the computer that runs the viewer, the list per layout key (without the local server: in this
+browser); *Import…* and *Export* move them to another machine.
 
 ## Technology
 
@@ -553,11 +557,11 @@ api.on('tech:changed', recompute);
 | Member | Notes |
 |---|---|
 | `get()` | the table (`vl3d.tech.v1`, below), frozen |
-| `set(patch)` | user edits: `{ thickThresholdUm?, layers?: { M6: { material?, thickClass?, conductivitySPerM?, sheetResistanceOhmSq?, resistancePerCutOhm?, cutSizeUm?, limits?: { … } } } }` (or `layers` as an array with `name`). `null` for a field, or for a layer, undoes the edit. All or nothing: an invalid value throws `VL3D-E2026` with `error.field`. Returns the new table |
+| `set(patch)` | user edits: `{ thickThresholdUm?, layers?: { M6: { thicknessUm?, material?, thickClass?, conductivitySPerM?, sheetResistanceOhmSq?, resistancePerCutOhm?, cutSizeUm?, limits?: { … } } } }` (or `layers` as an array with `name`). `null` for a field, or for a layer, undoes the edit. All or nothing: an invalid value throws `VL3D-E2026` with `error.field`. Returns the new table |
 | `reset(layerName?)` | drops all edits, or those of one layer |
 | `edits()` | the user's edits only |
 | `export()` | plain JSON for a backend or a file: the table plus `edits` |
-| `import(document)` | replaces the edits by those of an exported file, or by the non-generic values of a hand-written `vl3d.tech.v1` table |
+| `import(document)` | replaces the edits by those of an exported file, by the non-generic values of a hand-written `vl3d.tech.v1` table, or by a [layer profile](LAYER_PROFILES.md): its electrical data and every thickness it does not mark `approximate` |
 | `defaults()` | the generic values, with a `note` that says what they are |
 | `openPanel({ role?, layer? })` | opens the *Technology* window, optionally at a layer: use it where a result depends on a placeholder |
 
@@ -579,9 +583,15 @@ api.on('tech:changed', recompute);
 * **Conductivity and sheet resistance** describe the same thing. The best source that gives one also gives the
   other through the thickness (`derived`). Changing the material drops the profile's conductivity for that layer.
 * **Thick or thin**: thick from `thickThresholdUm` (1 µm unless changed), or as the user says.
+* **Thickness**: the layer stack's, or the user's. `sources.thicknessUm` is `'assumed'` when the layout has no real layer data and the height
+  is only what the drawing uses: say so next to every result that depends on it. A user's thickness moves `zTopUm` and everything above, so that the
+  gaps between layers stay; `dielectrics` move along. **It changes this table only**: `api.stack` and the 3D view keep the heights that are drawn. For
+  physics take heights from `api.tech`, for placing objects in the scene take them from `api.stack`.
 * **Cut size**: the profile's, else the smallest drawn cut of the layer (`layout`).
 * **Persistence**: per technology, that is the layout's `technology.profile` id, or the layout library when the
-  layout has no profile of its own. All cells of a technology share the edits.
+  layout has no profile of its own. All cells of a technology share the edits. They are kept on the computer that runs the viewer
+  (`<config directory>/user-data/`), so another browser finds them; the browser holds a copy that works without a server. After a change made
+  elsewhere is loaded, `tech:changed` has `source: 'sync'`.
 
 In the viewer: *Layers → Technology…*. The table shows every value with its origin; the editor below changes the
 chosen layer or, with *Apply to*, its whole class (thick/thin × material).
@@ -721,7 +731,7 @@ Details worth knowing when you write an extension:
 22. Added in 1.3.0: `overlay.shapeOpacity`, `overlay.points`, `overlay.arrows`, `ui.kit`, `ui.settings`, `plugins`,
     `backend.service` and the event `plugins:changed`. `modes.list()` entries carry the plugin's name in `plugin`, and
     modes of one plugin are listed together.
-22. Engine services: `api.passives` and `api.tech` are the same objects for every extension and for
+23. Engine services: `api.passives` and `api.tech` are the same objects for every extension and for
     `window.VL3D` (their data is not namespaced by extension). `api.passives` is independent of the older
     `passives` *service* of the built-in EM extension, whose records are one per winding.
 
