@@ -21,6 +21,7 @@ import json_files  # noqa: E402
 import layout_hierarchy  # noqa: E402
 
 DBU = 1000
+DUMP = "@".join(("SYNTH", "TOP", "layout"))
 MOVES = {  # what each orientation does to a point, written out by hand
     "R0": lambda x, y: (x, y), "R90": lambda x, y: (-y, x), "R180": lambda x, y: (-x, -y), "R270": lambda x, y: (y, -x),
     "MX": lambda x, y: (x, -y), "MY": lambda x, y: (-x, y), "MXR90": lambda x, y: (y, x), "MYR90": lambda x, y: (-y, -x),
@@ -148,7 +149,7 @@ class LayoutHierarchy(unittest.TestCase):
         name = "case%d" % len(os.listdir(self.work))
         raw, out = os.path.join(self.work, name, "raw"), os.path.join(self.work, name, "out")
         os.makedirs(raw)
-        writer(os.path.join(raw, "SYNTH@TOP@layout.tsv"), kwargs.get("cells") or masters())
+        writer(os.path.join(raw, DUMP + ".tsv"), kwargs.get("cells") or masters())
         environment = dict(os.environ, **kwargs.get("environment", {}))
         for variable in ("VL3D_PDK_PROFILE", "VL3D_PDK_PROFILE_DIR", "VL3D_PDK_PROFILE_DIRS"):
             if variable not in kwargs.get("environment", {}):
@@ -162,7 +163,7 @@ class LayoutHierarchy(unittest.TestCase):
             self.assertNotIn("Traceback", self.output)
             return None
         self.assertEqual(completed.returncode, 0, self.output)
-        path = os.path.join(out, "SYNTH@TOP@layout.json")
+        path = os.path.join(out, DUMP + ".json")
         with open(path, "rb") as handle:
             data = handle.read()
         with gzip.open(path + ".gz", "rb") as handle:
@@ -287,7 +288,7 @@ class LayoutHierarchy(unittest.TestCase):
             handle.write("DEFINE SYNTH ./SYNTH\n")
         tool = os.path.join(self.work, "bin", "virtuoso")
         with open(tool, "w") as handle:
-            handle.write('#!/bin/bash\necho started >> "$HOME/started"\ncp "%s/dump.tsv" "$VL3D_OUT_DIR/SYNTH@TOP@layout.tsv"\n' % self.work)
+            handle.write('#!/bin/bash\necho started >> "$HOME/started"\ncp "%s/dump.tsv" "$VL3D_OUT_DIR/%s.tsv"\n' % (self.work, DUMP))
         os.chmod(tool, 0o755)
         if self.export("--help-me").returncode != 2:
             self.skipTest("the checkout is not readable for another account")
@@ -311,7 +312,7 @@ class LayoutHierarchy(unittest.TestCase):
         self.assertFalse(os.path.exists(os.path.join(self.home, ".cache")))
         with open(os.path.join(data, "manifest.json")) as handle:
             cells = json.load(handle)["cells"]
-        self.assertEqual([(cell["cell"], cell["shapeCount"], cell["path"]) for cell in cells], [("TOP", 108, "data/SYNTH@TOP@layout.json")])
+        self.assertEqual([(cell["cell"], cell["shapeCount"], cell["path"]) for cell in cells], [("TOP", 108, "data/%s.json" % DUMP)])
 
         # Limits: raised by themselves, but not one the user has set, and not in low mode.
         low = {"VL3D_RESOURCE_MODE": "low"}
