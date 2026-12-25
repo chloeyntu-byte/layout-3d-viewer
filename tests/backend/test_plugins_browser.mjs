@@ -258,6 +258,19 @@ try {
   await dialog.waitFor({ state: 'visible' });
   assert.ok(await dialog.evaluate((node) => node.scrollWidth <= node.clientWidth + 1 && node.getBoundingClientRect().right <= innerWidth), 'the manager fits a narrow window');
   await shot('manager-narrow-dark');
+
+  // ---- a server without plugins ------------------------------------------------------------------------------------------
+  const bare = await browser.newPage({ viewport: { width: 1200, height: 760 } });
+  bare.on('pageerror', (error) => errors.push(error.message));
+  await bare.route('**/api/extensions', (route) => route.fulfill({ json: { apiVersion: 1, extensions: [], rejected: [] } }));
+  await bare.route('**/api/plugins', (route) => route.fulfill({ json: { apiVersion: 1, extensions: [], rejected: [], shadowed: [], directories: [{ path: '/data/plugins', source: 'default', default: true, exists: false }] } }));
+  await bare.goto(`http://127.0.0.1:${port}/public/?theme=dark&style=studio`);
+  await bare.evaluate(() => window.VL3D.ready);
+  await bare.evaluate(() => window.VL3D.plugins.open());
+  assert.match(await bare.locator('#vl3dPluginsDialog').textContent(), /No plugins installed[\s\S]*Copy or link[\s\S]*\/data\/plugins/);
+  await pause(300);
+  await bare.screenshot({ path: join(outputDirectory, 'manager-empty-dark.png') });
+  await bare.close();
   assert.deepEqual(errors, []);
   console.log('Plugin browser tests passed: shared backend, manager, switcher groups, kit table and form, points, arrows, opacity, clean-up');
 } finally {

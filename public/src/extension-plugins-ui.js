@@ -60,7 +60,7 @@ export function openPluginDialog({ kit, list, details, manage, doctor, available
     const { backend } = plugin;
     const line = el('div', 'vl3d-plugin-backend');
     if (!backend) { line.append(el('p', '', 'Runs in the browser')); return line; }
-    const [text, kind] = backend.external && backend.state === 'stopped' ? ['Not contacted yet', 'neutral'] : BACKEND_TEXT[backend.state] || [backend.state, 'neutral'];
+    const [text, kind] = !plugin.enabled ? ['Off', 'neutral'] : backend.external && backend.state === 'stopped' ? ['Not contacted yet', 'neutral'] : BACKEND_TEXT[backend.state] || [backend.state, 'neutral'];
     const sharing = backend.service ? list().filter((entry) => entry.enabled && entry.backend?.service === backend.service && entry.id !== plugin.id).map((entry) => entry.name) : [];
     line.append(badge(text, { kind }), el('p', '', backend.service ? `Service ${backend.service}${sharing.length ? `, shared with ${sharing.join(' and ')}` : ''}` : backend.external ? 'External backend' : 'Own backend'));
     if (plugin.enabled && backend.state !== 'starting') {
