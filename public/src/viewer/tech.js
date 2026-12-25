@@ -3,7 +3,7 @@
 // are stored per technology (the layer profile's id, or the layout library when there is no profile).
 // No DOM and no viewer imports; the panel (panels/tech-panel.js) is imported when it is first opened.
 import {
-  DEFAULT_CUT_OHM, DEFAULT_LIMITS, DEFAULT_POLY_OHM_SQ, DEFAULT_THICK_THRESHOLD_UM, MATERIALS, PLACEHOLDER_NOTE,
+  DEFAULT_CUT_OHM, DEFAULT_LIMITS, DEFAULT_POLY_OHM_SQ, DEFAULT_THICK_THRESHOLD_UM, MATERIALS, PLACEHOLDER_NOTE, THICK_RULE,
   buildTechnology, editsFromDocument, mergeEdits,
 } from '../tech-model.js';
 
@@ -78,7 +78,7 @@ export function createTechService(host) {
     reset(layer) { needLayout(); return store(layer == null ? {} : mergeEdits(readEdits(), { layers: { [layer]: null } }), 'reset'); },
     import(document) { needLayout(); return store(editsFromDocument(document), 'import'); },
     defaults: () => ({
-      note: PLACEHOLDER_NOTE, thickThresholdUm: DEFAULT_THICK_THRESHOLD_UM, limits: DEFAULT_LIMITS, materials: MATERIALS,
+      note: PLACEHOLDER_NOTE, thickThresholdUm: DEFAULT_THICK_THRESHOLD_UM, thickRule: THICK_RULE, limits: DEFAULT_LIMITS, materials: MATERIALS,
       resistancePerCutOhm: DEFAULT_CUT_OHM, polySheetResistanceOhmSq: DEFAULT_POLY_OHM_SQ,
     }),
     // What a backend needs, as plain JSON: the resolved table plus the edits it came from.

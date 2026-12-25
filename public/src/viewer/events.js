@@ -19,6 +19,7 @@ import { closeContextMenu, hideHoverTip, showHoverTip, visiblePickAt } from './p
 import { updateLayerPanel } from './panels/layers.js';
 import { refreshHighlightedMasterPaths, updateHierarchyPanel } from './panels/hierarchy.js';
 import { updateNetPanel } from './panels/nets.js';
+import { bindWorkspace } from './workspace.js';
 import { syncDrawerState, toggleWorkspacePanel, updatePinAndConnectionLists, updateSelectionLegend } from './panels/inspector.js';
 import { cancelCurrentLoad, closeLibraryDialog, handleLoadError, loadPublicExample, openLibraryDialog, pickLibrary, renderCatalogOptions, selectTypedRecord, submitLoadSource, syncDialogCells, syncLoadSourceFields, syncStreamMappingFields, updateCellControlState, updateLoadInputStatus } from './load-ui.js';
 import { loadLocalFile, loadSelectedCell } from './loader.js';
@@ -71,6 +72,7 @@ export function bindEvents() {
   cancelPhysicalTraceBtn?.addEventListener('click', () => { cancelPhysicalTrace(false); updateAllColors(); });
   window.addEventListener('beforeunload', () => cancelPhysicalTrace(true));
 
+  bindWorkspace();
   for (const drawer of [workspaceDrawer, inspectorDrawer]) {
     if (!drawer) continue;
     syncDrawerState(drawer);

@@ -46,12 +46,19 @@ Performance and reload (browser)
 - An extension module's `deactivate()` is called when its plugin is switched off.
 - A `PYTHONPATH` in a manifest's `backend.env` is put before the user's own instead of replacing it.
 
+- A running analysis mode has more room: the explorer folds away, unrelated inspector sections close, the mode's panel comes into view, and docks remember their height. *Wide view* folds the side panels by hand.
+- *Appearance* floats over the view instead of pushing it down, and the toolbar takes two rows.
+- Metals count as thick relative to the process's routing metal (2.5 times, between 0.5 and 2 µm) instead of from a fixed 1 µm.
+- The status line is shorter: warnings as keywords, their text in the tooltip.
+
 ### Deprecated
 
 - `api.services.get('passives')` (one record per winding): use `api.passives`. The engine answers in the old shape for now.
 
 ### Fixed
 
+- The *Analysis* menu stays inside the window.
+- *Undo* in the Technology window works after the window was closed.
 - Colour bars label both ends and place round values where they belong; on a log scale the labels used to be spread evenly.
 - `api.camera.flyTo({ zUm })` now looks at that height.
 

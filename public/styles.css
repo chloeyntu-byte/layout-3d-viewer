@@ -1929,3 +1929,25 @@ body[data-vl3d-style="studio"] .tech-panel { box-shadow: none; }
 
 /* The active mode's panel: the same heading for every plugin. */
 .inspector-mode-slot > details > summary { padding: 2px 0 6px; color: var(--text); font-size: 13px; font-weight: 700; }
+
+/* ---- Appearance floats over the view, next to "Wide view" ---- */
+.topbar-primary { grid-template-columns: auto minmax(0, 1fr) auto; }
+.topbar-tools { position: relative; display: flex; align-items: flex-start; gap: 6px; }
+.topbar-tools > button, .topbar-tools > .topbar-secondary > summary { display: inline-flex; align-items: center; height: 32px; min-height: 32px; padding: 0 10px; border: 1px solid var(--line); border-radius: 5px; background: var(--surface-raised); color: var(--text); font-size: 12px; list-style: none; white-space: nowrap; }
+.topbar-tools > .topbar-secondary > summary::-webkit-details-marker { display: none; }
+.topbar-tools > button:hover, .topbar-tools > .topbar-secondary > summary:hover { border-color: var(--line-strong); }
+.topbar-tools > .topbar-secondary > summary:focus-visible { outline: 2px solid var(--accent-2); outline-offset: 1px; }
+.topbar-tools > button[aria-pressed="true"], .topbar-tools > .topbar-secondary[open] > summary { border-color: color-mix(in srgb, var(--accent-2) 54%, transparent); background: var(--accent-2-soft); color: var(--accent-2); }
+.topbar-secondary > .appearance-controls { position: absolute; top: calc(100% + 6px); right: 0; z-index: 46; width: min(880px, calc(100vw - 28px)); max-height: min(70vh, 640px); padding: 10px 12px; overflow: auto; border: 1px solid var(--line-strong); border-radius: 8px; background: var(--surface); box-shadow: var(--shadow); overscroll-behavior: contain; }
+.appearance-controls .view-options-list { max-height: none; overflow: visible; }
+.appearance-controls .quality-control, .appearance-controls .palette-control, .appearance-controls .theme-control { width: auto; }
+.appearance-controls select { min-width: 9.5em; }
+body[data-vl3d-style="studio"] .topbar-secondary > .appearance-controls { box-shadow: none; }
+@media (max-width: 1500px) { .brand-copy small { display: none; } .source-group .cell-search { flex-basis: 90px; } .source-group .source-control { flex-basis: 150px; } }
+@media (max-width: 900px) { .topbar-tools > #wideViewBtn { display: none; } }
+/* Sections of the inspector that fold. */
+.inspector-section > summary.section-title-row { cursor: pointer; list-style: none; }
+.inspector-section > summary.section-title-row::-webkit-details-marker { display: none; }
+.inspector-section > summary.section-title-row::before { content: ""; flex: none; align-self: center; width: 0; height: 0; margin-right: 2px; border: 4px solid transparent; border-left: 6px solid var(--muted); border-right: 0; }
+.inspector-section[open] > summary.section-title-row::before { transform: rotate(90deg); }
+.inspector-section > summary.section-title-row > h3 { flex: 1; font-size: 12px; }

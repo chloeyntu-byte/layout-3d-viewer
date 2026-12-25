@@ -170,7 +170,7 @@ try {
   await page.locator('#technologyBtn').click();
   const panel = page.locator('#techPanel');
   await panel.waitFor();
-  assert.match(await panel.locator('.tech-notice').textContent(), /generic placeholders.*not your process/s);
+  assert.match(await panel.locator('.tech-notice:not(.tech-heights)').textContent(), /generic placeholders.*not your process/s);
   const row = (layer) => panel.locator(`.vl3d-kit-tr[data-key="${layer}"]`);
   const field = (key) => panel.locator(`.tech-editor [data-field="${key}"]`);
   const limitOf = (layer) => page.evaluate((name) => window.VL3D.tech.get().layers.find((entry) => entry.name === name), layer);

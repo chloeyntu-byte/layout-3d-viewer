@@ -3,7 +3,19 @@
 // every value. Pure functions (no DOM); the service is public/src/viewer/tech.js.
 
 export const TECH_SCHEMA = 'vl3d.tech.v1';
-export const DEFAULT_THICK_THRESHOLD_UM = 1;
+export const DEFAULT_THICK_THRESHOLD_UM = 1; // without any metal to compare with
+// Thick metal is thick compared with the process's own routing metal: from 2.5 times the thinnest routing
+// metals (everything within 1.5 times the thinnest one), but never below 0.5 um and never above 2 um.
+const THICK_FACTOR = 2.5;
+const THICK_RANGE = [0.5, 2];
+export const THICK_RULE = 'at least 2.5 times the thinnest routing metals of the technology, between 0.5 and 2 um';
+export function thickRule(thicknesses) {
+  const sorted = thicknesses.filter((t) => t > 0).sort((a, b) => a - b);
+  if (!sorted.length) return { thresholdUm: DEFAULT_THICK_THRESHOLD_UM, routingUm: null };
+  const thinnest = sorted.filter((t) => t <= 1.5 * sorted[0]);
+  const routingUm = thinnest[Math.floor((thinnest.length - 1) / 2)];
+  return { thresholdUm: Number(Math.min(THICK_RANGE[1], Math.max(THICK_RANGE[0], THICK_FACTOR * routingUm)).toPrecision(3)), routingUm };
+}
 export const J_LIMITS = Object.freeze(['jAvgMaPerUm2', 'jRmsMaPerUm2', 'jPeakMaPerUm2']);
 export const CUT_LIMITS = Object.freeze(['iAvgMaPerCut', 'iRmsMaPerCut', 'iPeakMaPerCut']);
 const NUMBER_FIELDS = Object.freeze(['thicknessUm', 'conductivitySPerM', 'sheetResistanceOhmSq', 'resistancePerCutOhm']);
@@ -108,7 +120,6 @@ function metalNextTo(layer, metals) {
 // layers: api.stack.layers(); edits: { thickThresholdUm?, layers?: { NAME: {…} } } (normalizeEdits);
 // drawnCutUm(layerName) -> [w, h] | null: size of a drawn cut, used when the profile has none.
 export function buildTechnology({ layers = [], edits = {}, dielectrics = [], substrate = null, technologyId = '', drawnCutUm = () => null } = {}) {
-  const thickThresholdUm = positive(edits.thickThresholdUm) ?? DEFAULT_THICK_THRESHOLD_UM;
   let anyProfile = dielectrics.length > 0;
   const anyUser = edits.thickThresholdUm != null || Object.keys(edits.layers || {}).length > 0;
   const metals = [];
@@ -116,6 +127,8 @@ export function buildTechnology({ layers = [], edits = {}, dielectrics = [], sub
   const EDITABLE = ['metal', 'poly', 'via', 'contact'];
   const ownThickness = (layer) => (EDITABLE.includes(roleOf(layer)) ? positive(editsOf(layer).thicknessUm) : null);
   const heightOf = heightMap(layers, ownThickness);
+  const rule = thickRule(layers.filter((layer) => roleOf(layer) === 'metal').map((layer) => ownThickness(layer) ?? (Number(layer.thicknessUm) || 0)));
+  const thickThresholdUm = positive(edits.thickThresholdUm) ?? rule.thresholdUm;
 
   const build = (layer) => {
     const role = roleOf(layer);
@@ -202,7 +215,7 @@ export function buildTechnology({ layers = [], edits = {}, dielectrics = [], sub
   for (const layer of layers) if (!built.has(layer)) built.set(layer, build(layer));
   return {
     schema: TECH_SCHEMA, technologyId, source: anyUser ? (anyProfile ? 'mixed' : 'user') : (anyProfile ? 'profile' : 'default'),
-    thickThresholdUm, layers: layers.map((layer) => built.get(layer)),
+    thickThresholdUm, thickThresholdSource: positive(edits.thickThresholdUm) != null ? 'user' : 'derived', routingThicknessUm: rule.routingUm, layers: layers.map((layer) => built.get(layer)),
     dielectrics: dielectrics.map((entry) => ({ ...entry, zBottomUm: heightOf(entry.zBottomUm), zTopUm: heightOf(entry.zTopUm) })), substrate,
   };
 }
@@ -324,5 +337,5 @@ export function editsFromDocument(document) {
     if (Object.keys(limits).length) entry.limits = limits;
     return entry;
   }).filter((entry) => Object.keys(entry).length > 1);
-  return mergeEdits({}, { layers, ...(document.thickThresholdUm != null && document.thickThresholdUm !== DEFAULT_THICK_THRESHOLD_UM ? { thickThresholdUm: document.thickThresholdUm } : {}) });
+  return mergeEdits({}, { layers, ...(document.thickThresholdUm != null && (document.thickThresholdSource ? document.thickThresholdSource === 'user' : document.thickThresholdUm !== DEFAULT_THICK_THRESHOLD_UM) ? { thickThresholdUm: document.thickThresholdUm } : {}) });
 }

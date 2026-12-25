@@ -1,7 +1,7 @@
 // api.tech (public/src/tech-model.js, viewer/tech.js) in node: the generated table and the origin of each value,
 // edits and their persistence per technology, import/export, defaults, validation.
 import assert from 'node:assert/strict';
-import { DEFAULT_LIMITS, J_LIMITS, buildTechnology, editsFromDocument, mergeEdits } from '../../public/src/tech-model.js';
+import { DEFAULT_LIMITS, J_LIMITS, buildTechnology, editsFromDocument, mergeEdits, thickRule } from '../../public/src/tech-model.js';
 import { createTechService } from '../../public/src/viewer/tech.js';
 
 const layer = (name, semantic, zBottomUm, thicknessUm, electrical = {}, extra = {}) => ({ name, semantic, zBottomUm, zTopUm: zBottomUm + thicknessUm, thicknessUm, approximate: false, visible: true, electrical, ...extra });
@@ -22,7 +22,7 @@ const by = (table, name) => table.layers.find((entry) => entry.name === name);
   const table = buildTechnology({ layers: STACK, drawnCutUm: (name) => (name === 'CT' ? [0.1, 0.1] : null) });
   assert.equal(table.schema, 'vl3d.tech.v1');
   assert.equal(table.source, 'profile');
-  assert.equal(table.thickThresholdUm, 1);
+  assert.deepEqual([table.thickThresholdUm, table.thickThresholdSource, table.routingThicknessUm], [0.5, 'derived', 0.2], '2.5 x the routing metal');
   assert.deepEqual(table.layers.map((entry) => entry.name), STACK.map((entry) => entry.name), 'stack order is kept');
   const ma = by(table, 'MA');
   assert.deepEqual([ma.role, ma.material, ma.materialSource, ma.thickClass, ma.conductivitySPerM, ma.sources.conductivitySPerM], ['metal', 'Cu', 'assumed', 'thin', 5.8e7, 'assumed']);
@@ -133,7 +133,7 @@ const by = (table, name) => table.layers.find((entry) => entry.name === name);
   assert.deepEqual([span('GP'), span('MA'), span('VA'), span('MB'), span('RDL1')], [[0, 0.2, 0.2], [0.5, 1.7, 1.2], [1.7, 2.1, 0.4], [2.1, 3.1, 1], [3.6, 5.1, 1.5]], 'layers above move along, gaps stay');
   assert.deepEqual(after.dielectrics.map((entry) => [entry.zBottomUm, entry.zTopUm]), [[0, 0.5], [1.7, 6]]);
   const ma = by(after, 'MA');
-  assert.deepEqual([ma.thickClass, ma.approximate, ma.sources.thicknessUm, by(after, 'VA').approximate], ['thick', false, 'user', true]);
+  assert.deepEqual([ma.thickClass, ma.approximate, ma.sources.thicknessUm, by(after, 'VA').approximate], ['thin', false, 'user', true], 'the class is judged on the edited stack');
   assert.ok(Math.abs(ma.sheetResistanceOhmSq - 1 / (5.8e7 * 1.2e-6)) < 1e-6, 'sheet resistance follows');
   assert.deepEqual(by(buildTechnology({ layers: rough, edits: mergeEdits(edits, { layers: { MA: { thicknessUm: null } } }) }), 'MA').thicknessUm, 0.2, 'null undoes it');
   assert.throws(() => mergeEdits({}, { layers: { MA: { thicknessUm: 0 } } }), /positive/);
@@ -147,6 +147,24 @@ const by = (table, name) => table.layers.find((entry) => entry.name === name);
   assert.deepEqual(edits.layers, { MA: { thicknessUm: 0.35 }, MB: { material: 'Al', limits: { jAvgMaPerUm2: 4 } }, VA: { resistancePerCutOhm: 1.5, cutSizeUm: [0.3, 0.3] } }, 'approximate thicknesses are not taken');
   assert.throws(() => editsFromDocument({ schemaVersion: 1, rules: [] }), /names no layers/);
   assert.throws(() => editsFromDocument({ schemaVersion: 1, streamLayers: { '1/0': { name: 'M1', thicknessUm: 1, approximate: true } } }), /only approximate/);
+}
+
+// ---- what counts as thick ------------------------------------------------------------------------------------------------
+for (const [metals, threshold, thick] of [
+  [[0.18, 0.22, 0.22, 0.22, 0.9, 3.4], 0.5, [0.9, 3.4]],       // the metal below the top is thick, too
+  [[0.09, 0.1, 0.1, 0.2, 0.2, 0.8, 1.4, 3.3], 0.5, [0.8, 1.4, 3.3]],
+  [[0.35, 0.5, 0.5, 0.5, 2.0], 1.25, [2.0]],
+  [[0.8, 0.8, 3], 2, [3]],
+  [[3], 2, [3]],                                                // one metal: judged by itself
+  [[], 1, []],
+]) {
+  const rule = thickRule(metals);
+  assert.deepEqual([rule.thresholdUm, metals.filter((t) => t >= rule.thresholdUm)], [threshold, thick], metals.join());
+}
+{
+  const set = buildTechnology({ layers: STACK, edits: { thickThresholdUm: 3 } });
+  assert.deepEqual([set.thickThresholdUm, set.thickThresholdSource, by(set, 'MB').thickClass], [3, 'user', 'thin']);
+  assert.deepEqual(editsFromDocument({ schema: 'vl3d.tech.v1', thickThresholdUm: 0.5, thickThresholdSource: 'derived', layers: [] }), {}, 'an automatic threshold is not an edit');
 }
 
 console.log('Technology tests passed: generated table, origins, edits, persistence, import/export, validation');

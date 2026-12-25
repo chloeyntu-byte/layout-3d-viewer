@@ -123,6 +123,12 @@ Guidelines:
 * Do the work in a mode, not at start. The host removes whatever the mode created when it ends.
 * Take tables, forms and states from `api.ui.kit`; they follow the theme, work with the keyboard and look like the
   rest of the viewer.
+* Put things where users of the other plugins look for them. **Inspector panel** (`ctx.panel`): where the data comes from, the few
+  controls that change the picture, headline numbers, and the details of the one thing that is selected; short, in that order, with
+  rarely used options folded away. **Bottom dock** (`ctx.dock`): tables with many rows or more than four columns, plots over time.
+  No dock when there is no such table: the picture needs the height. **3D view**: colours with a legend, labels only at the few places
+  that matter. Do not repeat the plugin's name in titles; the engine puts it in front. Notes such as *estimate, not sign-off* belong in the panel, not in a
+  title.
 * Many users have no GPU. Draw static overlays, change values with `update()`, and do not animate.
 * When data is missing, say so (*assumed*, *not available*) instead of failing.
 * Release timers, workers and `document` listeners on `ctx.signal`. Export `deactivate()` when the module holds something of

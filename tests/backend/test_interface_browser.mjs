@@ -24,6 +24,8 @@ plugin('two-modes', { name: 'Parasitics tool', minViewerVersion: '1.3', modes: [
   { id: 'two-a', title: 'Parasitics', description: 'C and R of every net', order: 10 },
   { id: 'two-b', title: 'Coupling neighbours of the selected net', shortLabel: 'Coupling', description: 'Strongest neighbours in 3D', order: 11 }] }, simple(['two-a', 'two-b']));
 plugin('one-mode', { name: 'Current tool', modes: [{ id: 'one-a', title: 'Current tool: current density & reliability of every net', description: 'Against each layer’s limits', order: 20 }] }, simple(['one-a']));
+plugin('dock-tool', { name: 'Dock tool', modes: [{ id: 'with-dock', title: 'Dock tool', description: 'A table under the picture', order: 25 }] },
+  `export function activate(api) { api.modes.register({ id: 'with-dock', activate(ctx) { api.ui.kit.table(ctx.dock({ size: 260 }), { noun: 'net', rowKey: 'key', rows: api.layout.nets(), columns: [{ key: 'name', title: 'Net', fixed: true, grow: true }, { key: 'shapeCount', title: 'Shapes', kind: 'count' }] }); } }); }\n`);
 plugin('from-the-future', { name: 'Future tool', minViewerVersion: '99.1', modes: [{ id: 'future', title: 'Future', order: 30 }] }, 'throw new Error("must not be loaded");\n');
 
 const child = spawn(process.execPath, [join(root, 'tools/server.mjs'), '--root', root, '--port', '0', '--data-dir', join(directory, 'data'), '--state-dir', join(directory, 'state'), '--plugins', join(directory, 'plugins')],
@@ -76,7 +78,7 @@ try {
   }
   await page.setViewportSize({ width: 1280, height: 800 });
   await button.click();
-  const groups = await page.locator('#vl3dModeMenu [role="group"]').evaluateAll((nodes) => nodes.map((node) => [node.querySelector('.vl3d-modes-group').textContent, [...node.querySelectorAll('.vl3d-modes-title')].map((title) => title.textContent)]));
+  const groups = await page.locator('#vl3dModeMenu [role="group"]').evaluateAll((nodes) => nodes.filter((node) => node.querySelector('.vl3d-modes-group')).map((node) => [node.querySelector('.vl3d-modes-group').textContent, [...node.querySelectorAll('.vl3d-modes-title')].map((title) => title.textContent)]));
   assert.deepEqual(groups, [['Parasitics tool', ['Parasitics', 'Coupling']], ['Current tool', ['Current density & reliability of every net']]], 'grouped, short, without the repeated plugin name, without the incompatible plugin');
   const menuBox = await page.locator('#vl3dModeMenu').boundingBox();
   assert.ok(menuBox.x >= 0 && menuBox.x + menuBox.width <= 1280, 'the menu stays in the window');
@@ -87,6 +89,63 @@ try {
   assert.match(await future.textContent(), /Incompatible.*Needs Layout 3D Viewer 99\.1\.0 or newer; this is \d/s);
   await shot(page, 'plugin-incompatible');
   await page.keyboard.press('Escape');
+
+  // ---- room for the picture -----------------------------------------------------------------------------------------
+  await page.evaluate(() => window.VL3D.modes.deactivate());
+  await page.setViewportSize({ width: 1600, height: 960 });
+  await pause(200);
+  const state = () => page.evaluate(() => ({ explorer: document.querySelector('.sidebar .workspace-drawer').open, pins: document.querySelector('#pinSection').open, trace: document.querySelector('#traceSection').open,
+    scroll: document.querySelector('.inspector-scroll').scrollTop, view: [document.querySelector('#viewport').clientWidth, document.querySelector('#viewport').clientHeight], bar: document.querySelector('.topbar').getBoundingClientRect().height,
+    wide: document.querySelector('#wideViewBtn').getAttribute('aria-pressed') }));
+  const off = await state();
+  assert.deepEqual([off.explorer, off.pins, off.trace, off.wide], [true, true, true, 'false']);
+  assert.ok(off.bar <= 92, `two toolbar rows: ${off.bar}`);
+  await page.evaluate(() => { document.querySelector('.inspector-scroll').scrollTop = 400; });
+  await page.evaluate(async () => { await window.VL3D.modes.activate('two-a'); window.__api.modes.active(); });
+  await page.waitForFunction(() => document.querySelector('#viewport').clientWidth > 1100);
+  const running = await state();
+  assert.deepEqual([running.explorer, running.pins, running.trace, running.scroll, running.wide], [false, false, false, 0, 'true']);
+  await page.evaluate(() => { document.querySelector('.inspector-scroll').scrollTop = 200; });
+  await page.evaluate(() => window.VL3D.modes.activate('with-dock'));
+  await page.locator('.vl3d-dock').waitFor();
+  await pause(200);
+  const docked = await state();
+  assert.ok(docked.view[0] >= 1100 && docked.view[1] >= 600, `the picture with a dock at 1600 x 960: ${docked.view}`);
+  assert.equal(docked.scroll, 0, 'another mode starts at the top');
+  await shot(page, 'analysis-1600x960');
+  // The dock keeps the height the user gives it.
+  const edge = await page.locator('.vl3d-dock-handle').boundingBox();
+  await page.mouse.move(edge.x + 200, edge.y + 2);
+  await page.mouse.down();
+  await page.mouse.move(edge.x + 200, edge.y - 78, { steps: 4 });
+  await page.mouse.up();
+  const dockHeight = () => page.locator('.vl3d-dock').evaluate((node) => Math.round(node.getBoundingClientRect().height));
+  const taller = await dockHeight();
+  await page.evaluate(async () => { await window.VL3D.modes.deactivate(); await window.VL3D.modes.activate('with-dock'); });
+  assert.equal(await dockHeight(), taller);
+  await page.evaluate(() => window.VL3D.modes.deactivate());
+  await page.waitForFunction(() => document.querySelector('.sidebar .workspace-drawer').open && document.querySelector('#pinSection').open);
+  // Opened by the user during a mode: respected now and next time.
+  await page.evaluate(() => window.VL3D.modes.activate('two-a'));
+  await page.locator('.sidebar .workspace-drawer > summary').click();
+  await page.evaluate(async () => { await window.VL3D.modes.deactivate(); await window.VL3D.modes.activate('two-b'); });
+  assert.equal((await state()).explorer, true);
+  await page.locator('#wideViewBtn').click();
+  assert.equal((await state()).explorer, false);
+  await page.evaluate(() => window.VL3D.modes.deactivate());
+  await page.locator('#wideViewBtn').click();
+  assert.equal((await state()).explorer, true);
+  // Appearance floats.
+  await page.locator('#appearanceToolbar > summary').click();
+  assert.deepEqual((await state()).view, off.view, 'the picture keeps its size');
+  const floating = await page.locator('.appearance-controls').boundingBox();
+  assert.ok(floating.x >= 0 && floating.x + floating.width <= 1600 && floating.y + floating.height <= 960);
+  await shot(page, 'appearance-1600x960');
+  await page.keyboard.press('Escape');
+  assert.equal(await page.locator('.appearance-controls').isVisible(), false);
+  assert.match(await page.locator('#cellStats').textContent(), /\d+ routes · 3 instances · 3 pins · .* · ⚠ approximate heights/);
+  assert.match(await page.locator('#cellStats').getAttribute('title'), /Approximate/i);
+  await page.setViewportSize({ width: 1280, height: 800 });
 
   // ---- a table in the inspector ------------------------------------------------------------------------------------
   const makeTable = () => page.evaluate(async () => {
@@ -182,6 +241,9 @@ try {
   assert.match(await panel.locator('.tech-heights').textContent(), /^2 of 3 metal thicknesses are placeholders/);
   await shot(page, 'technology-thickness');
   await pause(700); // saved on the server
+  await panel.getByRole('button', { name: 'Close' }).click();
+  await page.evaluate(() => window.VL3D.tech.openPanel({ layer: 'M6' }));
+  assert.equal(await panel.locator('.tech-foot').getByRole('button', { name: 'Undo' }).isEnabled(), true, 'Undo survives closing the window');
   const files = await page.evaluate(async () => (await (await fetch('/api/user-data', { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ entries: [{ kind: 'tech', key: window.VL3D.tech.get().technologyId }] }) })).json()).entries[0].value);
   assert.equal(files.layers.M6.thicknessUm, 3.4);
 

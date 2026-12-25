@@ -89,7 +89,7 @@ function highlightedName(entry, query) {
 
 function findEntryDetail(entry) {
   if (!entry.detail) return '';
-  if (entry.kind === 'net') return ` · ${entry.detail} shapes`;
+  if (entry.kind === 'net') return ` · ${entry.detail} shape${Number(entry.detail) === 1 ? '' : 's'}`;
   if (entry.kind === 'label') return ` · ${entry.detail}`;
   return ` · ${entry.detail}`;
 }

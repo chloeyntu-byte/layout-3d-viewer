@@ -64,6 +64,7 @@ function originBadge(source, field) {
 }
 
 let open = null;
+const histories = new Map(); // technology id -> edits before each change; Undo works after closing the window, too
 
 export function openTechPanel(tech, subscribe, options = {}) {
   if (!open) open = createPanel(tech, subscribe);
@@ -73,7 +74,7 @@ export function openTechPanel(tech, subscribe, options = {}) {
 
 function createPanel(tech, subscribe) {
   const returnFocus = document.activeElement;
-  const history = [];        // edits before each change, for Undo
+  let history = [];          // of the open technology
   let signature = '';        // the layers the tables were built for
   let technology = '';       // technology the history belongs to
   let tabs = null;
@@ -103,9 +104,10 @@ function createPanel(tech, subscribe) {
   status.setAttribute('role', 'status');
   const foot = el('footer', 'tech-foot');
   const threshold = el('label', 'tech-threshold', el('span', '', 'Thick from'));
-  threshold.title = 'Metals at least this thick are "Thick" unless you set their class';
+  const thresholdNote = el('span', 'tech-origin');
   const thresholdInput = kit.numberInput(threshold, { value: 1, unit: 'µm', label: 'Metals are thick from', step: 0.1, required: false, validate: aboveZero,
     onChange: (value) => commit(() => tech.set({ thickThresholdUm: value }), 'Thickness threshold changed') });
+  threshold.append(thresholdNote);
   const undo = kit.button('Undo', { title: 'Undo the last change', onClick: () => {
     const edits = history.pop();
     if (edits) commit(() => tech.import({ schema: 'vl3d.tech.v1', edits }), 'Change undone', false);
@@ -287,12 +289,20 @@ function createPanel(tech, subscribe) {
         : { icon: 'cube', title: 'No layout', text: 'Open a layout to see its layers.' });
       return;
     }
-    // Undo reaches back within one technology, also across cells and reloads of the layout file.
-    if (technology && technology !== table.technologyId) { history.length = 0; undo.disabled = true; }
-    technology = table.technologyId;
+    // Undo reaches back within one technology, also across cells, reloads of the file and closing this window.
+    if (technology !== table.technologyId) {
+      technology = table.technologyId;
+      if (!histories.has(technology)) histories.set(technology, []);
+      history = histories.get(technology);
+      undo.disabled = !history.length;
+    }
     const [kind, ...rest] = table.technologyId.split(':');
     identity.textContent = `${kind === 'profile' ? 'Layer profile' : 'No layer profile, library'} ${rest.join(':')}`;
     thresholdInput.set(table.thickThresholdUm);
+    const automatic = table.thickThresholdSource === 'derived';
+    threshold.title = automatic ? `Metals at least this thick are "Thick" unless you set their class. ${table.routingThicknessUm ? `Chosen from the layers: 2.5 × ${rounded(table.routingThicknessUm)} µm, the thinnest routing metals (at least 0.5, at most 2 µm).` : ''}`
+      : 'Metals at least this thick are "Thick" unless you set their class. Your value; clear the box to go back to the automatic one.';
+    thresholdNote.replaceChildren(automatic ? kit.badge('auto', { title: threshold.title }) : originBadge('user'));
 
     // Without a real stack every result that uses a thickness is only as good as the placeholder.
     const metals = table.layers.filter((layer) => layer.role === 'metal');

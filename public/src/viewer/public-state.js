@@ -48,11 +48,14 @@ export function updateStats() {
     S.currentData.unclassifiedLayerWarning,
     payloadWarningText(S.currentData),
   ].filter(Boolean);
-  const warningText = warnings.length ? ` · ⚠ ${warnings.join(' · ')}` : '';
+  // One word each in the line; the full sentences are in its tooltip.
+  const brief = [S.currentData.approximateStackWarning && 'approximate heights', S.currentData.unclassifiedLayerWarning && 'unknown layers hidden', payloadWarningText(S.currentData) && 'import notes'].filter(Boolean);
+  const warningText = brief.length ? ` · ⚠ ${brief.join(', ')}` : '';
+  const counted = (count, noun) => `${count} ${noun}${count === 1 ? '' : 's'}`;
   const visibleLayers = S.currentData.layers.filter((layer) => S.layerVisibility.get(layer.name) !== false).length;
-  cellStats.textContent = `${S.currentIndex.displayName} · ${S.currentData.shapeCount ?? S.currentData.shapes.length} routes · ${S.currentData.instanceCount ?? S.currentData.instances.length} instances · ${S.currentIndex.pins.length} pins · ${visibleLayers}/${S.currentData.layers.length} layers${incomplete}${warningText}`;
-  cellStats.title = warnings.join('\n');
-  rulerInfo.textContent = `${fmt(S.currentBounds.sizeX)} × ${fmt(S.currentBounds.sizeY)} um · FOV ${fmt(camera.fov)}° · ${S.currentIndex.connectivityMode} connectivity`;
+  cellStats.textContent = `${S.currentIndex.displayName} · ${counted(S.currentData.shapeCount ?? S.currentData.shapes.length, 'route')} · ${counted(S.currentData.instanceCount ?? S.currentData.instances.length, 'instance')} · ${counted(S.currentIndex.pins.length, 'pin')} · ${visibleLayers}/${S.currentData.layers.length} layers${incomplete}${warningText}`;
+  cellStats.title = [cellStats.textContent, ...warnings].join('\n');
+  rulerInfo.textContent = `${fmt(S.currentBounds.sizeX)} × ${fmt(S.currentBounds.sizeY)} um · FOV ${fmt(camera.fov)}° · ${{ oa: 'connections from OA', none: 'no connection data' }[S.currentIndex.connectivityMode] || 'estimated connections'}`;
   if (technologyNotice) {
     technologyNotice.hidden = !S.currentData.approximateStackWarning;
     technologyNotice.textContent = S.currentData.approximateStackWarning || '';

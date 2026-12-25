@@ -447,10 +447,14 @@ handle.remove()
   (`#vl3dModeButton`, a menu of radio items grouped by plugin, with availability and the reason when unavailable,
   Off first, arrow keys / Enter / Escape) and *Excitation…* (`#vl3dExcitationButton`). With the local server the menu ends
   with *Manage plugins…* and is there even without modes; in a static deployment without modes neither control exists.
+* **Room for the picture.** Switching from Off to a mode folds the explorer to its rail and closes the inspector sections that do
+  not belong to the mode (*Pins*, *Connectivity trace*); the mode's panel is on top of the inspector and in view. What the user did not touch
+  comes back at Off, and a user who opens the explorer during a mode has it open next time. *Wide view* does the same by hand.
 * **`ctx`.** `panel` is an inspector section (`data-mode="<id>"`) headed *Plugin · mode title*, as is a dock without a `title`; `dock()` creates a dock under or right
   of the 3D view (`.vl3d-dock`, `data-mode`), resizable with the mouse or the arrow keys on its edge; the 3D
   viewport shrinks by the dock size, so the renderer resizes, and returns to full size when the dock
-  closes. The dock's × closes only the dock. `params` come from `activate(id, params)` or the URL;
+  closes. A bottom dock opens at `size`, or lower where the picture would get less than 600 px; the size the user drags
+  it to is remembered per mode. The dock's × closes only the dock. `params` come from `activate(id, params)` or the URL;
   `signal` aborts on deactivation and on a layout change.
 * **Host cleanup.** Everything the mode's extension creates while the mode is active is tracked and removed
   when it ends: event listeners, `overlay.group`s (also `persist` ones), labels, legends, the shape colour
@@ -566,7 +570,8 @@ api.on('tech:changed', recompute);
 | `openPanel({ role?, layer? })` | opens the *Technology* window, optionally at a layer: use it where a result depends on a placeholder |
 
 ```ts
-{ schema: 'vl3d.tech.v1', technologyId, source: 'profile'|'user'|'mixed'|'default', thickThresholdUm,
+{ schema: 'vl3d.tech.v1', technologyId, source: 'profile'|'user'|'mixed'|'default',
+  thickThresholdUm, thickThresholdSource: 'derived'|'user', routingThicknessUm,
   layers: [{ name, role: 'metal'|'via'|'contact'|'poly'|…, zBottomUm, zTopUm, thicknessUm, approximate,
     material: 'Cu'|'Al'|'Au'|'W'|'poly'|null, materialSource: 'profile'|'user'|'assumed',
     conductivitySPerM, sheetResistanceOhmSq, resistancePerCutOhm, cutSizeUm: [w, h],       // null when not applicable
@@ -582,7 +587,10 @@ api.on('tech:changed', recompute);
   not copper.
 * **Conductivity and sheet resistance** describe the same thing. The best source that gives one also gives the
   other through the thickness (`derived`). Changing the material drops the profile's conductivity for that layer.
-* **Thick or thin**: thick from `thickThresholdUm` (1 µm unless changed), or as the user says.
+* **Thick or thin**: a metal is thick compared with the process's own routing metal, or as the user says. The threshold
+  `thickThresholdUm` is 2.5 times the thinnest routing metals (the middle one of all metals within 1.5 times the thinnest),
+  but at least 0.5 and at most 2 µm; `routingThicknessUm` is the thickness it was taken from. So with 0.2 µm routing, a 0.9 µm metal
+  below the top one is thick as well. The user can set the threshold (`thickThresholdSource: 'user'`) or the class of one layer.
 * **Thickness**: the layer stack's, or the user's. `sources.thicknessUm` is `'assumed'` when the layout has no real layer data and the height
   is only what the drawing uses: say so next to every result that depends on it. A user's thickness moves `zTopUm` and everything above, so that the
   gaps between layers stay; `dielectrics` move along. **It changes this table only**: `api.stack` and the 3D view keep the heights that are drawn. For

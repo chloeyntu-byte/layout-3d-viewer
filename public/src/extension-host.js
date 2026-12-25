@@ -1832,6 +1832,7 @@ function modeList() {
 
 function renderModeSwitcher() {
   if (!hasDocument || !bridge) return;
+  bridge.analysisMode?.(Boolean(activeMode || pendingReactivate));
   // Without modes the switcher still leads to the plugin manager, but only where plugins can exist.
   if (!modeEntries.size && !serverReachable) { modeSwitcher?.remove(); modeSwitcher = null; return; }
   if (!modeSwitcher) {
@@ -1931,13 +1932,19 @@ function deactivateMode() {
   });
 }
 
+// The size the user gave a mode's dock, per side.
+const DOCK_STORE = 'vl3d.dock.v1';
+function dockSizes() { try { return JSON.parse(globalScope.localStorage?.getItem(DOCK_STORE)) || {}; } catch { return {}; } }
+
 function openDock(activation, options = {}) {
   if (!hasDocument || activeMode !== activation) return null;
   const viewport = bridge?.viewport || document.getElementById('viewport');
   if (!viewport) return null;
   const existing = activation.docks.find((dock) => !dock.removed);
   if (existing) { if (options.title) existing.setTitle(options.title); return existing.body; }
-  const dock = createDock({ viewport, title: options.title || modeHeading(activation.entry), position: options.position, size: options.size });
+  const key = `${activation.id}.${options.position === 'right' ? 'right' : 'bottom'}`;
+  const dock = createDock({ viewport, title: options.title || modeHeading(activation.entry), position: options.position, size: options.size,
+    remembered: dockSizes()[key], onResize: (size) => { try { globalScope.localStorage?.setItem(DOCK_STORE, JSON.stringify({ ...dockSizes(), [key]: size })); } catch { /* not remembered */ } } });
   dock.element.dataset.mode = activation.id;
   activation.docks.push(dock);
   return dock.body;
@@ -1973,6 +1980,7 @@ function activateMode(id, params = {}) {
       // The active mode's panel sits at the top of the inspector when the viewer offers a slot.
       const slot = bridge?.inspectorModeSlot?.();
       if (slot && section) slot.append(section);
+      bridge?.analysisMode?.(true, { entered: true });
     }
     const ctx = Object.freeze({
       panel,
@@ -2091,7 +2099,8 @@ function maybeDeepLink() {
     if (!request.moved) { showToast(`Unknown analysis mode in the URL: ${request.id}`, { kind: 'warn' }); return; }
     const { title, plugin } = request.moved;
     const off = pluginEntries.some((entry) => (entry.enabled === false || entry.incompatible) && entry.modes?.some((mode) => mode.id === request.id));
-    showToast(off ? `${title} is in the ${plugin} plugin, which is not running.` : `${title} moved to the ${plugin} plugin.`,
+    const why = pluginEntries.some((entry) => entry.enabled !== false && entry.incompatible && entry.modes?.some((mode) => mode.id === request.id)) ? 'needs a newer viewer' : 'is switched off';
+    showToast(off ? `${title} is in the ${plugin} plugin, which ${why}.` : `${title} moved to the ${plugin} plugin.`,
       { kind: 'info', ms: 15000, action: { label: off ? 'Manage plugins…' : 'How to install', run: () => openPluginManager({ help: true }) } });
     return;
   }

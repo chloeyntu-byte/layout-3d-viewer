@@ -143,7 +143,9 @@ export function createModeSwitcher({ toolbar, onSelect, onExcitation, onManage }
 
 // A resizable dock below or right of the 3D viewport. The viewport box shrinks by the dock size (margin on
 // the grid item), so the viewer's own resize observer re-sizes the renderer; closing restores it.
-export function createDock({ viewport, title = '', position = 'bottom', size, onClose }) {
+const VIEW_HEIGHT = 600; // a dock opens low enough to leave the picture this much, where the window allows
+
+export function createDock({ viewport, title = '', position = 'bottom', size, remembered, onResize, onClose }) {
   const side = position === 'right' ? 'right' : 'bottom';
   const dock = element('section', `vl3d-dock vl3d-dock-${side}`);
   dock.setAttribute('role', 'region');
@@ -169,6 +171,8 @@ export function createDock({ viewport, title = '', position = 'bottom', size, on
     ? [120, Math.max(160, Math.round(window.innerHeight * 0.7))]
     : [220, Math.max(260, Math.round(window.innerWidth * 0.6))]);
   let current = Number(size) > 0 ? Number(size) : (side === 'bottom' ? 260 : 380);
+  if (Number(remembered) > 0) current = Number(remembered);
+  else if (side === 'bottom') current = Math.max(200, Math.min(current, viewport.clientHeight - VIEW_HEIGHT));
   const place = () => {
     const rect = viewport.getBoundingClientRect();
     if (side === 'bottom') Object.assign(dock.style, { left: `${rect.left}px`, top: `${rect.bottom}px`, width: `${rect.width}px`, height: `${current}px` });
@@ -194,14 +198,16 @@ export function createDock({ viewport, title = '', position = 'bottom', size, on
     const delta = (side === 'bottom' ? event.clientY : event.clientX) - drag.start;
     apply(drag.size - delta);
   });
-  const endDrag = (event) => { if (drag && event.pointerId === drag.pointerId) { handle.releasePointerCapture?.(event.pointerId); drag = null; } };
+  const endDrag = (event) => { if (drag && event.pointerId === drag.pointerId) { handle.releasePointerCapture?.(event.pointerId); drag = null; onResize?.(current); } };
   handle.addEventListener('pointerup', endDrag);
   handle.addEventListener('pointercancel', endDrag);
   handle.addEventListener('keydown', (event) => {
     const grow = side === 'bottom' ? 'ArrowUp' : 'ArrowLeft';
     const shrink = side === 'bottom' ? 'ArrowDown' : 'ArrowRight';
-    if (event.key === grow) { event.preventDefault(); apply(current + 24); }
-    else if (event.key === shrink) { event.preventDefault(); apply(current - 24); }
+    if (event.key !== grow && event.key !== shrink) return;
+    event.preventDefault();
+    apply(current + (event.key === grow ? 24 : -24));
+    onResize?.(current);
   });
   let removed = false;
   const remove = () => {

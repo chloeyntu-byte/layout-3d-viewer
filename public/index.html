@@ -88,49 +88,8 @@
               tabindex="-1"
             />
           </div>
-
-
-        </div>
-
-        <div class="view-toolbar">
-          <div class="find-box">
-            <span class="search-icon" aria-hidden="true"></span>
-            <input id="findAll" type="search" role="combobox" placeholder="Find pin, module, net, label…  ( / )" title="Fuzzy search; * and ? wildcards; prefixes p: pin, m: module, n: net, t: label, l: layer, c: master. Arrows preview, Enter selects, Ctrl+Enter adds." aria-label="Find a pin, module or net" aria-autocomplete="list" aria-haspopup="listbox" aria-controls="findResults" aria-expanded="false" autocomplete="off" spellcheck="false" disabled />
-            <div id="findResults" class="find-results" role="listbox" aria-label="Matches" hidden></div>
-          </div>
-          <div class="toolbar-cluster style-switch" role="group" aria-label="Render style">
-            <button type="button" data-render-style="metal" aria-pressed="true" title="Original metal look">Metal</button>
-            <button type="button" data-render-style="studio" aria-pressed="false" title="Flat, bright look with lighter edges">Studio</button>
-          </div>
-          <div class="toolbar-cluster view-cluster" aria-label="View presets">
-            <button id="fitBtn" type="button" title="Fit the whole layout (F)">Fit layout</button>
-            <button id="backViewBtn" type="button" title="Restore the view before Locate or Fit" disabled>Back view</button>
-            <button id="resetBtn" type="button" title="Reset the camera">Reset</button>
-            <span class="toolbar-divider" aria-hidden="true"></span>
-            <button id="viewIsoBtn" type="button" title="Isometric perspective view">ISO</button>
-            <button id="viewTopBtn" type="button" title="Top view">Top</button>
-            <button id="viewSideBtn" type="button" title="Side view">Side</button>
-            <span class="toolbar-divider" aria-hidden="true"></span>
-            <button id="sectionBtn" type="button" aria-pressed="false" title="Section plane (S): cut the layout vertically; [ and ] move it">Section</button>
-            <button id="explodeBtn" type="button" aria-pressed="false" title="Pull the layers apart (E)">Explode</button>
-            <button id="keyHelpBtn" type="button" title="Keyboard and mouse help (?)" aria-label="Keyboard and mouse help">?</button>
-          </div>
-
-          <div class="toolbar-cluster global-visibility" aria-label="Global visibility">
-            <label class="toggle" title="Show or hide all instances">
-              <input id="instancesToggle" type="checkbox" />
-              <span>Instances</span>
-            </label>
-            <label class="toggle" title="Show or hide all routed wires and vias">
-              <input id="wireToggle" type="checkbox" checked />
-              <span>Wires</span>
-            </label>
-            <label class="toggle" title="Show pins for the selected hierarchy item">
-              <input id="pinToggle" type="checkbox" checked />
-              <span>Pins</span>
-            </label>
-          </div><span class="navigation-short-help">Drag: orbit · Shift/right drag: pan · Wheel: zoom</span></div>
-        <details class="topbar-secondary" id="appearanceToolbar"><summary>Appearance &amp; visibility</summary><div class="appearance-controls">
+          <div class="topbar-tools"><button id="wideViewBtn" type="button" aria-pressed="false" title="Fold the side panels away and give the 3D view their room">Wide view</button>
+        <details class="topbar-secondary" id="appearanceToolbar"><summary title="Theme, edges, quality, Z scale and view options">Appearance</summary><div class="appearance-controls">
           <div class="toolbar-cluster render-modes" aria-label="Render modes">
             <label class="toggle compact-toggle" title="Draw geometry as a wireframe">
               <input id="wireframeToggle" type="checkbox" />
@@ -194,14 +153,54 @@
           </section>
           <details class="performance-details"><summary>Rendering details</summary><div id="performanceInfo" class="performance-chip">Renderer ready</div></details>
           </div>
-        </details>
-      </header>
+        </details></div>
+        </div>
+
+        <div class="view-toolbar">
+          <div class="find-box">
+            <span class="search-icon" aria-hidden="true"></span>
+            <input id="findAll" type="search" role="combobox" placeholder="Find pin, module, net, label…  ( / )" title="Fuzzy search; * and ? wildcards; prefixes p: pin, m: module, n: net, t: label, l: layer, c: master. Arrows preview, Enter selects, Ctrl+Enter adds." aria-label="Find a pin, module or net" aria-autocomplete="list" aria-haspopup="listbox" aria-controls="findResults" aria-expanded="false" autocomplete="off" spellcheck="false" disabled />
+            <div id="findResults" class="find-results" role="listbox" aria-label="Matches" hidden></div>
+          </div>
+          <div class="toolbar-cluster style-switch" role="group" aria-label="Render style">
+            <button type="button" data-render-style="metal" aria-pressed="true" title="Original metal look">Metal</button>
+            <button type="button" data-render-style="studio" aria-pressed="false" title="Flat, bright look with lighter edges">Studio</button>
+          </div>
+          <div class="toolbar-cluster view-cluster" aria-label="View presets">
+            <button id="fitBtn" type="button" title="Fit the whole layout (F)">Fit layout</button>
+            <button id="backViewBtn" type="button" title="Restore the view before Locate or Fit" disabled>Back view</button>
+            <button id="resetBtn" type="button" title="Reset the camera">Reset</button>
+            <span class="toolbar-divider" aria-hidden="true"></span>
+            <button id="viewIsoBtn" type="button" title="Isometric perspective view">ISO</button>
+            <button id="viewTopBtn" type="button" title="Top view">Top</button>
+            <button id="viewSideBtn" type="button" title="Side view">Side</button>
+            <span class="toolbar-divider" aria-hidden="true"></span>
+            <button id="sectionBtn" type="button" aria-pressed="false" title="Section plane (S): cut the layout vertically; [ and ] move it">Section</button>
+            <button id="explodeBtn" type="button" aria-pressed="false" title="Pull the layers apart (E)">Explode</button>
+            <button id="keyHelpBtn" type="button" title="Keyboard and mouse help (?)" aria-label="Keyboard and mouse help">?</button>
+          </div>
+
+          <div class="toolbar-cluster global-visibility" aria-label="Global visibility">
+            <label class="toggle" title="Show or hide all instances">
+              <input id="instancesToggle" type="checkbox" />
+              <span>Instances</span>
+            </label>
+            <label class="toggle" title="Show or hide all routed wires and vias">
+              <input id="wireToggle" type="checkbox" checked />
+              <span>Wires</span>
+            </label>
+            <label class="toggle" title="Show pins for the selected hierarchy item">
+              <input id="pinToggle" type="checkbox" checked />
+              <span>Pins</span>
+            </label>
+          </div><span class="navigation-short-help">Drag: orbit · Shift/right drag: pan · Wheel: zoom</span></div>
+</header>
 
       <aside class="sidebar workspace-panel" aria-label="Layout explorer">
         <details class="workspace-drawer" open>
           <summary>
             <span>Explore layout</span>
-            <span class="summary-hint">Tap to collapse</span>
+            <span class="summary-hint">Collapse</span>
           </summary>
           <div class="drawer-body sidebar-scroll">
             <details class="panel" open>
@@ -375,7 +374,7 @@
         <details class="workspace-drawer inspector-drawer" open>
           <summary>
             <span>Inspector</span>
-            <span class="summary-hint">Tap to collapse</span>
+            <span class="summary-hint">Collapse</span>
           </summary>
           <div class="drawer-body inspector-scroll">
             <div id="inspectorModeSlot" class="inspector-mode-slot"></div>
@@ -393,21 +392,21 @@
               <div id="selectionActions" class="selection-actions"></div>
             </section>
 
-            <section class="inspector-section pin-section">
-              <div class="section-title-row"><h3>Pins</h3><span id="pinCountNote" class="section-meta">Select a module</span></div>
+            <details id="pinSection" class="inspector-section pin-section" open>
+              <summary class="section-title-row"><h3>Pins</h3><span id="pinCountNote" class="section-meta">Select a module</span></summary>
               <label class="search-field"><span class="search-icon" aria-hidden="true"></span><input id="pinSearch" type="search" placeholder="Find pin or full instance path" aria-label="Filter pins" /></label>
               <label class="pin-layer-filter"><span>Layer</span><select id="pinLayerFilter"><option value="">All pin layers</option></select></label>
               <div id="pinList" class="inspector-list"><div class="empty-state">Select a module to list its own pins.</div></div>
-            </section>
+            </details>
 
-            <section class="inspector-section trace-controls" aria-label="Connectivity trace">
-              <h3>Connectivity trace</h3><p class="list-note">Select one pin, or trace all own pins of the selected modules. Selection keeps your current view.</p>
+            <details id="traceSection" class="inspector-section trace-controls" aria-label="Connectivity trace" open>
+              <summary class="section-title-row"><h3>Connectivity trace</h3></summary><p class="list-note">Select one pin, or trace all own pins of the selected modules. Selection keeps your current view.</p>
               <label>Mode <select id="traceMode"><option value="physical">Physical geometry</option><option value="named">Named nets</option></select></label>
               <label>Scope <select id="traceScope"><option value="layout">Whole layout</option><option value="module">Selected modules</option></select></label>
               <div class="selection-actions"><button type="button" id="tracePhysicalBtn" disabled>Trace selected pin</button><button type="button" id="cancelPhysicalTraceBtn" disabled>Cancel trace</button></div>
               <p id="physicalTraceStatus" role="status">Open a layout, then select a module and a pin.</p>
               <details id="physicalTraceDiagnostics" hidden><summary>Trace diagnostics</summary><div id="physicalTraceDiagnosticText"></div></details>
-            </section>
+            </details>
 
 
 

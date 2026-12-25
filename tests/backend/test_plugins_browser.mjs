@@ -230,7 +230,7 @@ try {
     let count = 0;
     for (let index = 0; index < first.length; index += 4) if (Math.abs(first[index] - second[index]) + Math.abs(first[index + 1] - second[index + 1]) + Math.abs(first[index + 2] - second[index + 2]) > 24) count += 1;
     return count / (first.length / 4);
-  }, [plain.toString('base64'), (await canvas()).toString('base64')]);
+  }, [plain.toString('base64'), (await (async () => { const last = await canvas(); writeFileSync(join(outputDirectory, 'frame-before.png'), plain); writeFileSync(join(outputDirectory, 'frame-after.png'), last); return last; })()).toString('base64')]);
   assert.ok(differing < 0.0005, `the frame is the one before any mode (${(differing * 100).toFixed(3)} % of the pixels differ)`);
 
   // Opacity 0 hides a shape from pointing too.
