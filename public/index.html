@@ -264,6 +264,7 @@
                 <div class="panel-actions">
                   <button id="legendAllBtn" type="button" title="Show routing conductors; auxiliary layers remain manually selectable">Conductors</button>
                   <button id="legendNoneBtn" type="button" title="Hide all layers">None</button>
+                  <button id="technologyBtn" type="button" title="Materials, conductivity and current limits of the layers">Technology…</button>
                 </div>
                 <label class="stacked-control"><span>Layer list</span><select id="layerFilter"><option value="conductive">Conductors first</option><option value="shown">Shown only</option><option value="all">All layers</option></select></label>
                 <div id="layerList" class="layer-list"></div>
@@ -418,6 +419,10 @@
               <div id="connectionList" class="inspector-list">
                 <div class="empty-state">Select an instance to inspect external routes.</div>
               </div>
+            </details>
+
+            <details id="passivesPanel" class="inspector-section secondary-inspector"><summary>Passives <span id="passivesCount" class="section-meta"></span></summary>
+              <div id="passivesBody" class="passives-body"></div>
             </details>
 
             <details class="inspector-section orientation-section"><summary>View orientation &amp; keyboard help</summary>

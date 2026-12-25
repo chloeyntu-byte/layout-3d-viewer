@@ -10,7 +10,7 @@ import './viewer/colors.js';
 import './viewer/bookmarks.js';
 import './viewer/panels/nets.js';
 import './viewer/host-bridge.js';
-import { canvas, cellSearch, cellStats, fovScale, fovValue, instancesToggle, libraryLabel, paletteSelect, params, pickInfo, pinsToggle, routingToggle, themeSelect, viaMerge, viewport } from './viewer/dom.js';
+import { byId, canvas, cellSearch, cellStats, fovScale, fovValue, instancesToggle, libraryLabel, paletteSelect, params, pickInfo, pinsToggle, routingToggle, themeSelect, viaMerge, viewport } from './viewer/dom.js';
 import { codedError, errorDetails, renderErrorMessage } from './viewer/util.js';
 import { initialPaletteName } from './viewer/theme.js';
 import { camera } from './viewer/scene-graph.js';
@@ -40,6 +40,7 @@ import { bindFindBox, closeFindResults, searchExtras } from './viewer/find.js';
 import { resetUxStateForLayout } from './viewer/ux-reset.js';
 import { applyRenderStyle, applyTheme } from './viewer/appearance.js';
 import { bindEvents, loadFileChosenDuringStartup } from './viewer/events.js';
+import { bindPassivesPanel, passiveMenuItems } from './viewer/panels/passives-panel.js';
 import { startOptions, startupOverrides } from './viewer/option-registry.js';
 import './viewer/options/index.js';
 import { buildViewOptionsPanel, showLowResourceNotice } from './viewer/panels/view-options.js';
@@ -94,6 +95,7 @@ Object.assign(app, {
   layerSideLabelCandidates,
   searchExtras,
   closeFindResults,
+  passiveMenuItems,
 });
 
 async function main() {
@@ -122,6 +124,8 @@ async function main() {
   syncNavigationControls();
   restoreRememberedSettings();
   bindEvents();
+  bindPassivesPanel();
+  byId('technologyBtn')?.addEventListener('click', () => window.VL3D.tech.openPanel());
   // View options: build the panel (adopting the existing controls), then turn the enabled ones on.
   buildViewOptionsPanel();
   const viewOptionStart = startupOverrides({ params, gl: renderer.getContext() });
