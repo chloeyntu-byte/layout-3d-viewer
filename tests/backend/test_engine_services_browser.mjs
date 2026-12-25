@@ -30,7 +30,9 @@ const extra = ['V1', 'M2', 'V2', 'M3', 'V3', 'M4', 'V4'].map((name) => {
   z += 0.05;
   return layer;
 });
-const layers = [...circuit.layers.map((layer) => ({ ...layer, electrical: Object.values(profile.streamLayers).find((entry) => entry.name === layer.name)?.electrical })), ...extra];
+// M5 a little thinner than in the fixture, so that only the top metal counts as thick next to these thin ones.
+const slim = (layer) => (layer.name === 'M5' ? { ...layer, thickness: 0.45, thicknessUm: 0.45, zTopUm: Number(layer.zBottomUm) + 0.45 } : layer);
+const layers = [...circuit.layers.map(slim).map((layer) => ({ ...layer, electrical: Object.values(profile.streamLayers).find((entry) => entry.name === layer.name)?.electrical })), ...extra];
 assert.ok(drawn.has('M6'));
 writeFileSync(join(dataDirectory, 'circuit.json'), JSON.stringify({ ...circuit, layers }));
 writeFileSync(join(dataDirectory, 'octagon.json'), readFileSync(join(root, 'examples/octagon-inductor.json')));
