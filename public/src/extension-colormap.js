@@ -111,23 +111,30 @@ export function scalarToUnit(value, range) {
   return range.max > range.min ? Math.min(1, Math.max(0, (number - range.min) / (range.max - range.min))) : 0.5;
 }
 
-// Evenly spaced legend tick values (linear) or decades (log), at most `count` entries.
-export function legendTicks(range, count = 5) {
-  if (range.log) {
-    // Decades inside the range (a range that does not start on a decade still gets its inner decades).
-    const low = Math.ceil(Math.log10(range.min) - 1e-9);
-    const high = Math.floor(Math.log10(range.max) + 1e-9);
-    const step = Math.max(1, Math.ceil((high - low) / Math.max(1, count - 1)));
-    const ticks = [];
-    for (let exponent = low; exponent <= high; exponent += step) {
-      const value = 10 ** exponent;
-      if (value >= range.min * (1 - 1e-9) && value <= range.max * (1 + 1e-9)) ticks.push(value);
+// Where a colour bar is labelled: always its two ends, and between them round values at their true place
+// (decades on a log scale, else 2 or 5 times one; the middle on a linear scale). [{ value, share: 0..1 }].
+const TICK_GAP = 0.24; // least distance between two labels, as a share of the bar
+export function legendTicks(range) {
+  const ends = [{ value: range.min, share: 0 }, { value: range.max, share: 1 }];
+  if (!(range.max > range.min)) return ends.slice(0, 1);
+  if (!range.log) return [ends[0], { value: (range.min + range.max) / 2, share: 0.5 }, ends[1]];
+  const decades = Math.log10(range.max) - Math.log10(range.min);
+  const between = (mantissas) => {
+    const found = [];
+    for (let exponent = Math.floor(Math.log10(range.min)); exponent <= Math.ceil(Math.log10(range.max)); exponent += 1) {
+      for (const mantissa of mantissas) {
+        const value = Number(`${mantissa}e${exponent}`);
+        const share = value > 0 ? scalarToUnit(value, range) : 0;
+        if (share >= TICK_GAP && share <= 1 - TICK_GAP) found.push({ value, share });
+      }
     }
-    if (!ticks.length) ticks.push(range.min, range.max);
-    return ticks;
-  }
-  if (!(range.max > range.min)) return [range.min];
-  return Array.from({ length: count }, (_, index) => range.min + (range.max - range.min) * index / (count - 1));
+    return found;
+  };
+  let inner = between([1]);
+  if (!inner.length) inner = between([2, 5]).sort((first, second) => Math.abs(first.share - 0.5) - Math.abs(second.share - 0.5)).slice(0, 1);
+  const step = Math.max(1, Math.ceil(TICK_GAP * decades - 1e-9)); // too many decades: every second, third … one
+  const first = Math.floor(((inner.length - 1) % step) / 2);
+  return [ends[0], ...inner.filter((_, index) => index % step === first), ends[1]];
 }
 
 export function formatScalar(value) {

@@ -358,10 +358,11 @@ export class ExtensionRegistry {
     }
   }
 
-  // The state file may have been changed by `vl3d plugins enable|disable` while this server runs.
+  // The state file may have been changed by `vl3d plugins …` while this server runs.
   async syncEnabled() {
-    const disabled = this.plugins?.disabled();
-    if (!disabled) return;
+    if (!this.plugins) return;
+    if (this.plugins.stale()) await this.rescan();
+    const disabled = this.plugins.disabled();
     for (const extension of this.extensions.values()) {
       if (extension.plugin && extension.enabled === disabled.has(extension.id)) {
         extension.enabled = !extension.enabled;

@@ -7,6 +7,12 @@ const BACKEND_TEXT = {
   ready: ['Running', 'ok'], starting: ['Starting', 'warn'], stopped: ['Starts on first use', 'neutral'], error: ['Failed', 'error'],
 };
 
+// Where a plugin was found, in the words of the manager.
+const SOURCE_TEXT = {
+  default: 'Plugin folder', added: 'Added folder', cache: 'Old location in the cache', config: 'Configuration', '--plugins': 'Command line', VL3D_PLUGINS: 'VL3D_PLUGINS',
+  'command-line': 'Command line', 'environment:VL3D_EXTENSIONS': 'VL3D_EXTENSIONS',
+};
+
 function switchButton(label, checked, onToggle) {
   const node = el('button', 'vl3d-switch');
   node.type = 'button';
@@ -17,7 +23,7 @@ function switchButton(label, checked, onToggle) {
   return node;
 }
 
-export function openPluginDialog({ kit, list, details, manage, doctor, available, onChange, settingsPage, select = '', settings = false }) {
+export function openPluginDialog({ kit, list, details, manage, doctor, available, onChange, settingsPage, select = '', settings = false, help = false, guideUrl = '' }) {
   const dialog = el('dialog', 'vl3d-kit vl3d-plugins');
   dialog.id = 'vl3dPluginsDialog';
   dialog.setAttribute('aria-labelledby', 'vl3dPluginsTitle');
@@ -96,6 +102,11 @@ export function openPluginDialog({ kit, list, details, manage, doctor, available
     if (modes.length) facts.append(el('p', '', `${modes.length === 1 ? 'Mode' : 'Modes'}: ${modes.join(', ')}`));
     if (modes.length) row.append(facts);
     if (!plugin.builtin) row.append(backendLine(plugin));
+    if (plugin.directory) {
+      const place = el('p', 'vl3d-plugin-place', `${SOURCE_TEXT[plugin.source] || plugin.source || 'Folder'}: ${plugin.directory}`);
+      place.title = plugin.directory;
+      row.append(place);
+    }
     const problem = plugin.enabled ? plugin.error || (plugin.backend?.state === 'error' ? plugin.backend.detail : '') : '';
     if (problem) {
       const box = el('div', 'vl3d-plugin-error', problem);
@@ -113,11 +124,13 @@ export function openPluginDialog({ kit, list, details, manage, doctor, available
     const { directories } = details();
     const target = directories.find((entry) => entry.default) || directories[0];
     const step = (...parts) => { const item = el('li'); item.append(...parts); steps.append(item); };
-    step('Copy or link the plugin’s folder (the one with ', el('code', '', 'vl3d-extension.json'), ') into ', el('code', '', target?.path || '<data dir>/plugins'), ', then press Rescan.');
-    step('Or start the viewer with a folder of plugins: ', el('code', '', 'vl3d web --plugins DIR'), '.');
+    step('Copy or link the plugin’s folder (the one with ', el('code', '', 'vl3d-extension.json'), ') into ', el('code', '', target?.path || '~/.local/share/vl3d/plugins'), ', then press Rescan.');
+    step('Or keep it where it is and register its folder in a terminal: ', el('code', '', 'vl3d plugins add DIR'), ', then reload this page.');
+    step('Or use a folder of plugins just once: ', el('code', '', 'vl3d web --plugins DIR'), '.');
     section.append(steps);
     const others = directories.filter((entry) => entry !== target);
     if (others.length) { const line = el('p', 'vl3d-plugins-help'); line.append('Also searched: '); others.forEach((entry, index) => line.append(index ? ', ' : '', el('code', '', entry.path), entry.exists ? '' : ' (missing)')); section.append(line); }
+    if (guideUrl) { const line = el('p', 'vl3d-plugins-help'); const link = el('a', '', 'Plugin guide'); link.href = guideUrl; link.target = '_blank'; link.rel = 'noopener'; line.append(link, ' (docs/PLUGINS.md)'); section.append(line); }
     section.append(el('p', 'vl3d-plugins-help', 'A plugin runs its own code in this page and, when it has a backend, programs on this computer. Install only what you trust.'));
     return section;
   }
@@ -136,7 +149,7 @@ export function openPluginDialog({ kit, list, details, manage, doctor, available
     for (const plugin of plugins) body.append(pluginRow(plugin));
     for (const entry of rejected) body.append(el('div', 'vl3d-plugin-error', `${entry.path || entry.source}: ${entry.message}`));
     for (const entry of shadowed) body.append(el('p', 'vl3d-plugins-help', `Not used: ${entry.path} (another plugin with the id ${entry.id} comes first)`));
-    if (available()) body.append(installHelp(helpOpen ?? !plugins.some((entry) => !entry.builtin)));
+    if (available()) body.append(installHelp(helpOpen ?? (help || !plugins.some((entry) => !entry.builtin))));
     for (const node of [check, rescan]) node.disabled = !available();
     body.scrollTop = scroll;
     if (focused) body.querySelector(`[data-plugin="${CSS.escape(focused)}"] button`)?.focus();

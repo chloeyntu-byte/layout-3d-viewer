@@ -92,10 +92,10 @@ A failing import or `activate` never stops the viewer: the error goes to the con
 reports `VL3D-E8011`, and everything the extension registered is removed. If a layout is already
 loaded when an extension activates, the host replays `layout:loaded` to that extension only.
 
-**Built-in** extensions are listed in `public/src/extensions/index.js`:
+The engine ships no **built-in** extension. A build that wants one lists it in `public/src/extensions/index.js`:
 
 ```js
-export const builtinExtensions = [ './em-field/plugin.js', { id: 'x', url: './x/plugin.js' } ];
+export const builtinExtensions = [ './my-view/plugin.js', { id: 'x', url: './x/plugin.js' } ];
 ```
 
 **Mounted** extensions are directories with `vl3d-extension.json`:
@@ -295,7 +295,7 @@ Picks behind the section plane or inside a hidden module are skipped by the view
 | `focus(name, { indices } \| null)` | declares the shapes that will change colour again and again (time scrub, metric switch, stepping through results). On a resting camera the viewer then keeps the rest of the layout as a finished picture and redraws only these shapes and the overlay groups, which without a GPU is 5–30 times faster on 100 000+ shapes. Returns `{ update({ indices }), remove() }`; several names add up. Purely a hint: without it the shapes of the current `shapeScalars`/`shapeColors` are used, so declare a focus when successive calls colour different subsets of a known set. Forgotten when the mode ends and on layout changes. Not useful for more than half of all shapes. Overlay materials should be `transparent: true` to stay fast in see-through layouts. Added in 1.3.0 |
 | `shapeLayer()` | `{ owner, name, count }` of the active shape colouring, or `null` |
 | `label(name, { at:{x,y,zUm}, text, kind?, anchor?, offsetPx? })` | screen-space HTML label that follows the 3D point; `text` may contain `\n` for several lines; `kind` `info`/`value`/`warn`, `anchor` `top` (above the point, with a pointer) or `center`; `offsetPx: [dx, dy]` shifts it on screen (pixels, +y down). One label per name; returns `{ update(patch), remove() }`. Labels are re-placed only when the camera, viewport or Z mapping changes |
-| `legend(name, { title, unit, min, max, colormap, log? } \| null)` | colour bar in the lower-right corner of the viewport; `null` removes it |
+| `legend(name, { title, unit, min, max, colormap, log?, marks? } \| null)` | colour bar in the lower-right corner of the viewport, labelled at both ends and at round values between them. `marks: [{ value, label? }]` draws a line across the bar for each threshold inside the range, with its label above. The `legend` option of `shapeScalars`, `points` and `arrows` takes `marks` too. `null` removes it |
 | `colormap(nameOrStops)` | `viridis`, `inferno`, `turbo`, `coolwarm`, an array of colours or of `[t, colour]` pairs. Returns `{ sample(t, target?) → THREE.Color, texture() → 256×1 sRGB DataTexture, css(direction?) → CSS gradient, lut }` (`lut`: `Float32Array` of 256 linear RGB triples) |
 
 ### `api.ui`
@@ -305,7 +305,7 @@ Picks behind the section plane or inside a hidden module are skipped by the view
 | `panel({ id, title, location?, order?, open? })` | collapsible section styled like the built-in ones; `location` `'inspector'` (default, above *External connections*) or `'sidebar'` (end of the explorer); lower `order` first (default 100). Returns the body element; idempotent per id. DOM id `vl3d-ext-<extension>-<id>` |
 | `toolbarButton({ id, label, title?, toggle?, onClick(active) })` | button in an *Extensions* group of the view toolbar; returns `{ setActive, setDisabled, remove }` |
 | `selectionAction({ id, label, title?, when(selection), run(selection) })` | button in the inspector's selection actions while `when` returns true; returns `{ remove }` |
-| `toast(message, { kind?, ms? })` | `info`, `warn` or `error` |
+| `toast(message, { kind?, ms?, action? })` | `info`, `warn` or `error`; `action: { label, run }` adds a button |
 | `kit` | tables, forms, tabs and states in the viewer's look, see [UI kit](#ui-kit) |
 | `settings({ title?, render(container) })` | the plugin's page in the plugin manager. `render` builds it each time it is opened and may return a clean-up function. Declare `"settings": true` in the manifest of a lazy plugin |
 | `theme()` | `{ name:'dark'|'light', style:'metal'|'studio', css:{ accent, text, muted, panel, border } }` (current CSS custom properties) |
@@ -472,7 +472,11 @@ api.services.has('passives')             // provided now, or declared by a lazy 
 
 `get()` of a name declared in a lazy extension's `provides` imports and activates that extension first.
 Failures return `null` and log a console warning; nothing throws. Service contracts are documented by
-their providers (for example `passives` in [EM_OVERLAY.md](EM_OVERLAY.md)).
+their providers.
+
+**Deprecated:** `api.services.get('passives')`. Before 1.3 the built-in field view provided the recognised coils under that
+name, one record per winding. The engine still answers in that shape (`list()`, `containing(shapeIndex)`), without
+`turns`, `outerUm` and `innerUm`, and warns once in the console. Use [`api.passives`](#passives), one record per device.
 
 ## Passives
 
@@ -627,8 +631,9 @@ table and clears it.
   booted.
 * Mode parameters use the mode id as prefix: `?mode=net-report&net-report.net=OUTP` gives
   `ctx.params = { net: 'OUTP' }` (values are strings).
-* `?em=1` is an alias of `?mode=em-field` (`?em=0` does nothing). An unknown `?mode=` shows a warning
-  toast; the alias stays silent when no `em-field` mode exists.
+* An unknown `?mode=` shows a warning toast.
+* `?mode=em-field` and `?em=1` are links from before the skin depth and field view became the EMprobe plugin. They open its
+  mode `emprobe` (`em-field.<name>` parameters are passed on), or say that it moved and how to install it.
 
 ## Coordinates
 

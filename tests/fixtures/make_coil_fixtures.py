@@ -1,12 +1,12 @@
 #!/usr/bin/env python3
 """Generate two synthetic layouts for passive-device recognition by name.
 
-    python3 tools/make_example_coil_fixtures.py [output_dir]
+    python3 tests/fixtures/make_coil_fixtures.py [output_dir]
 
-examples/inductor-long-leads.json
+tests/fixtures/inductor-long-leads.json
     An octagonal spiral (M6, M5 underpass) whose two terminals run ~150 um away
     on straight leads to tap pins, inside a module named "SpiralInd".
-examples/coil-in-circuit.json
+tests/fixtures/coil-in-circuit.json
     A one-turn coil with two long legs (pins P and N), a centre tap tied to a
     wide supply line (pin VDD), a radial patterned shield underneath and a
     guard ring (pin GND), all inside one module "TankCoil"; next to it an
@@ -22,7 +22,7 @@ import os
 import sys
 
 sys.dont_write_bytecode = True  # keep the source tree free of __pycache__
-sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+sys.path.insert(0, os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "..", "tools"))
 from make_example_inductor import LAYERS, WIDTH, R_OUT, bbox_of, box_points, offset_polyline, r6, spiral_centerline  # noqa: E402
 
 LIB = "EXAMPLE_LIB"
@@ -163,7 +163,7 @@ def coil_in_circuit():
 
 def main():
     out = sys.argv[1] if len(sys.argv) > 1 else os.path.join(
-        os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "examples")
+        os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__)))), "tests", "fixtures")
     for name, data in (("inductor-long-leads.json", long_leads()), ("coil-in-circuit.json", coil_in_circuit())):
         path = os.path.join(out, name)
         with open(path, "w") as handle:

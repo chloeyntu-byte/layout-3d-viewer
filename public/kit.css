@@ -147,8 +147,10 @@ body.light-theme .vl3d-kit-badge.is-warn { color: color-mix(in srgb, var(--warn)
 .vl3d-plugin-title h3 { margin: 0; font-size: 13px; overflow-wrap: anywhere; }
 .vl3d-plugin-version { color: var(--muted); font-variant-numeric: tabular-nums; }
 .vl3d-plugin p { margin: 0; color: var(--muted); line-height: 1.5; overflow-wrap: anywhere; }
+.vl3d-plugin .vl3d-plugin-place { grid-column: 1; overflow: hidden; font-size: 11px; text-overflow: ellipsis; white-space: nowrap; }
+.vl3d-plugins a { color: var(--accent-2); }
 .vl3d-plugin.is-off h3 { color: var(--muted); }
-.vl3d-plugin-side { display: flex; grid-row: span 3; flex-direction: column; align-items: flex-end; gap: 8px; }
+.vl3d-plugin-side { display: flex; grid-row: span 4; flex-direction: column; align-items: flex-end; gap: 8px; }
 .vl3d-plugin-tools { display: flex; flex-wrap: wrap; justify-content: flex-end; gap: 4px; }
 .vl3d-plugin-backend { display: flex; flex-wrap: wrap; align-items: center; gap: 4px 6px; }
 .vl3d-plugin-error { grid-column: 1 / -1; margin-top: 4px; padding: 8px 10px; border: 1px solid color-mix(in srgb, var(--danger) 45%, transparent); border-radius: 6px; line-height: 1.5; overflow-wrap: anywhere; }

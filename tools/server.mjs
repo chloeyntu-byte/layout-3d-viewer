@@ -210,7 +210,8 @@ const librarySessions = new LibrarySessionStore(root, {
   strictSymlinks,
 });
 // Extension mounts: --extension (repeatable) > VL3D_EXTENSIONS > config `extensions` (docs/EXTENSION_API.md), then
-// plugin directories: --plugins (repeatable) > VL3D_PLUGINS > config `plugins` > <data dir>/plugins (docs/PLUGINS.md).
+// plugin directories: --plugins (repeatable) > VL3D_PLUGINS > config `plugins` >
+// `vl3d plugins add` > the user's plugin folder > <data dir>/plugins (docs/PLUGINS.md).
 const extensionRegistry = createExtensionRegistry({
   extensions: opts.extensions, plugins: opts.plugins, config: startupConfig, root, dataRoot,
   configDirectory: runtimePaths.configDirectory,
@@ -2059,7 +2060,7 @@ async function exportOaLayout(catalog, layout) {
 // Example layouts bundled in examples/ (read-only; served by id, never by a client path).
 const BUNDLED_EXAMPLES = Object.freeze([
   { id: 'physical-trace', file: 'physical-trace-demo.json', name: 'Physical trace demo', description: 'Two-level routing with pins; physical tracing through vias' },
-  { id: 'octagon-inductor', file: 'octagon-inductor.json', name: 'Octagon inductor', description: 'Spiral inductor with an underpass, for the EM overlay and sections' },
+  { id: 'octagon-inductor', file: 'octagon-inductor.json', name: 'Octagon inductor', description: 'Spiral inductor with an underpass, for sections, passives and field plugins' },
   { id: 'twin-coils', file: 'twin-coils.json', name: 'Twin coils', description: 'Two coupled coils (transformer-like)' },
   { id: 'hierarchy-demo', file: 'hierarchy-demo.json', name: 'Hierarchy demo', description: 'Repeated masters, scoped nets and external connections' },
   { id: 'pin-annotation-layout', file: 'pin-annotation-layout.json', name: 'Pin annotation layout', description: 'Stream-style layout without pins (annotate pins to trace)' },
@@ -2221,9 +2222,10 @@ async function handleApi(req, res, pathname, search = '') {
   }
   if (await handleExtensionApi(req, res, pathname, search)) return true;
   if (await handleReloadApi(req, res, pathname, search)) return true;
-  if (pathname === '/api/guides/pin-annotation' && req.method === 'GET') {
+  const guide = req.method === 'GET' ? { '/api/guides/pin-annotation': 'PIN_ANNOTATION.md', '/api/guides/plugins': 'PLUGINS.md' }[pathname] : null;
+  if (guide) {
     try {
-      const bytes = regularFileBuffer(join(root, 'docs/PIN_ANNOTATION.md'), 1024 * 1024, 'public pin annotation guide');
+      const bytes = regularFileBuffer(join(root, 'docs', guide), 1024 * 1024, `public guide ${guide}`);
       send(res, 200, bytes, { 'cache-control': 'no-cache' });
     } catch (error) { sendApiError(res, 500, error, 'E4002'); }
     return true;

@@ -17,6 +17,7 @@ import { terminalsForConductor, validateExcitation } from './extension-excitatio
 import { createDock, createModeSwitcher, openExcitationDialog } from './extension-modes-ui.js';
 import { combineOpacity, createArrows, createPointCloud } from './extension-primitives.js';
 import { createKit } from './kit/index.js';
+import { createLegacyPassives } from './passives-legacy.js';
 import { createPassivesService } from './viewer/passives.js'; // engine-services
 import { createTechService } from './viewer/tech.js'; // engine-services
 
@@ -732,7 +733,7 @@ function shapeScalars(owner, name, input = {}, options = {}) {
     if (!mask[index]) { applied += 1; shaded.push(index); }
     mask[index] = 1;
   }
-  const legend = options.legend ? { title: options.legend.title || String(name), unit: options.legend.unit || '', min: range.min, max: range.max, colormap: options.colormap || DEFAULT_COLORMAP, log: range.log } : null;
+  const legend = options.legend ? { title: options.legend.title || String(name), unit: options.legend.unit || '', min: range.min, max: range.max, colormap: options.colormap || DEFAULT_COLORMAP, log: range.log, marks: options.legend.marks } : null;
   installShapeLayer({ owner, name: String(name), mask, colors, shaded, count: applied, dimOthers: options.dimOthers === true, legendKey: legend ? scopedKey(owner, name) : null });
   if (legend) setLegend(owner, name, legend);
   return { applied, min: range.min, max: range.max };
@@ -821,7 +822,7 @@ function mountPrimitive(owner, name, primitive, options) {
 
 function primitiveLegend(owner, name, options, range) {
   if (options.legend && range) {
-    setLegend(owner, name, { title: options.legend.title || String(name), unit: options.legend.unit || '', min: range.min, max: range.max, colormap: options.colormap || DEFAULT_COLORMAP, log: range.log });
+    setLegend(owner, name, { title: options.legend.title || String(name), unit: options.legend.unit || '', min: range.min, max: range.max, colormap: options.colormap || DEFAULT_COLORMAP, log: range.log, marks: options.legend.marks });
   } else if (legends.has(scopedKey(owner, name))) setLegend(owner, name, null);
 }
 
@@ -1079,13 +1080,34 @@ function setLegend(owner, name, spec) {
   bar.style.background = map.css();
   const ticks = document.createElement('div');
   ticks.className = 'vl3d-ext-legend-ticks';
-  const tickValues = legendTicks(range, 3);
-  for (const value of tickValues) {
+  // Labels sit at their value; the shift by the same share keeps the outer ones inside the bar's width.
+  const place = (node, share) => { node.style.left = `${(share * 100).toFixed(2)}%`; node.style.transform = `translateX(${(-share * 100).toFixed(2)}%)`; };
+  for (const { value, share } of legendTicks(range)) {
     const tick = document.createElement('span');
     tick.textContent = formatScalar(value);
+    place(tick, share);
     ticks.append(tick);
   }
-  element.append(title, bar, ticks);
+  element.append(title);
+  // Threshold lines across the bar, each with its label above; a value outside the range is not drawn.
+  const marks = (Array.isArray(spec.marks) ? spec.marks : []).filter((mark) => Number(mark?.value) >= range.min && Number(mark?.value) <= range.max && !Number.isNaN(scalarToUnit(mark.value, range)));
+  if (marks.length) {
+    const names = document.createElement('div');
+    names.className = 'vl3d-ext-legend-marks';
+    for (const mark of marks) {
+      const share = scalarToUnit(mark.value, range);
+      const line = document.createElement('i');
+      line.style.left = `${(share * 100).toFixed(2)}%`;
+      bar.append(line);
+      const label = document.createElement('span');
+      label.textContent = mark.label ?? formatScalar(mark.value);
+      place(label, share);
+      names.append(label);
+    }
+    element.append(names);
+    element.setAttribute('aria-label', `${element.getAttribute('aria-label')}; ${marks.map((mark) => `${mark.label ?? 'mark'} at ${formatScalar(mark.value)}`).join(', ')}`);
+  }
+  element.append(bar, ticks);
   if (range.log) {
     const note = document.createElement('div');
     note.className = 'vl3d-ext-legend-note';
@@ -1220,6 +1242,13 @@ function showToast(message, options = {}) {
   toast.className = `vl3d-ext-toast kind-${kind}`;
   toast.setAttribute('role', kind === 'error' ? 'alert' : 'status');
   toast.textContent = String(message ?? '');
+  if (options.action?.label && typeof options.action.run === 'function') {
+    const action = document.createElement('button');
+    action.type = 'button';
+    action.textContent = options.action.label;
+    action.addEventListener('click', () => { toast.remove(); options.action.run(); });
+    toast.append(action);
+  }
   toastLayer.append(toast);
   while (toastLayer.children.length > 4) toastLayer.firstElementChild.remove();
   const duration = Number.isFinite(Number(options.ms)) ? Number(options.ms) : (kind === 'error' ? 6000 : 3200);
@@ -1384,7 +1413,7 @@ function createApi(owner, descriptor = {}) {
     services: Object.freeze({
       provide: (name, impl) => provideService(owner, name, impl),
       get: getService,
-      has: (name) => services.has(String(name)) || serviceProviders.has(String(name)),
+      has: (name) => services.has(String(name)) || serviceProviders.has(String(name)) || String(name) === 'passives', // the engine's deprecated adapter
     }),
     excitation: Object.freeze({
       get: () => (excitationDocument ? JSON.parse(JSON.stringify(excitationDocument)) : null),
@@ -1658,7 +1687,7 @@ function pluginList() {
     ...pluginEntries.map((entry) => ({
       id: entry.id, name: entry.name || entry.id, description: entry.description || '', version: entry.version || '', enabled: entry.enabled !== false, builtin: false,
       modes: modesOf(entry.id, entry.modes), backend: entry.backend ? { ...entry.backend } : null, installed: entry.plugin === true,
-      hasSettings: entry.settings === true || settingsPages.has(entry.id), directory: entry.directory || '', ...common(entry.id),
+      hasSettings: entry.settings === true || settingsPages.has(entry.id), directory: entry.directory || '', source: entry.source || '', ...common(entry.id),
     })),
     ...builtinPlugins.map((entry) => ({
       id: entry.id, name: entry.name, description: entry.modes?.[0]?.description || '', version: '', enabled: true, builtin: true,
@@ -1695,7 +1724,8 @@ async function openPluginManager(options = {}) {
   const { openPluginDialog } = await import('./extension-plugins-ui.js');
   pluginDialog?.close();
   pluginDialog = openPluginDialog({
-    kit: globalApi.ui.kit, select: options.id || '', settings: options.settings === true,
+    kit: globalApi.ui.kit, select: options.id || '', settings: options.settings === true, help: options.help === true,
+    guideUrl: new URL('../../api/guides/plugins', import.meta.url).href,
     list: pluginList, details: () => pluginDetails, manage: managePlugins, available: () => serverReachable,
     doctor: async () => { const response = await fetch(new URL('../../api/plugins/doctor', import.meta.url), { cache: 'no-store' }); if (!response.ok) throw codedError('E8010', `The check failed (${response.status})`); return (await response.json()).checks; },
     onChange: (handler) => subscribe('', 'plugins:changed', handler),
@@ -1994,7 +2024,7 @@ async function getService(name) {
   const key = String(name || '');
   if (services.has(key)) return services.get(key).impl;
   const provider = serviceProviders.get(key);
-  if (!provider) return null;
+  if (!provider) return key === 'passives' ? legacyPassives : null;
   let timer = null;
   try {
     const loaded = await Promise.race([
@@ -2026,15 +2056,18 @@ function excitationForNet(target) {
   return terminalsForConductor(excitationDocument, target, { shapes: viewData()?.shapes || [], pins: layoutIndex()?.pins || [] });
 }
 
-// ?mode=<id>, prefixed parameters (<id>.<name>=value) and ?em=1 as an alias of ?mode=em-field.
+// ?mode=<id> with prefixed parameters (<id>.<name>=value). ?mode=em-field and ?em=1 are links from before the
+// skin depth and field view moved to the EMprobe plugin: they mean its mode, and em-field.<name> its parameters.
+const MOVED_MODES = Object.freeze({ 'em-field': { id: 'emprobe', title: 'Skin depth & magnetic field', plugin: 'EMprobe' } });
 function deepLinkRequest(search) {
   const query = new URLSearchParams(search || '');
   let id = query.get('mode');
   if (!id && query.has('em') && query.get('em') !== '0') id = 'em-field';
   if (!id) return null;
+  const moved = MOVED_MODES[id] || null;
   const params = {};
-  for (const [key, value] of query) if (key.startsWith(`${id}.`)) params[key.slice(id.length + 1)] = value;
-  return { id, params, alias: !query.get('mode') };
+  for (const prefix of moved ? [id, moved.id] : [id]) for (const [key, value] of query) if (key.startsWith(`${prefix}.`)) params[key.slice(prefix.length + 1)] = value;
+  return { id: moved ? moved.id : id, params, moved };
 }
 
 function maybeDeepLink() {
@@ -2043,8 +2076,11 @@ function maybeDeepLink() {
   const request = deepLinkRequest(location.search);
   if (!request) return;
   if (!modeEntries.has(request.id)) {
-    // ?em=1 with an extension that still handles it by itself is not an error.
-    if (!request.alias) showToast(`Unknown analysis mode in the URL: ${request.id}`, { kind: 'warn' });
+    if (!request.moved) { showToast(`Unknown analysis mode in the URL: ${request.id}`, { kind: 'warn' }); return; }
+    const { title, plugin } = request.moved;
+    const off = pluginEntries.some((entry) => entry.enabled === false && entry.modes?.some((mode) => mode.id === request.id));
+    showToast(off ? `${title} is in the ${plugin} plugin, which is switched off.` : `${title} moved to the ${plugin} plugin.`,
+      { kind: 'info', ms: 15000, action: { label: off ? 'Manage plugins…' : 'How to install', run: () => openPluginManager({ help: true }) } });
     return;
   }
   activateMode(request.id, request.params).catch((error) => {
@@ -2324,6 +2360,8 @@ const passivesService = createPassivesService({
   pins: () => (layoutIndex()?.pins || []).map(pinRecord), extras: () => viewData()?.technology?.electricalExtras || null,
   storage: serviceStorage('passives'), emit,
 });
+// Until plugins have moved to api.passives, services.get('passives') answers in the old shape.
+const legacyPassives = createLegacyPassives(passivesService, () => console.warn("[VL3D extensions] services.get('passives') is deprecated: use api.passives"));
 const techService = createTechService({
   data: viewData, index: layoutIndex, layers: stackLayers, dielectrics: () => normalizedDielectrics(viewData()?.technology),
   substrate: () => normalizedSubstrate(viewData()?.technology), storage: serviceStorage('tech'), emit,

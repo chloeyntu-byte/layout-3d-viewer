@@ -11,7 +11,7 @@ import {
 import { createPassivesService } from '../../public/src/viewer/passives.js';
 
 const root = resolve(dirname(fileURLToPath(import.meta.url)), '../..');
-const example = (name) => JSON.parse(readFileSync(join(root, 'examples', `${name}.json`), 'utf8'));
+const example = (name) => JSON.parse(readFileSync(join(root, ['octagon-inductor', 'twin-coils', 'hierarchy-demo'].includes(name) ? 'examples' : 'tests/fixtures', `${name}.json`), 'utf8'));
 
 // ---- names ------------------------------------------------------------------------------------------------
 {
@@ -274,4 +274,24 @@ assert.deepEqual(await harness(example('hierarchy-demo')).passives.list(), [], '
   assert.deepEqual(await h.passives.list(), []);
   assert.equal(h.service.active, false);
 }
+// ---- the deprecated `passives` service shape -----------------------------------------------------------------
+{
+  const { createLegacyPassives } = await import('../../public/src/passives-legacy.js');
+  let warnings = 0;
+  const { passives } = harness(example('stacked-transformer'));
+  const legacy = createLegacyPassives(passives, () => { warnings += 1; });
+  const [device] = await passives.list();
+  const records = await legacy.list();
+  assert.equal(records.length, device.windings.length, 'one record per winding');
+  assert.equal(new Set(records.map((record) => record.id)).size, records.length);
+  const [first] = records;
+  for (const key of ['id', 'label', 'kind', 'confidence', 'source', 'module', 'portsGuessed', 'bbox', 'zUm', 'shapeIndices', 'ports', 'layers']) assert.ok(key in first, key);
+  assert.equal(first.kind, 'transformer');
+  assert.deepEqual(first.ports.slice(0, 2).map((port) => port.at), device.windings[0].ports.map((port) => port.at));
+  const second = records.at(-1);
+  assert.equal((await legacy.containing(second.shapeIndices[0])).id, second.id, 'the winding of that shape');
+  if (device.shields.length) assert.equal(await legacy.containing(device.shields[0].shapeIndices[0]), null, 'shields are not coils');
+  assert.equal(warnings, 1, 'says once that it is deprecated');
+}
+
 console.log('Passives service tests passed: names, windings, taps, shields, containing(), user list, words');

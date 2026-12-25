@@ -36,9 +36,18 @@ close(scalarToUnit(5, { min: 0, max: 10, log: false }), 0.5, 'linear unit');
 close(scalarToUnit(1, { min: 0.01, max: 100, log: true }), 0.5, 'log unit');
 assert.ok(Number.isNaN(scalarToUnit(-1, { min: 0.01, max: 100, log: true })), 'non-positive values are unplaceable on a log scale');
 close(scalarToUnit(99, { min: 0, max: 10, log: false }), 1, 'values clamp to the range');
-assert.deepEqual(legendTicks({ min: 0.01, max: 100, log: true }, 3), [0.01, 1, 100]);
-assert.deepEqual(legendTicks({ min: 0.0574, max: 57.4, log: true }, 3), [0.1, 1, 10]);
-assert.deepEqual(legendTicks({ min: 0, max: 10, log: false }, 3), [0, 5, 10]);
+// Colour bar labels: the true ends, and round values between them at their own place.
+const ticks = (min, max, log = true) => legendTicks({ min, max, log }).map(({ value, share }) => [value, Number(share.toFixed(3))]);
+assert.deepEqual(ticks(0, 10, false), [[0, 0], [5, 0.5], [10, 1]]);
+assert.deepEqual(ticks(0.01, 100), [[0.01, 0], [0.1, 0.25], [1, 0.5], [10, 0.75], [100, 1]]);
+assert.deepEqual(ticks(1.46, 92), [[1.46, 0], [10, 0.464], [92, 1]], 'one decade inside: not at the left end');
+assert.deepEqual(ticks(3, 8), [[3, 0], [5, 0.521], [8, 1]], 'no decade inside');
+assert.deepEqual(ticks(4, 4), [[4, 0]]);
+for (const [min, max] of [[1e-9, 1e3], [2e-7, 3e-1], [0.7, 1300], [1, 1e5]]) {
+  const shares = ticks(min, max).map((entry) => entry[1]);
+  assert.deepEqual([shares[0], shares.at(-1)], [0, 1]);
+  assert.ok(shares.length >= 3 && shares.every((share, index) => !index || share - shares[index - 1] >= 0.239), `${min}..${max}: ${shares}`);
+}
 
 // ---- physical height mapping ----------------------------------------------------------------------
 const linear = buildZMap([{ zBottomUm: 0, zTopUm: 1, y0: 0, y1: 10 }, { zBottomUm: 1, zTopUm: 2, y0: 10, y1: 20 }], 10);
@@ -473,8 +482,11 @@ assert.ok(!api.extensions.list().some((entry) => entry.id === 'reg-c'), 'failed 
   console.warn = originalWarn;
   assert.ok(warnings.some((text) => /did not provide/.test(text)));
   // Deep links.
-  assert.deepEqual(internals.deepLinkRequest('?mode=net-report&net-report.net=OUTP&theme=dark'), { id: 'net-report', params: { net: 'OUTP' }, alias: false });
-  assert.deepEqual(internals.deepLinkRequest('?em=1&em-field.frequencyHz=2e9'), { id: 'em-field', params: { frequencyHz: '2e9' }, alias: true });
+  assert.deepEqual(internals.deepLinkRequest('?mode=net-report&net-report.net=OUTP&theme=dark'), { id: 'net-report', params: { net: 'OUTP' }, moved: null });
+  for (const [search, params] of [['?em=1&em-field.frequencyHz=2e9', { frequencyHz: '2e9' }], ['?mode=em-field&em-field.a=1&emprobe.a=2', { a: '2' }]]) {
+    const request = internals.deepLinkRequest(search);
+    assert.deepEqual([request.id, request.params, request.moved.plugin], ['emprobe', params, 'EMprobe'], 'links to the former built-in view mean the EMprobe plugin');
+  }
   assert.equal(internals.deepLinkRequest('?em=0'), null);
   assert.equal(internals.deepLinkRequest('?theme=dark'), null);
   // Excitation.

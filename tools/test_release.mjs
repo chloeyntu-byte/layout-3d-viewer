@@ -60,7 +60,7 @@ try {
       assert(existsSync(resolve(srcDir, match[1])), `Release is missing ${match[1]} loaded by ${file.slice(output.length + 1)}`);
     }
   }
-  for (const file of ['public/src/extensions/em-field/index.js', 'public/src/analysis/em-core.js', 'docs/EM_OVERLAY.md', 'examples/twin-coils.json',
+  for (const file of ['public/src/extensions/index.js', 'examples/twin-coils.json',
     'public/kit.css', 'tools/plugins.mjs', 'docs/PLUGINS.md', 'examples/plugins/shared-service/serve.py', 'examples/plugins/net-table/vl3d-extension.json']) {
     assert.ok(existsSync(join(output, file)), `Missing distributable ${file}`);
   }

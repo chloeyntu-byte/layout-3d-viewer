@@ -104,7 +104,7 @@ writeFileSync(join(dataDirectory, 'manifest.json'), JSON.stringify({ schemaVersi
 const child = spawn(process.execPath, [join(root, 'tools/server.mjs'), '--root', root, '--host', '127.0.0.1', '--port', '0',
   '--data-dir', dataDirectory, '--state-dir', join(directory, 'state'),
   '--extension', good, '--extension', dead, '--extension', duplicate, '--extension', broken, '--extension', join(directory, 'missing')], {
-  stdio: ['ignore', 'pipe', 'pipe'], env: { ...process.env, VL3D_EXTENSIONS: viaEnvironment, VL3D_PYTHON: '/opt/fixture/python3' },
+  stdio: ['ignore', 'pipe', 'pipe'], env: { ...process.env, VL3D_EXTENSIONS: viaEnvironment, XDG_DATA_HOME: join(directory, 'xdg'), VL3D_CONFIG_DIR: join(directory, 'config'), VL3D_PYTHON: '/opt/fixture/python3' },
 });
 let output = '';
 child.stdout.on('data', (value) => { output += value; });

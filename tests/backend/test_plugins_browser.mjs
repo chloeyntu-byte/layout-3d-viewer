@@ -23,7 +23,7 @@ writeFileSync(join(broken, 'vl3d-extension.json'), JSON.stringify({ id: 'broken-
 
 const child = spawn(process.execPath, [join(root, 'tools/server.mjs'), '--root', root, '--host', '127.0.0.1', '--port', '0', '--data-dir', join(directory, 'data'),
   '--state-dir', join(directory, 'state'), '--plugins', join(root, 'examples/plugins'), '--plugins', join(directory, 'more')],
-{ stdio: ['ignore', 'pipe', 'pipe'], env: { ...process.env, VL3D_PLUGINS: '', VL3D_EXTENSIONS: '', VL3D_CONFIG_DIR: join(directory, 'config'), VL3D_CONFIG: join(directory, 'config/none.json') } });
+{ stdio: ['ignore', 'pipe', 'pipe'], env: { ...process.env, VL3D_PLUGINS: '', VL3D_EXTENSIONS: '', XDG_DATA_HOME: join(directory, 'xdg'), VL3D_CONFIG_DIR: join(directory, 'config'), VL3D_CONFIG: join(directory, 'config/none.json') } });
 const pause = (ms) => new Promise((done) => setTimeout(done, ms));
 let output = '', browser;
 child.stdout.on('data', (value) => { output += value; }); child.stderr.on('data', (value) => { output += value; });
@@ -87,6 +87,7 @@ try {
   const dialog = page.locator('#vl3dPluginsDialog');
   await dialog.waitFor({ state: 'visible' });
   const row = (id) => dialog.locator(`[data-plugin="${id}"]`);
+  assert.match(await row('net-table').textContent(), /Command line: .*examples\/plugins\/net-table/);
   assert.match(await row('net-table').textContent(), /Net table example.*1\.0\.0.*Nets by size.*Starts on first use.*Service example-service, shared with Field points example/s);
   await row('broken-backend').locator('[data-action="restart"]').click();
   await row('broken-backend').locator('.vl3d-plugin-error pre').waitFor();

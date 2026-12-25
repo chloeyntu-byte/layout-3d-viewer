@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """Generate the synthetic stacked-transformer demo layout (pure Python, no EDA needed).
 
-    python3 tools/make_example_stacked_transformer.py [output.json]
+    python3 tests/fixtures/make_stacked_transformer.py [output.json]
 
 Two octagonal windings stacked on the two top metals, with crossunders on a
 third metal, on a stack whose layer names, count and thicknesses differ from
@@ -19,7 +19,7 @@ import os
 import sys
 
 sys.dont_write_bytecode = True  # keep the source tree free of __pycache__
-sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+sys.path.insert(0, os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "..", "tools"))
 from make_example_inductor import bbox_of, box_points, offset_polyline, r6  # noqa: E402
 
 LIB, TOP = "EXAMPLE_LIB", "RF_DEMO"
@@ -138,7 +138,7 @@ def build():
 
 def main():
     out = sys.argv[1] if len(sys.argv) > 1 else os.path.join(
-        os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "examples", "stacked-transformer.json")
+        os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__)))), "tests", "fixtures", "stacked-transformer.json")
     with open(out, "w") as handle:
         json.dump(build(), handle, indent=1)
         handle.write("\n")

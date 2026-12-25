@@ -8,7 +8,7 @@ import { tmpdir } from 'node:os';
 import { delimiter, dirname, join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { loadExtensionManifest } from '../../tools/extensions.mjs';
-import { createExtensionRegistry, pluginDirectories, scanPluginDirectory } from '../../tools/plugins.mjs';
+import { createExtensionRegistry, pluginDirectories, pluginHome, scanPluginDirectory } from '../../tools/plugins.mjs';
 
 const root = resolve(dirname(fileURLToPath(import.meta.url)), '../..');
 const directory = realpathSync(mkdtempSync(join(tmpdir(), 'vl3d-plugins-')));
@@ -54,10 +54,12 @@ plugin(suite, '.hidden-plugin');
 const startCount = () => (existsSync(starts) ? readFileSync(starts, 'utf8').trim().split('\n').length : 0);
 
 // ---- directories and manifests -----------------------------------------------------------------------
-assert.deepEqual(pluginDirectories({ cli: ['suite'], environment: { VL3D_PLUGINS: ['/env/a', suite, ''].join(delimiter), HOME: '/users/me' }, config: { plugins: ['~/mine', 'rel'] }, cwd: directory, root: '/project', dataRoot: '/data' })
+assert.equal(pluginHome({ HOME: '/users/me' }), '/users/me/.local/share/vl3d/plugins');
+assert.equal(pluginHome({ HOME: '/users/me', XDG_DATA_HOME: '/xdg' }), '/xdg/vl3d/plugins');
+assert.deepEqual(pluginDirectories({ added: ['/added'], cli: ['suite'], environment: { VL3D_PLUGINS: ['/env/a', suite, ''].join(delimiter), HOME: '/users/me' }, config: { plugins: ['~/mine', 'rel'] }, cwd: directory, root: '/project', dataRoot: '/data' })
   .map((entry) => [entry.path, entry.source]), [
-  [suite, '--plugins'], ['/env/a', 'VL3D_PLUGINS'], ['/users/me/mine', 'config'], ['/project/rel', 'config'], ['/data/plugins', 'default'],
-], 'command line, environment, configuration, then the default; duplicates dropped');
+  [suite, '--plugins'], ['/env/a', 'VL3D_PLUGINS'], ['/users/me/mine', 'config'], ['/project/rel', 'config'], ['/added', 'added'], ['/users/me/.local/share/vl3d/plugins', 'default'], ['/data/plugins', 'cache'],
+], 'command line, environment, configuration, added folders, the plugin folder, the old place; duplicates dropped');
 assert.deepEqual(scanPluginDirectory({ path: suite, source: 'x' }).map((entry) => entry.path.slice(suite.length + 1)), ['alpha', 'beta', 'gamma'], 'sub-directories with a manifest, by name');
 assert.deepEqual(scanPluginDirectory({ path: alpha, source: 'x' }).map((entry) => entry.path), [alpha], 'a plugin given directly');
 assert.deepEqual(scanPluginDirectory({ path: join(directory, 'missing'), source: 'x' }), []);
@@ -76,7 +78,7 @@ assert.throws(() => loadExtensionManifest(plugin(directory, 'legacy-escape', { b
 
 // ---- registry: state, one process, failures, reclaim ---------------------------------------------------------
 const development = plugin(join(directory, 'dev'), 'gamma', { version: '9.9.9' });
-const make = (extra = {}) => createExtensionRegistry({ plugins: [suite], environment: { ...process.env, VL3D_PLUGINS: '', VL3D_EXTENSIONS: '' }, root: directory, dataRoot: join(directory, 'data'), configDirectory: join(directory, 'config'), log: () => {}, ...extra });
+const make = (extra = {}) => createExtensionRegistry({ plugins: [suite], environment: { ...process.env, VL3D_PLUGINS: '', VL3D_EXTENSIONS: '', XDG_DATA_HOME: join(directory, 'xdg') }, root: directory, dataRoot: join(directory, 'data'), configDirectory: join(directory, 'config'), log: () => {}, ...extra });
 const registry = make({ extensions: [development] });
 assert.deepEqual(registry.publicList().extensions.map((entry) => [entry.id, entry.version, entry.enabled, entry.plugin]), [['gamma', '9.9.9', true, false], ['alpha', '1.2.3', true, true], ['beta', '1.2.3', true, true]]);
 assert.equal(registry.rejected.length, 0, 'an installed copy of an explicit mount is not an error');
@@ -91,7 +93,7 @@ const servicePid = registry.backends.get('service:fake-core').child.pid;
 await registry.setEnabled('alpha', false);
 assert.ok(alive(servicePid), 'still used by beta');
 assert.throws(() => registry.require('alpha'), /disabled/);
-assert.deepEqual(JSON.parse(readFileSync(join(directory, 'config/plugins.json'), 'utf8')), { schemaVersion: 1, disabled: ['alpha'] });
+assert.deepEqual(JSON.parse(readFileSync(join(directory, 'config/plugins.json'), 'utf8')), { schemaVersion: 1, disabled: ['alpha'], directories: [] });
 await registry.setEnabled('beta', false);
 assert.ok(await gone(servicePid), 'reclaimed when nobody uses it');
 assert.equal(registry.backends.size, 0);
@@ -145,7 +147,7 @@ rmSync(starts, { force: true });
 const dataDirectory = join(directory, 'data');
 mkdirSync(join(dataDirectory, 'plugins'), { recursive: true });
 symlinkSync(join(root, 'examples/plugins/net-table'), join(dataDirectory, 'plugins/net-table'));
-const environment = { ...process.env, VL3D_EXTENSIONS: '', VL3D_PLUGINS: suite, PYTHONPATH: '/users/me/lib', VL3D_CONFIG_DIR: join(directory, 'config'), VL3D_CONFIG: join(directory, 'config/none.json') };
+const environment = { ...process.env, VL3D_EXTENSIONS: '', VL3D_PLUGINS: suite, PYTHONPATH: '/users/me/lib', XDG_DATA_HOME: join(directory, 'xdg'), VL3D_CONFIG_DIR: join(directory, 'config'), VL3D_CONFIG: join(directory, 'config/none.json') };
 const child = spawn(process.execPath, [join(root, 'tools/server.mjs'), '--root', root, '--port', '0', '--data-dir', dataDirectory, '--state-dir', join(directory, 'state')], { stdio: ['ignore', 'pipe', 'pipe'], env: environment });
 let output = '';
 child.stdout.on('data', (value) => { output += value; });
@@ -173,7 +175,7 @@ try {
   assert.deepEqual(listing.extensions.map((entry) => [entry.id, entry.enabled, entry.hasBackend, entry.backend]), [
     ['alpha', true, true, { service: 'fake-core', state: 'stopped' }], ['beta', true, true, { service: 'fake-core', state: 'stopped' }],
     ['net-table', true, true, { service: 'example-service', state: 'stopped' }],
-  ], 'VL3D_PLUGINS and <data dir>/plugins (links included)');
+  ], 'VL3D_PLUGINS and the old place in the cache (links included)');
   assert.ok(!JSON.stringify(listing).includes(directory), 'the public list holds no paths');
   assert.equal((await call('/public/data/plugins/net-table/vl3d-extension.json')).status, 403, 'plugins are not public data');
   assert.equal((await call('/ext/net-table/web/plugin.js')).status, 200);
@@ -192,7 +194,9 @@ try {
   const manager = (await call('/api/plugins')).json;
   assert.equal(manager.extensions[0].directory, alpha);
   assert.equal(manager.extensions[0].settings, true);
-  assert.deepEqual(manager.directories.map((entry) => [entry.path, entry.exists]), [[suite, true], [join(dataDirectory, 'plugins'), true]]);
+  assert.deepEqual(manager.directories.map((entry) => [entry.path, entry.exists]), [[suite, true], [join(directory, 'xdg/vl3d/plugins'), false], [join(dataDirectory, 'plugins'), true]]);
+  assert.deepEqual(manager.extensions.map((entry) => entry.source), ['VL3D_PLUGINS', 'VL3D_PLUGINS', 'cache']);
+  assert.match((await call('/api/guides/plugins')).text, /^# Plugins/);
   const restarted = await manage({ action: 'restart', id: 'beta' });
   assert.equal(restarted.status, 200, restarted.text);
   assert.ok(await gone(a.json.pid));
@@ -219,6 +223,22 @@ try {
   assert.match(list.stdout, /alpha\s+1\.2\.3\s+disabled\s+alpha-mode\s+fake-core/);
   assert.equal(cli('enable', 'alpha').status, 0);
   assert.equal((await call('/api/extensions')).json.extensions[0].enabled, true, 'a running server follows the command line');
+  // Folders registered in place.
+  const elsewhere = join(directory, 'elsewhere');
+  plugin(elsewhere, 'omega');
+  const add = cli('add', 'elsewhere');
+  assert.equal(add.status, 0, add.stderr);
+  assert.match(add.stdout, /Added .*elsewhere \(1 plugin: omega\)/);
+  assert.equal(cli('add', 'elsewhere').status, 0, 'adding twice is harmless');
+  assert.match(cli('list').stdout, /omega\s+1\.2\.3\s+enabled\s+-\s+-\s+added\s+\S+elsewhere\/omega/);
+  assert.deepEqual((await call('/api/extensions')).json.extensions.map((entry) => entry.id), ['alpha', 'beta', 'omega', 'net-table'], 'a running server finds them on the next look');
+  assert.equal(cli('disable', 'omega').status, 0);
+  assert.equal(cli('remove', elsewhere).status, 0);
+  assert.equal((await call('/api/extensions')).json.extensions.length, 3);
+  assert.ok(existsSync(join(elsewhere, 'omega/vl3d-extension.json')), 'the files are untouched');
+  assert.match(cli('remove', elsewhere).stderr, /was not added/);
+  assert.match(cli('add', join(directory, 'data')).stderr, /holds no plugin/);
+  assert.equal(cli('add').status, 2);
   assert.equal(cli('disable', 'nope').status, 2);
   assert.equal(cli('disable').status, 2);
   assert.equal(cli('frobnicate').status, 2);

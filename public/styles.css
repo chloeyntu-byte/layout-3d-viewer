@@ -1673,8 +1673,13 @@ body.demo-mode .topbar, body.demo-mode .statusbar { width: auto; inset: auto; tr
 .vl3d-ext-legends { position: absolute; right: 12px; bottom: 84px; z-index: 5; display: grid; gap: 6px; pointer-events: none; }
 .vl3d-ext-legend { width: 188px; padding: 6px 8px 5px; border: 1px solid var(--line); border-radius: 6px; color: var(--text); background: var(--panel); box-shadow: var(--shadow); font-size: 10px; }
 .vl3d-ext-legend-title { margin-bottom: 4px; font-weight: 750; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-.vl3d-ext-legend-bar { height: 10px; border: 1px solid var(--line); border-radius: 2px; }
-.vl3d-ext-legend-ticks { display: flex; justify-content: space-between; margin-top: 3px; color: var(--muted); font-variant-numeric: tabular-nums; }
+.vl3d-ext-legend-bar { position: relative; height: 10px; border: 1px solid var(--line); border-radius: 2px; }
+.vl3d-ext-legend-ticks, .vl3d-ext-legend-marks { position: relative; height: 13px; white-space: nowrap; }
+.vl3d-ext-legend-ticks span, .vl3d-ext-legend-marks span { position: absolute; }
+.vl3d-ext-legend-marks { color: var(--text); font-weight: 650; }
+.vl3d-ext-legend-bar i { position: absolute; top: -3px; bottom: -3px; width: 2px; margin-left: -1px; background: var(--text); box-shadow: 0 0 0 1px var(--surface); }
+.vl3d-ext-toast button { min-height: 24px; margin-left: 10px; font-size: 12px; pointer-events: auto; }
+.vl3d-ext-legend-ticks { margin-top: 3px; color: var(--muted); font-variant-numeric: tabular-nums; }
 .vl3d-ext-legend-note { margin-top: 1px; color: var(--faint); font-size: 9px; }
 .vl3d-ext-toasts { position: absolute; top: 12px; left: 50%; z-index: 7; display: grid; gap: 6px; width: min(420px, calc(100% - 24px)); transform: translateX(-50%); pointer-events: none; }
 .vl3d-ext-toast { padding: 7px 10px; border: 1px solid var(--line); border-left: 3px solid var(--accent-2); border-radius: 5px; color: var(--text); background: var(--surface); box-shadow: var(--shadow); font-size: 12px; line-height: 1.45; overflow-wrap: anywhere; }

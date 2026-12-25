@@ -2,38 +2,53 @@
 
 ## 1.3.0 (unreleased)
 
+VL3D is now an engine with a plugin platform. It opens, searches, cuts and renders layouts; analysis lives in plugins,
+three of them official: RCprobe, EMprobe and Iprobe.
+
+### Moved
+
+- **Moved: skin depth & magnetic field → EMprobe plugin**, together with the keep-out check and `docs/EM_OVERLAY.md`. Links with `?mode=em-field` or `?em=1` open the plugin's mode, or say how to install it. Coil lists and name words saved by the old view are not carried over; the engine has its own list (*Inspector → Passives*).
+- The examples `stacked-transformer`, `inductor-long-leads` and `coil-in-circuit` are now test fixtures (`tests/fixtures/`). `octagon-inductor` and `twin-coils` stay.
+
 ### Added
 
 Plugins (`docs/PLUGINS.md`)
-- Plugin directories: `vl3d web --plugins DIR`, `VL3D_PLUGINS`, config `plugins` and `<data dir>/plugins`; every sub-directory with a `vl3d-extension.json` is a plugin. `--extension` works as before.
-- *Analysis ▾ → Manage plugins…*: switch plugins on and off without a reload, backend state with a restart button, settings pages, last errors, installation check, rescan. The *Analysis* menu groups modes by plugin.
-- `vl3d plugins list | enable | disable | doctor`.
-- `backend.service`: plugins that name the same service share one backend process, with `/api/services/<service>/…` for its root. New routes `/api/plugins` and `/api/plugins/doctor`; `/api/extensions` entries carry `enabled` and `backend`.
+- Plugin folders: `~/.local/share/vl3d/plugins`, folders registered with `vl3d plugins add DIR`, `vl3d web --plugins DIR`, `VL3D_PLUGINS` and config `plugins`; every sub-directory with a `vl3d-extension.json` is a plugin. `--extension` works as before.
+- *Analysis ▾ → Manage plugins…*: switch plugins on and off without a reload, where each one comes from, backend state with a restart button, settings pages, last errors, installation check, rescan. The *Analysis* menu groups modes by plugin.
+- `vl3d plugins list | add | remove | enable | disable | doctor`.
+- `backend.service`: plugins that name the same service share one backend process, with `/api/services/<service>/…` for its root. New routes `/api/plugins`, `/api/plugins/doctor` and `/api/guides/plugins`; `/api/extensions` entries carry `enabled` and `backend`.
 - `examples/plugins/`: two plugins on one Python backend.
 
-Extension API (`docs/EXTENSION_API.md`)
-- `api.ui.kit`: virtual-scrolling table, form, tabs, progress, empty state, badge, number input, and `kit.css` for a plugin's own windows.
-- `api.overlay.shapeOpacity`, `api.overlay.points` (point clouds, linear or log) and `api.overlay.arrows`.
-- `api.plugins`, `api.ui.settings`, `api.backend.service` and the `plugins:changed` event.
-
-Performance and reload (browser)
-- *Fast analysis updates* (view option `render.base-cache`, automatic without a GPU): on a resting camera, heat maps and overlay objects are redrawn over a stored picture of the layout instead of redrawing everything. `api.overlay.focus()` declares the shapes an analysis will recolour.
-- Reload when the file changes (view option `reload.auto`): layouts opened through the local server are read again when their file, or the stream file and profile they were imported from, changes. Camera, layers, selection, section and analysis mode stay; a file that cannot be read leaves the scene alone. Status-bar button, event `layout:reloaded`, optional `capture()` of analysis modes. Routes `GET /api/layouts/watch` and `POST /api/layouts/reimport`.
-- `tools/bench_viewer.mjs`: time of a focused recolour against a full frame.
-Engine services (browser client)
+Engine services
 - `api.passives`: inductors and transformers of a layout with their windings, ports, taps and shields, found by name, device data or marked by the user. *Inspector → Passives* lists them; the right-click menus of the 3D view and of the hierarchy rows mark and unmark modules, and the marks can be exported and imported as JSON. Nothing runs before the first use.
 - `api.tech` and the *Technology* window (*Layers → Technology…*): one table of material, thick/thin class, conductivity, sheet resistance, resistance per cut and current limits, editable per layer or per class, stored per technology, with JSON import/export. Every value shows whether it comes from the profile, from you or is a generic default. **The default current limits are placeholders, not a process's rules.**
 - `vl3d.excitation.v2`: average, rms and peak current per terminal and references to a waveform file. Version 1 documents stay valid.
 - Layer profiles: `electrical.material` and `electrical.limits` (optional; the schema version is unchanged).
 - Error codes `VL3D-E2026` (invalid technology data) and `VL3D-E2027` (invalid passives list).
 
+Extension API (`docs/EXTENSION_API.md`)
+- `api.ui.kit`: virtual-scrolling table, form, tabs, progress, empty state, badge, number input, and `kit.css` for a plugin's own windows.
+- `api.overlay.shapeOpacity`, `api.overlay.points` (point clouds, linear or log), `api.overlay.arrows`, and `marks` (threshold lines) on colour bars.
+- `api.plugins`, `api.ui.settings`, `api.backend.service`, `action` buttons on toasts and the `plugins:changed` event.
+
+Performance and reload (browser)
+- *Fast analysis updates* (view option `render.base-cache`, automatic without a GPU): on a resting camera, heat maps and overlay objects are redrawn over a stored picture of the layout instead of redrawing everything. `api.overlay.focus()` declares the shapes an analysis will recolour.
+- Reload when the file changes (view option `reload.auto`): layouts opened through the local server are read again when their file, or the stream file and profile they were imported from, changes. Camera, layers, selection, section and analysis mode stay; a file that cannot be read leaves the scene alone. Status-bar button, event `layout:reloaded`, optional `capture()` of analysis modes. Routes `GET /api/layouts/watch` and `POST /api/layouts/reimport`.
+- `tools/bench_viewer.mjs`: time of a focused recolour against a full frame.
+
 ### Changed
 
+- *Excitation…* appears only when an analysis mode is available.
 - An extension module's `deactivate()` is called when its plugin is switched off.
 - A `PYTHONPATH` in a manifest's `backend.env` is put before the user's own instead of replacing it.
 
+### Deprecated
+
+- `api.services.get('passives')` (one record per winding): use `api.passives`. The engine answers in the old shape for now.
+
 ### Fixed
 
+- Colour bars label both ends and place round values where they belong; on a log scale the labels used to be spread evenly.
 - `api.camera.flyTo({ zUm })` now looks at that height.
 
 ## 1.2.0 (2026-12-24)

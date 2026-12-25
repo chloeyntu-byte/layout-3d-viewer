@@ -12,7 +12,7 @@ import { activateLayout } from './loader.js';
 // this list. `?example=<id>` opens one directly (the old Open example button keeps its behaviour).
 const BUILTIN_EXAMPLES = [
   { id: 'physical-trace', name: 'Physical trace demo', description: 'Two-level routing with pins; physical tracing through vias' },
-  { id: 'octagon-inductor', name: 'Octagon inductor', description: 'Spiral inductor with an underpass, for the EM overlay and sections' },
+  { id: 'octagon-inductor', name: 'Octagon inductor', description: 'Spiral inductor with an underpass, for sections, passives and field plugins' },
   { id: 'twin-coils', name: 'Twin coils', description: 'Two coupled coils (transformer-like)' },
   { id: 'hierarchy-demo', name: 'Hierarchy demo', description: 'Repeated masters, scoped nets and external connections' },
   { id: 'pin-annotation-layout', name: 'Pin annotation layout', description: 'Stream-style layout without pins (annotate pins to trace)' },

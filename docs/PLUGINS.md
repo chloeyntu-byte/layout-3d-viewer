@@ -1,10 +1,11 @@
 # Plugins
 
-The viewer itself opens layouts and shows hierarchy, nets, layers and sections. Analysis comes from plugins.
+VL3D is an engine: it opens layouts, shows hierarchy, nets, layers and sections, and renders. Analysis comes from plugins.
 A plugin is a directory with a manifest, a browser module and, if it needs one, a local backend. This page is
 about installing, managing and packaging plugins; what the browser module can do is in
 [EXTENSION_API.md](EXTENSION_API.md).
 
+- [The official plugins](#the-official-plugins)
 - [Install and manage](#install-and-manage)
 - [Write a plugin](#write-a-plugin)
 - [Manifest](#manifest)
@@ -12,37 +13,70 @@ about installing, managing and packaging plugins; what the browser module can do
 - [Server routes](#server-routes)
 - [Security](#security)
 
+## The official plugins
+
+| Plugin | Modes | Backend |
+|---|---|---|
+| **RCprobe** | parasitic C and R per net; coupling neighbours | Python, shared |
+| **EMprobe** | magnetic field of coils, skin depth against line width, keep-out list | none, runs in the browser |
+| **Iprobe** | simulated currents on the layout, current density against each layer's limits | Python, shared |
+
+All three are in one repository. With a copy of it, one command starts the viewer with them:
+
+```
+vl3d web --plugins <probes repository>/plugins
+```
+
+or, to have them every time:
+
+```
+vl3d plugins add <probes repository>/plugins
+vl3d plugins doctor
+```
+
+RCprobe and Iprobe share one Python process. It uses the interpreter the viewer uses (`VL3D_PYTHON`, else the configured
+one, else `python3`), which needs `numpy`; `doctor` starts it once and says what is missing.
+
 ## Install and manage
 
-Copy or link the plugin's directory (the one that holds `vl3d-extension.json`) into a plugin directory. Every
-sub-directory with a manifest is a plugin. These directories are searched, in this order:
+Register the folder a plugin is in, wherever that is:
+
+```
+vl3d plugins add DIR            DIR is a plugin, or a folder of plugins; nothing is copied
+vl3d plugins remove DIR         stop using it; its files stay
+```
+
+or copy or link the plugin's directory (the one that holds `vl3d-extension.json`) into your plugin folder,
+`~/.local/share/vl3d/plugins`. Every sub-directory with a manifest is a plugin. All directories that are searched, in this order:
 
 1. `vl3d web --plugins DIR` (repeatable)
 2. `VL3D_PLUGINS=DIR1:DIR2`
 3. `"plugins": ["DIR", ...]` in the configuration (relative paths resolve against the project root)
-4. `<data dir>/plugins`, by default `~/.cache/vl3d/data/plugins`; `vl3d plugins list` prints the actual path
+4. folders registered with `vl3d plugins add`
+5. your plugin folder, `$XDG_DATA_HOME/vl3d/plugins`, by default `~/.local/share/vl3d/plugins`
+6. `plugins` below the data cache (`~/.cache/vl3d/data/plugins`), only for compatibility: clearing the cache deletes it
 
 A `--plugins` directory that holds a manifest itself counts as that one plugin. When two directories hold the same
 id, the first one is used and the other is listed as *not used*. `--extension DIR`, `VL3D_EXTENSIONS` and the
 `extensions` setting still mount single directories, and win over an installed plugin of the same id; that is
 the way to run a development copy.
 
-**In the viewer:** *Analysis ▾ → Manage plugins…* lists each plugin with its version, modes, backend state and
-last error. Switch it on or off, restart its backend, open its settings. *Rescan* finds new, changed and
+**In the viewer:** *Analysis ▾ → Manage plugins…* lists each plugin with its version, modes, where it was found,
+backend state and last error. Switch it on or off, restart its backend, open its settings. *Rescan* finds new, changed and
 removed plugins without restarting the server. Plugins load and unload in the open page.
 
 **On the command line:**
 
 ```
-vl3d plugins [list]            installed plugins, their state, and the directories that are searched
+vl3d plugins [list]            installed plugins, their state, where each comes from, and the directories searched
 vl3d plugins disable ID        switch a plugin off (enable ID: on again)
 vl3d plugins doctor            check every manifest and start every enabled backend once
 ```
 
 All take `--plugins`, `--extension`, `--config` and `--json`. `doctor` exits with 1 when something is wrong and prints the
-output of a backend that did not start. A running viewer follows `enable` / `disable` when its page is reloaded.
+output of a backend that did not start. A running viewer follows `add`, `remove`, `enable` and `disable` when its page is reloaded.
 
-New plugins are enabled. The ones you switch off are kept in `plugins.json` in the configuration directory
+New plugins are enabled. The ones you switch off and the folders you added are kept in `plugins.json` in the configuration directory
 (`~/.config/vl3d`). A mount made with `--extension` can be switched off too, but only until the server restarts.
 
 ## Write a plugin

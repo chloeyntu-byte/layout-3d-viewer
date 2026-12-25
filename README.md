@@ -2,11 +2,11 @@
 
 [中文说明](README.zh-CN.md)
 
-Hierarchy-aware 3D viewer for IC layouts: open JSON, GDSII or OASIS files (and, optionally, Virtuoso OA libraries), turn the layout to see metal hidden in plan view, split the stack by layer, find pins, submodules and nets from one search box, and see how far an inductor's magnetic field reaches. MIT licensed, runs locally. Product page: [rf-fieldwork.com/layout](https://rf-fieldwork.com/layout/).
+A 3D engine for IC layouts. Open JSON, GDSII or OASIS files (and, optionally, Virtuoso OA libraries), turn the layout to see metal hidden in plan view, find pins, submodules and nets from one search box, cut it, pull the layers apart, and trace a net through its vias. Analysis comes from [plugins](#plugins): parasitics, currents, magnetic fields, or your own. MIT licensed, runs locally. Product page: [rf-fieldwork.com/layout](https://rf-fieldwork.com/layout/).
 
-![Magnetic field around an LC VCO's inductor as three translucent shells, and a contour slice through two coils driven in anti-phase](docs/screenshots/web-field.webp)
+![An LC VCO layout in 3D: the inductor over its patterned shield, capacitor banks and supply rails in front](docs/screenshots/web-overview.webp)
 
-*Browser client. Left: estimated field shells around the inductor of an LC VCO layout (about 124k shapes; library, device and layer names made generic, layer stack made up). Right: a contour slice through the bundled `twin-coils` example. Two cropped captures side by side.*
+*Browser client with an LC VCO layout of about 124k shapes; library, device and layer names made generic, layer stack made up.*
 
 ## What it does
 
@@ -23,21 +23,43 @@ Hierarchy-aware 3D viewer for IC layouts: open JSON, GDSII or OASIS files (and, 
 - Pin labels keep the original name and show layer, figure number and instance path; *Locate pin*, *Fit routes*, *Module* and *Back* are separate view actions.
 - Native Tk/OpenGL desktop client and a browser client (`public/`) that share the same colour palette; screenshots of the 3D view can be saved as PNG or copied to the clipboard (Linux: needs `wl-copy` or `xclip`).
 - Embeddable 3D preview for other Tk programs (polygons, vias and pins in; 3D with pin labels out): see [docs/EMBEDDING.md](docs/EMBEDDING.md).
-- Extension API for the browser client: other tools read the layout and layer stack, colour shapes by a value with a legend, add 3D overlays, labels, panels, buttons and analysis modes, and reach their own local backend through the server (`vl3d web --extension DIR`); see [docs/EXTENSION_API.md](docs/EXTENSION_API.md).
-- Plugins: install analysis plugins in a directory, switch them on and off in the viewer, and let several share one local backend; see [docs/PLUGINS.md](docs/PLUGINS.md).
-- *Analysis ▾ → Skin depth & magnetic field* (browser): finds inductors and transformers by name, or takes the ones you select; lists skin depth, t/δ and R_ac/R_dc per metal layer at a chosen frequency; shows a magnetostatic estimate of the field around the coils as 3D shells, a volume or a contour slice; and lists the modules, devices or nets inside a |B| keep-out threshold (CSV/JSON export). Currents can come from an excitation file. See [docs/EM_OVERLAY.md](docs/EM_OVERLAY.md) and [docs/EXCITATION.md](docs/EXCITATION.md).
+- Engine services every plugin shares: inductors and transformers with their windings and ports (*Inspector → Passives*), one technology table with materials, conductivity and current limits (*Layers → Technology…*), and terminal currents from a file or a simulation ([docs/EXCITATION.md](docs/EXCITATION.md)).
+- Plugin platform: install analysis plugins in a folder, switch them on and off in the viewer, and let several share one local backend ([docs/PLUGINS.md](docs/PLUGINS.md)). Plugins and scripts use the same API: read the layout and layer stack, colour shapes by a value, draw point clouds, arrows and labels, add tables, forms and analysis modes ([docs/EXTENSION_API.md](docs/EXTENSION_API.md)).
 - Optional OA workflow: choose an OA library and open a cell directly (needs your own Cadence environment, see below).
+
+## Plugins
+
+The viewer has no analysis of its own. Three official plugins add it, each as entries of the *Analysis ▾* menu:
+
+| Plugin | What it does |
+|---|---|
+| **RCprobe** | parasitic capacitance and resistance: a table per net, and the strongest coupling neighbours of the selected net in 3D |
+| **EMprobe** | the magnetic field around inductors and transformers as a point cloud, shells or a slice; how much of each line's width the skin depth uses; a keep-out list |
+| **Iprobe** | currents from a transient simulation mapped onto the layout, and current density per line width against each layer's limits |
+
+They are quick engineering estimates for layout iterations, not sign-off tools. The three live together in one repository of their own; get it, then start the viewer with its `plugins` folder:
+
+```bash
+./bin/vl3d web --plugins /path/to/probes/plugins      # just this once
+./bin/vl3d plugins add /path/to/probes/plugins        # from now on
+```
+
+RCprobe and Iprobe have a Python backend (3.6 or newer with `numpy`); EMprobe runs in the browser alone. *Analysis ▾ → Manage plugins…* shows what is installed and why something does not start.
+
+![Magnetic field around an LC VCO's inductor as three translucent shells, and a contour slice through two coils driven in anti-phase](docs/screenshots/web-field.webp)
+
+*With the EMprobe plugin. Left: estimated field shells around the inductor of the layout above. Right: a contour slice through the bundled `twin-coils` example. Two cropped captures side by side.*
 
 ## Screenshots
 
 | | |
 |---|---|
 | ![Keep-out list next to the located switch cell, and a skin-depth table next to the coil cross-section](docs/screenshots/web-keepout.webp) | ![Four nets selected in four colours with removable chips, outline, pin names and minimap](docs/screenshots/web-nets.webp) |
-| **Keep-out check and skin depth**: what sits in the strong field, and δ per layer | **Several nets at once**: one colour each, legend chips, pin names, minimap |
+| **Keep-out list and skin depth**, with the EMprobe plugin | **Several nets at once**: one colour each, legend chips, pin names, minimap |
 | ![Cut face with layer heights, conductor widths, spacings and a two-point measurement](docs/screenshots/web-section.webp) | ![Layers pulled apart, each labelled with its name and z range](docs/screenshots/web-explode.webp) |
 | **Section ruler** (`S`): thickness, gaps, widths, spacings and *Measure on the cut* | **Explode** (`E`): layers pulled apart with their z range |
 | ![View options panel with cost classes, and the Analysis menu set to Off](docs/screenshots/web-options.webp) | ![Layout turning: outlines while it moves, solids when it stops](docs/screenshots/web-orbit.webp) |
-| **View options and Analysis switcher**: everything optional can be off | **Fast motion preview**: outlines while moving, solids at rest |
+| **View options and Analysis switcher** (its entry comes with the EMprobe plugin): everything optional can be off | **Fast motion preview**: outlines while moving, solids at rest |
 | ![Typing N_G in the find box lists pins and nets by kind](docs/screenshots/web-find.webp) | ![N_GMD found: the camera flies to the inductor leg, a light column marks the pin and the rest fades](docs/screenshots/web-pin.webp) |
 | **Find box** (`/`): pins, submodules and nets, grouped by kind | **Pin found**: camera flight, light column and ring, focus fade |
 | ![SW3 found: the switch transistor is outlined and its own pins are listed](docs/screenshots/web-module.webp) | ![Physical-geometry trace from N_GMD highlights 3623 connected shapes](docs/screenshots/web-net.webp) |
@@ -67,7 +89,7 @@ git clone <this repository> layout-3d-viewer && cd layout-3d-viewer
 
 In the window click **Load example**. It opens `examples/octagon-inductor.json`, a fully synthetic octagonal inductor (regenerate it with `python3 tools/make_example_inductor.py`). Select the `UNDERPASS` module, then pin `P2`: the trace follows the M5 underpass through the V5 via array into the M6 spiral (6 shapes).
 
-For the browser client run `./bin/vl3d web --no-oa` and open the printed address. *Examples* lists the bundled layouts; with *Octagon inductor* or *Twin coils* open, choose *Analysis ▾ → Skin depth & magnetic field*.
+For the browser client run `./bin/vl3d web --no-oa` and open the printed address. *Examples* lists the bundled layouts. To see what a plugin looks like, start it with `--plugins examples/plugins` and choose one of the two example modes under *Analysis ▾*.
 
 `node_modules` is not part of the repository and is not needed to run the viewer. Developers who want the browser regression tests run `npm ci` (this installs only `playwright-core` from `package-lock.json`; no browser is downloaded). Layout files can be opened with **Open file** or any `.json`, `.gds`, `.oas` path in *Load setup*. More install details are in [docs/INSTALL.md](docs/INSTALL.md), usage in [docs/USAGE.md](docs/USAGE.md).
 
@@ -94,7 +116,8 @@ OA libraries are opened read-only; results are cached under `$XDG_CACHE_HOME/vl3
 ./bin/vl3d gui [--no-oa] [--root PATH] [--config FILE]     # native client
 ./bin/vl3d web [--no-oa] [--host HOST] [--port PORT]        # browser client
 ./bin/vl3d web --extension examples/extension-hello          # browser client with an extension mounted
-./bin/vl3d web --plugins examples/plugins                    # with every plugin in a directory (docs/PLUGINS.md)
+./bin/vl3d web --plugins examples/plugins                    # with every plugin in a directory
+./bin/vl3d plugins [list|add DIR|remove DIR|enable ID|disable ID|doctor]   # installed plugins (docs/PLUGINS.md)
 python3 tools/import_stream_layout.py chip.gds --output chip.json --library STREAM --top TOP
 python3 tools/make_example_inductor.py [output.json]
 npm test                                                     # unit and integration tests (no EDA tools)
@@ -104,14 +127,14 @@ npm test                                                     # unit and integrat
 
 ## Limitations
 
-- Not a DRC, LVS, parasitic-extraction or sign-off tool. Physical tracing uses confirmed via endpoints and real planar contact; ambiguous, truncated or cancelled results are reported as incomplete.
+- Not a DRC, LVS, parasitic-extraction or sign-off tool, with or without plugins. Physical tracing uses confirmed via endpoints and real planar contact; ambiguous, truncated or cancelled results are reported as incomplete.
 - Layer stacks without calibrated Z/thickness data are drawn as approximations and the interface says so. Display Z scaling never changes the data.
 - GDSII / OASIS carry no net, terminal or pin semantics; unless you supply a pin-annotation file only geometry and hierarchy are available ([docs/PIN_ANNOTATION.md](docs/PIN_ANNOTATION.md)).
 - Layout JSON must already be in micrometres ([docs/LAYOUT_JSON.md](docs/LAYOUT_JSON.md)).
 - The screenshot buttons capture the 3D scene without the pin label overlay. Clipboard copy is Linux-only and needs `wl-copy` or `xclip`; otherwise use *Save screenshot*.
-- The magnetic field is a magnetostatic estimate from the DC current distribution, without substrate eddy currents or proximity effect. Use an EM solver for sign-off. Passive devices are recognised by name; others must be added by hand, and without pins their ports are guessed.
+- Passive devices are recognised by name; others must be marked by hand, and without pins their ports are guessed. The limits of each plugin's estimates are in its own documentation.
 - Performance was measured with software rendering only and has not been verified on a machine with a GPU.
-- The analysis, section, find and view tools of 1.2 are in the browser client. The native client's *approximate stack* notice does not use the conductor-layer accuracy fields yet.
+- Plugins and the section, find and view tools are in the browser client. The native client's *approximate stack* notice does not use the conductor-layer accuracy fields yet.
 - Text labels imported through the optional KLayout path have not been tested with a KLayout build that reads GDS.
 - Developed and tested on Linux; Windows and macOS are untested.
 

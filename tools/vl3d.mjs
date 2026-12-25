@@ -206,10 +206,10 @@ export function parseCli(argv = process.argv.slice(2)) {
   }
   if (cli.command === 'plugins') {
     cli.action = argv[index] && !argv[index].startsWith('-') ? argv[index++] : 'list';
-    if (!['list', 'enable', 'disable', 'doctor'].includes(cli.action)) throw new CliError(`Unknown plugins command: ${cli.action} (use list, enable, disable or doctor)`);
-    if (['enable', 'disable'].includes(cli.action)) {
-      cli.pluginId = argv[index] && !argv[index].startsWith('-') ? argv[index++] : '';
-      if (!cli.pluginId && !argv.includes('--help') && !argv.includes('-h')) throw new CliError(`vl3d plugins ${cli.action} needs a plugin id`);
+    if (!['list', 'enable', 'disable', 'add', 'remove', 'doctor'].includes(cli.action)) throw new CliError(`Unknown plugins command: ${cli.action} (use list, enable, disable, add, remove or doctor)`);
+    if (['enable', 'disable', 'add', 'remove'].includes(cli.action)) {
+      cli.pluginTarget = argv[index] && !argv[index].startsWith('-') ? argv[index++] : '';
+      if (!cli.pluginTarget && !argv.includes('--help') && !argv.includes('-h')) throw new CliError(`vl3d plugins ${cli.action} needs a ${['add', 'remove'].includes(cli.action) ? 'directory' : 'plugin id'}`);
     }
   }
   if (!['doctor', 'setup', 'gui', 'web', 'start', 'plugins'].includes(cli.command)) throw new CliError(`Unknown command: ${cli.command}`);
@@ -1421,6 +1421,7 @@ function usage() {
     '  doctor              Detect dependencies, paths, permissions, and port readiness',
     '  plugins [list]      Show installed plugins, their state and the plugin directories',
     '  plugins enable|disable ID   Switch a plugin on or off (kept across restarts)',
+    '  plugins add|remove DIR      Use the plugins in DIR from where they are, or stop doing so',
     '  plugins doctor      Check every plugin and start its backend once',
     '  setup [--write]      Propose or save configuration',
     '  setup --native --install  Create the private native Python environment and save it',
@@ -1449,7 +1450,8 @@ async function pluginsCommand(cli) {
     extensions: cli.values.extensions, plugins: cli.values.plugins, environment: env, config: loadProjectConfig(root, env).config,
     root, dataRoot: paths.dataRoot, configDirectory: paths.configDirectory, log: () => {},
   });
-  return runPluginsCommand(registry, { action: cli.action, id: cli.pluginId, json: cli.json });
+  const target = ['add', 'remove'].includes(cli.action) ? absolutePath(cli.pluginTarget, process.cwd(), env.HOME || homedir()) : cli.pluginTarget;
+  return runPluginsCommand(registry, { action: cli.action, target, json: cli.json });
 }
 
 async function main(argv = process.argv.slice(2)) {

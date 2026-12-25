@@ -20,7 +20,7 @@ mkdirSync(dataDirectory);
 // The bundled circuit example with a full six-metal stack from the fictional example profile, so that the
 // Technology window shows profile values next to defaults.
 const profile = JSON.parse(readFileSync(join(root, 'profiles/example-process.json'), 'utf8'));
-const circuit = JSON.parse(readFileSync(join(root, 'examples/coil-in-circuit.json'), 'utf8'));
+const circuit = JSON.parse(readFileSync(join(root, 'tests/fixtures/coil-in-circuit.json'), 'utf8'));
 const drawn = new Map(circuit.layers.map((layer) => [layer.name, layer]));
 const top = circuit.layers.find((layer) => layer.name === 'M1');
 let z = Number(top.zTopUm);
@@ -284,6 +284,8 @@ try {
   await openLayout('EXAMPLE_LIB', 'OCT_IND');
 
   // ---- excitation v2 ---------------------------------------------------------------------------------------------------
+  // The button is there for analysis modes; the engine has none of its own.
+  await page.evaluate(() => window.VL3D.modes.register({ id: 'uses-excitation', activate() {} }));
   await page.locator('#vl3dExcitationButton').click();
   await page.locator('#vl3dExcitationFile').setInputFiles(join(root, 'examples/excitation-statistics.json'));
   const dialog = page.locator('#vl3dExcitationDialog');

@@ -2,11 +2,11 @@
 
 [English](README.md)
 
-层级感知的 IC 版图三维查看器：打开 JSON、GDSII、OASIS（可选 Virtuoso OA 库），转过来看平面视图里被遮住的金属，按叠层拆开看过孔，在一个搜索框里找 pin、子模块和 net，还能看电感的磁场罩到哪里。MIT 许可，本地运行。
+IC 版图的三维引擎。打开 JSON、GDSII、OASIS（可选 Virtuoso OA 库），转过来看平面视图里被遮住的金属，在一个搜索框里找 pin、子模块和 net，剖切、拉层，并沿过孔追踪一条 net。分析功能由[插件](#插件)提供：寄生、电流、磁场，或你自己写的。MIT 许可，本地运行。产品页：[rf-fieldwork.com/layout](https://rf-fieldwork.com/layout/)。
 
-![LC VCO 电感周围的磁场，三层半透明等值壳；右侧为两个反相线圈的等高线切面](docs/screenshots/web-field.webp)
+![LC VCO 版图三维视图：带图形化屏蔽的电感，前方是电容阵列和电源线](docs/screenshots/web-overview.webp)
 
-*浏览器客户端。左：LC VCO 版图中电感周围的磁场估算（约 12.4 万个图形；库名、器件名和层名已换成通用名，叠层数据为虚构）。右：自带示例 `twin-coils` 的等高线切面。两张截图裁切后并排。产品页：[rf-fieldwork.com/layout](https://rf-fieldwork.com/layout/)。*
+*浏览器客户端，LC VCO 版图，约 12.4 万个图形；库名、器件名和层名已换成通用名，叠层数据为虚构。*
 
 ## 功能
 
@@ -23,21 +23,43 @@
 - pin 标签保留原名，并显示层、figure 编号和实例路径；*Locate pin*、*Fit routes*、*Module*、*Back* 是互相独立的视角操作。
 - 原生 Tk/OpenGL 桌面客户端和浏览器客户端（`public/`）使用同一组配色；三维视图截图可保存为 PNG 或复制到剪贴板（Linux 需要 `wl-copy` 或 `xclip`）。
 - 可嵌入其他 Tk 程序的三维预览（输入多边形、过孔和 pin，输出带 pin 标签的三维视图），见 [docs/EMBEDDING.md](docs/EMBEDDING.md)。
-- 浏览器客户端的扩展接口：其他工具可读取版图和层叠、按数值给图形着色并显示色标、添加三维叠加物、标签、面板、按钮和分析模式，并经本地服务器访问自己的后端（`vl3d web --extension DIR`），见 [docs/EXTENSION_API.md](docs/EXTENSION_API.md)。
-- 插件：把分析插件放进插件目录，在界面里启用或停用，多个插件可共用一个本地后端，见 [docs/PLUGINS.md](docs/PLUGINS.md)。
-- *Analysis ▾ → Skin depth & magnetic field*（浏览器）：按名字识别电感和变压器，也可手动选择；按给定频率列出各金属层的趋肤深度、t/δ 和 R_ac/R_dc；以等值壳、体渲染或等高线切面显示线圈周围的静磁近似磁场；按 |B| 阈值列出落在禁区内的模块、器件或 net，可导出 CSV/JSON。电流可由激励文件提供。见 [docs/EM_OVERLAY.md](docs/EM_OVERLAY.md) 和 [docs/EXCITATION.md](docs/EXCITATION.md)（英文）。
+- 所有插件共用的引擎服务：电感与变压器的绕组和端口（*Inspector → Passives*），一张包含材料、电导率和电流限值的工艺表（*Layers → Technology…*），以及来自文件或仿真的端口电流（[docs/EXCITATION.md](docs/EXCITATION.md)，英文）。
+- 插件平台：把分析插件放进一个文件夹，在界面里启用或停用，多个插件可共用一个本地后端（[docs/PLUGINS.md](docs/PLUGINS.md)，英文）。插件和脚本使用同一套接口：读取版图和层叠，按数值着色，画点云、箭头和标签，添加表格、表单和分析模式（[docs/EXTENSION_API.md](docs/EXTENSION_API.md)，英文）。
 - 可选的 OA 流程：选择 OA 库并直接打开 cell（需要你自己的 Cadence 环境，见下）。
+
+## 插件
+
+查看器本身不带分析功能。三个官方插件各自在 *Analysis ▾* 菜单里加入自己的模式：
+
+| 插件 | 做什么 |
+|---|---|
+| **RCprobe** | 寄生电容与电阻：逐条 net 列表，并在三维里标出所选 net 耦合最强的邻居 |
+| **EMprobe** | 电感和变压器周围的磁场（点云、等值壳或切面），趋肤深度占线宽的多少，以及禁区清单 |
+| **Iprobe** | 把瞬态仿真的电流映射到版图上，按每段线宽计算电流密度，并与各层限值比较 |
+
+它们是方便版图迭代的快速工程估算，不是签核工具。三个插件放在它们自己的一个仓库里；取得该仓库后，用其中的 `plugins` 文件夹启动查看器：
+
+```bash
+./bin/vl3d web --plugins /path/to/probes/plugins      # 只用这一次
+./bin/vl3d plugins add /path/to/probes/plugins        # 以后一直使用
+```
+
+RCprobe 和 Iprobe 带 Python 后端（3.6 及以上，需要 `numpy`）；EMprobe 只在浏览器里运行。*Analysis ▾ → Manage plugins…* 列出已安装的插件，并说明没能启动的原因。
+
+![LC VCO 电感周围的磁场，三层半透明等值壳；右侧为两个反相线圈的等高线切面](docs/screenshots/web-field.webp)
+
+*使用 EMprobe 插件。左：上图版图中电感周围的磁场估算。右：自带示例 `twin-coils` 的等高线切面。两张截图裁切后并排。*
 
 ## 截图
 
 | | |
 |---|---|
 | ![禁区清单与定位到的开关单元；趋肤深度表与线圈截面](docs/screenshots/web-keepout.webp) | ![同时选中四条 net，各一种颜色，带图例、描边、pin 名和小地图](docs/screenshots/web-nets.webp) |
-| **磁场禁区与趋肤深度**：谁落在强场里，各层 δ 是多少 | **多条 net 同时看**：各一种颜色，图例可移除，带 pin 名和小地图 |
+| **禁区清单与趋肤深度**（使用 EMprobe 插件） | **多条 net 同时看**：各一种颜色，图例可移除，带 pin 名和小地图 |
 | ![剖面上标出层高、导体宽度、间距和两点测距](docs/screenshots/web-section.webp) | ![各层拉开，标出层名与 z 范围](docs/screenshots/web-explode.webp) |
 | **剖面标尺**（`S`）：层厚、间距、宽度与 *Measure on the cut* | **拉层**（`E`）：各层拉开并标出 z 范围 |
 | ![View options 面板与代价标记；Analysis 菜单为 Off](docs/screenshots/web-options.webp) | ![版图旋转：移动时画线框，停下恢复实体](docs/screenshots/web-orbit.webp) |
-| **视图选项与分析切换器**：可选功能都能关 | **快速运动预览**：移动时线框，停下恢复实体 |
+| **视图选项与分析切换器**（菜单里的模式来自 EMprobe 插件）：可选功能都能关 | **快速运动预览**：移动时线框，停下恢复实体 |
 | ![在搜索框输入 N_G，pin 和 net 分类列出](docs/screenshots/web-find.webp) | ![找到 N_GMD：视角飞到电感腿，光柱标出 pin，其余淡化](docs/screenshots/web-pin.webp) |
 | **统一搜索框**（`/`）：pin、子模块、net 分类列出 | **找到 pin**：视角飞行、光柱与光圈、其余淡化 |
 | ![找到 SW3：开关管画出外框，右侧列出它自己的 pin](docs/screenshots/web-module.webp) | ![从 N_GMD 按物理几何追踪，高亮 3623 个相连图形](docs/screenshots/web-net.webp) |
@@ -67,7 +89,7 @@ git clone <本仓库地址> layout-3d-viewer && cd layout-3d-viewer
 
 在窗口中点击 **Load example**，会打开 `examples/octagon-inductor.json`（完全合成的八边形电感，可用 `python3 tools/make_example_inductor.py` 重新生成）。选中 `UNDERPASS` 模块再选 pin `P2`，追踪会沿 M5 下穿线经 V5 过孔阵列进入 M6 螺旋（共 6 个图形）。
 
-浏览器客户端：运行 `./bin/vl3d web --no-oa`，打开它打印的地址。*Examples* 菜单列出自带示例；打开 *Octagon inductor* 或 *Twin coils* 后，选 *Analysis ▾ → Skin depth & magnetic field*。
+浏览器客户端：运行 `./bin/vl3d web --no-oa`，打开它打印的地址。*Examples* 菜单列出自带示例。想看插件是什么样，可加 `--plugins examples/plugins` 启动，再到 *Analysis ▾* 里选两个示例模式之一。
 
 仓库不包含 `node_modules`，运行查看器也不需要它。需要跑浏览器回归测试的开发者执行 `npm ci`（只按 `package-lock.json` 安装 `playwright-core`，不会下载浏览器）。可用 **Open file**，或在 *Load setup* 中填写 `.json`、`.gds`、`.oas` 路径来打开自己的版图。更多安装说明见 [docs/INSTALL.md](docs/INSTALL.md)，使用说明见 [docs/USAGE.md](docs/USAGE.md)。
 
@@ -94,7 +116,8 @@ OA 库只读打开，结果缓存在 `$XDG_CACHE_HOME/vl3d`。OA 模式拒绝以
 ./bin/vl3d gui [--no-oa] [--root PATH] [--config FILE]     # 原生客户端
 ./bin/vl3d web [--no-oa] [--host HOST] [--port PORT]        # 浏览器客户端
 ./bin/vl3d web --extension examples/extension-hello          # 挂载一个扩展后启动浏览器客户端
-./bin/vl3d web --plugins examples/plugins                    # 使用目录里的全部插件（docs/PLUGINS.md）
+./bin/vl3d web --plugins examples/plugins                    # 使用目录里的全部插件
+./bin/vl3d plugins [list|add DIR|remove DIR|enable ID|disable ID|doctor]   # 已安装的插件（docs/PLUGINS.md）
 python3 tools/import_stream_layout.py chip.gds --output chip.json --library STREAM --top TOP
 python3 tools/make_example_inductor.py [output.json]
 npm test                                                     # 单元与集成测试（不需要 EDA 工具）
@@ -104,14 +127,14 @@ npm test                                                     # 单元与集成�
 
 ## 限制
 
-- 不是 DRC、LVS、寄生提取或签核工具。物理追踪只使用已确认的 via 端点和真实的平面接触；有歧义、被截断或被取消的结果会标注为不完整。
+- 不是 DRC、LVS、寄生提取或签核工具，装了插件也一样。物理追踪只使用已确认的 via 端点和真实的平面接触；有歧义、被截断或被取消的结果会标注为不完整。
 - 没有校准 Z/厚度数据的层叠按近似绘制，界面会明确提示；显示 Z 缩放不会改变数据。
 - GDSII / OASIS 不含 net、terminal、pin 语义；除非提供 pin 注解文件，否则只有几何和层次（见 [docs/PIN_ANNOTATION.md](docs/PIN_ANNOTATION.md)）。
 - 版图 JSON 必须已经是微米单位（见 [docs/LAYOUT_JSON.md](docs/LAYOUT_JSON.md)）。
 - 截图按钮截取的是不含 pin 标签覆盖层的三维场景。复制到剪贴板仅限 Linux，需要 `wl-copy` 或 `xclip`，否则请用 *Save screenshot*。
-- 磁场是由直流电流分布得到的静磁近似，不含衬底涡流和邻近效应，签核请用电磁仿真工具。无源器件按名字识别，识别不到的需手动添加；没有 pin 时端口是推测的。
+- 无源器件按名字识别，识别不到的需手动标记；没有 pin 时端口是推测的。各插件估算的适用范围见它们自己的文档。
 - 性能只在软件渲染下实测，未在有 GPU 的机器上验证。
-- 1.2 的分析、剖切、查找和视图工具都在浏览器客户端。原生客户端的“近似叠层”提示尚未使用导体层精度字段。
+- 插件以及剖切、查找和视图工具都在浏览器客户端。原生客户端的“近似叠层”提示尚未使用导体层精度字段。
 - 经可选 KLayout 路径导入的文本标签，未在能读 GDS 的 KLayout 上实测。
 - 在 Linux 上开发和测试，Windows 与 macOS 未测试。
 
