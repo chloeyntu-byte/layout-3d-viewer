@@ -241,8 +241,14 @@ Configuration priority is: command line -> `VL3D_*` environment -> user XDG conf
 ### VL3D-E2025 (E2025) - Excitation document is invalid
 
 - **Severity:** error
-- **Cause:** An excitation document (vl3d.excitation.v1) has a missing, mistyped or out-of-range field; the error names the field path.
+- **Cause:** An excitation document (vl3d.excitation.v1 or .v2) has a missing, mistyped or out-of-range field; the error names the field path.
 - **Recommended action:** Correct the named field (see docs/EXCITATION.md) and load the document again; the previous excitation stays in effect.
+
+### VL3D-E2026 (E2026) - Technology data is invalid
+
+- **Severity:** error
+- **Cause:** A value passed to api.tech.set() or a technology JSON file (vl3d.tech.v1) is missing, mistyped or out of range; the error names the field path.
+- **Recommended action:** Correct the named field (see docs/EXTENSION_API.md, Technology) and apply it again; the previous values stay in effect.
 
 ## VL3D-E3xxx - OpenAccess
 

@@ -1923,3 +1923,6 @@ button.source-tag[data-source="user"]:hover, button.source-tag:focus-visible { b
 .passives-field textarea { width: 100%; min-width: 0; padding: 5px 7px; resize: vertical; border: 1px solid var(--line); border-radius: 5px; background: var(--surface-raised); color: var(--text); font: inherit; line-height: 1.45; }
 .passives-field textarea:focus { border-color: var(--accent); outline: 1px solid var(--accent); }
 .passives-field small { color: var(--muted); font-size: 11px; line-height: 1.4; }
+.vl3d-excitation-dialog:has(th:nth-child(6)) { width: min(860px, calc(100vw - 32px)); }
+.vl3d-excitation-scroll { max-height: min(52vh, 420px); overflow: auto; }
+.vl3d-excitation-scroll th { position: sticky; top: 0; background: var(--surface); }

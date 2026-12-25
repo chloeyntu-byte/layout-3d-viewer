@@ -1,6 +1,7 @@
 // "Technology" window: the layer table of api.tech with the origin of every value, edited in place. Not a
 // modal: the 3D view stays usable, so a changed limit can be judged on the layout at once. Imported on first
 // use. (The table can move to api.ui.kit.table, the cells to kit.numberInput, when the UI kit is there.)
+import { codedError } from '../util.js';
 
 const TAGS = {
   profile: ['profile', 'From the layer profile'],
@@ -324,7 +325,7 @@ function createPanel(tech, subscribe) {
     const text = await chosen.text();
     commit(() => {
       let parsed;
-      try { parsed = JSON.parse(text); } catch { throw new Error(`${chosen.name} is not valid JSON`); }
+      try { parsed = JSON.parse(text); } catch { throw codedError('E2026', `${chosen.name} is not valid JSON`); }
       tech.import(parsed);
     }, `Imported ${chosen.name}`);
   });
