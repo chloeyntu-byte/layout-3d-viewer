@@ -151,7 +151,7 @@ const by = (table, name) => table.layers.find((entry) => entry.name === name);
 
 // ---- what counts as thick ------------------------------------------------------------------------------------------------
 for (const [metals, threshold, thick] of [
-  [[0.18, 0.22, 0.22, 0.22, 0.9, 3.4], 0.5, [0.9, 3.4]],       // the metal below the top is thick, too
+  [[0.18, 0.22, 0.22, 0.22, 0.9, 3.4], 0.55, [0.9, 3.4]],       // the metal below the top is thick, too
   [[0.09, 0.1, 0.1, 0.2, 0.2, 0.8, 1.4, 3.3], 0.5, [0.8, 1.4, 3.3]],
   [[0.35, 0.5, 0.5, 0.5, 2.0], 1.25, [2.0]],
   [[0.8, 0.8, 3], 2, [3]],

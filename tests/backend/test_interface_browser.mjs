@@ -133,8 +133,12 @@ try {
   await page.locator('#wideViewBtn').click();
   assert.equal((await state()).explorer, false);
   await page.evaluate(() => window.VL3D.modes.deactivate());
+  assert.equal((await state()).explorer, true, 'folded for the mode, back at Off');
+  await page.locator('#wideViewBtn').click();
+  await page.waitForFunction(() => document.querySelector('#viewport').clientWidth > 1450);
   await page.locator('#wideViewBtn').click();
   assert.equal((await state()).explorer, true);
+  await page.waitForFunction((width) => document.querySelector('#viewport').clientWidth === width, off.view[0]);
   // Appearance floats.
   await page.locator('#appearanceToolbar > summary').click();
   assert.deepEqual((await state()).view, off.view, 'the picture keeps its size');

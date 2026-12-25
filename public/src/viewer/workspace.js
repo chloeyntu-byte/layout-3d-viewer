@@ -31,7 +31,7 @@ export function analysisMode(active, { entered = false } = {}) {
     if (window.innerWidth > NARROW && read().explorerInModes !== 'open') before.push(...[workspaceDrawer].filter((drawer) => setOpen(drawer, false)));
     before.push(...sections().filter((section) => setOpen(section, false)));
   } else {
-    for (const details of before) if (changed.get(details) === details.open && !wide?.includes(details)) setOpen(details, true);
+    for (const details of before) if (changed.get(details) === false && !details.open && !wide?.includes(details)) setOpen(details, true);
     before = [];
   }
   syncButton();
@@ -44,14 +44,16 @@ function syncButton() {
 
 // The button: explorer away, and without a mode the inspector too; pressed again, back.
 function toggleWide() {
-  if (byId('wideViewBtn').getAttribute('aria-pressed') === 'true') {
+  const pressed = byId('wideViewBtn').getAttribute('aria-pressed') === 'true';
+  if (analysing) { // only the explorer, and only for as long as a mode runs
+    if (setOpen(workspaceDrawer, pressed) && !pressed) before.push(workspaceDrawer);
+    write({ explorerInModes: pressed ? 'open' : 'closed' });
+  } else if (pressed) {
     const drawers = wide?.length ? wide : [workspaceDrawer, inspectorDrawer];
     wide = null;
     for (const drawer of drawers) setOpen(drawer, true);
-    if (analysing) write({ explorerInModes: 'open' });
   } else {
-    wide = [workspaceDrawer, ...(analysing ? [] : [inspectorDrawer])].filter((drawer) => setOpen(drawer, false));
-    if (analysing) write({ explorerInModes: 'closed' });
+    wide = [workspaceDrawer, inspectorDrawer].filter((drawer) => setOpen(drawer, false));
   }
   syncButton();
 }
