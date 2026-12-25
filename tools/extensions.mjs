@@ -595,6 +595,7 @@ export class ExtensionRegistry {
     if (!extension.backend) throw new ExtensionError(404, 'E8010', `Extension ${id} declares no backend`);
     const key = backendKey(extension);
     await this.stopBackend(key);
+    this.require(id); // it may have been disabled meanwhile
     this.failures.delete(key);
     const target = await this.ensureBackend(extension);
     if (extension.backend.kind === 'url' && !(await probe(target.port, extension.backend.healthPath && `${target.basePath}${extension.backend.healthPath}`, 2000, target.host))) {

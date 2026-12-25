@@ -151,6 +151,9 @@ export const S = {
   shapeColorOverride: null,
   // Shape indices the override colours (from the host); null = unknown, so every record is asked.
   shapeOverrideIndices: null,
+  // api.overlay.shapeOpacity: Uint8Array of transparency per shape (0 = opaque … 255 = hidden) or null, and the shapes in it.
+  shapeTransparency: null,
+  transparentShapeIndices: null,
   extensionHooks: undefined,
 };
 

@@ -77,7 +77,7 @@ function renderSelectionOutline() {
   let flagged = 0;
   for (const batch of [...S.surfaceBatches, ...S.polygonBatches, ...S.connectorBatches]) {
     if (!batch.mesh) continue;
-    if (!batch.flagCount) { if (batch.mesh.visible) { batch.mesh.visible = false; hidden.push(batch.mesh); } } else flagged += 1;
+    if (!batch.outlineCount) { if (batch.mesh.visible) { batch.mesh.visible = false; hidden.push(batch.mesh); } } else flagged += 1;
   }
   if (!flagged) { for (const object of hidden) object.visible = true; return; }
   renderer.getClearColor(outlineClear);

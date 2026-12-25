@@ -9,7 +9,7 @@ import { camera, connectorRoot, routingRoot, scene, surfaceTintColor } from './s
 import { connectorSpan, isAuxiliaryLayer, layerBaseY, layerIsConnector, layerSemantic, layerVisualHeight, metalNumber, normalizedLayerName, verticalUnit, worldX, worldZ } from './layers.js';
 import { controls } from './controls.js';
 import { sectionState } from './shader-state.js';
-import { updateAllColors } from './colors.js';
+import { setShapeTransparency, updateAllColors } from './colors.js';
 import { requestRender, resizeRenderer } from './render-loop.js';
 import { viewOptionsApi } from './option-registry.js';
 import { currentLayoutKey } from './scene-build.js';
@@ -69,6 +69,8 @@ S.extensionHooks = attachViewer({
     S.forceFullColorRefresh = true;
     if (refresh && S.currentData) updateAllColors();
   },
+  // engine-platform: transparency per shape (0 opaque … 255 hidden) and the shapes it touches; null restores.
+  setShapeTransparency: (levels, indices) => setShapeTransparency(levels, indices),
   // Grid-indexed nearest visible shape under a client position (see pickRecordAt), with the world
   // hit point so the host can convert it with its own fromWorld().
   pickAt: (clientX, clientY) => pickRecordAt(clientX, clientY),

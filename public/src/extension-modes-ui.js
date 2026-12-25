@@ -8,8 +8,9 @@ function element(tag, className, text) {
   return node;
 }
 
-// The toolbar control: a menu button listing modes with availability, plus "Excitation…".
-export function createModeSwitcher({ toolbar, onSelect, onExcitation }) {
+// The toolbar control: a menu button listing modes by plugin with their availability, the way to the
+// plugin manager, and "Excitation…".
+export function createModeSwitcher({ toolbar, onSelect, onExcitation, onManage }) {
   const cluster = element('div', 'toolbar-cluster vl3d-modes');
   cluster.setAttribute('role', 'group');
   cluster.setAttribute('aria-label', 'Analysis modes');
@@ -51,7 +52,7 @@ export function createModeSwitcher({ toolbar, onSelect, onExcitation }) {
     if (event.key === 'ArrowDown' || event.key === 'Enter' || event.key === ' ') { event.preventDefault(); open(); }
   });
   menu.addEventListener('keydown', (event) => {
-    const enabled = items.filter((item) => !item.disabled);
+    const enabled = [...items, ...menu.querySelectorAll('.vl3d-modes-manage')].filter((item) => !item.disabled);
     const index = enabled.indexOf(document.activeElement);
     if (event.key === 'Escape') { event.preventDefault(); close(true); }
     else if (event.key === 'ArrowDown' || event.key === 'ArrowUp') {
@@ -65,13 +66,25 @@ export function createModeSwitcher({ toolbar, onSelect, onExcitation }) {
 
   return {
     element: cluster,
-    render(modes, activeId) {
+    render(modes, activeId, { managed = false } = {}) {
       const active = modes.find((mode) => mode.id === activeId);
       button.textContent = `Analysis: ${active ? active.title : 'Off'} ▾`;
       button.classList.toggle('is-active', Boolean(active));
       menu.textContent = '';
       const entries = [{ id: null, title: 'Off', description: 'No analysis mode', available: true }, ...modes];
+      let group = menu;
+      let groupId = null;
       items = entries.map((mode) => {
+        if (mode.id && mode.extension !== groupId) {
+          groupId = mode.extension;
+          group = element('div');
+          group.setAttribute('role', 'group');
+          group.setAttribute('aria-label', mode.plugin || groupId);
+          const heading = element('div', 'vl3d-modes-group', mode.plugin || groupId);
+          heading.setAttribute('aria-hidden', 'true');
+          group.append(heading);
+          menu.append(group);
+        }
         const item = element('button', 'vl3d-modes-item');
         item.type = 'button';
         item.setAttribute('role', 'menuitemradio');
@@ -83,9 +96,18 @@ export function createModeSwitcher({ toolbar, onSelect, onExcitation }) {
         item.append(title, detail);
         item.title = mode.available ? (mode.description || mode.title) : `${mode.title}: ${mode.reason || 'not available'}`;
         item.addEventListener('click', () => { close(true); onSelect(mode.id ?? null); });
-        menu.append(item);
+        group.append(item);
         return item;
       });
+      excitation.hidden = !modes.length;
+      if (!modes.length) menu.append(element('p', 'vl3d-modes-none', 'Analysis comes from plugins; none is enabled.'));
+      if (managed && onManage) {
+        const manage = element('button', 'vl3d-modes-manage', 'Manage plugins…');
+        manage.type = 'button';
+        manage.setAttribute('role', 'menuitem');
+        manage.addEventListener('click', () => { close(true); onManage(); });
+        menu.append(manage);
+      }
     },
     close,
     remove() { close(); cluster.remove(); },

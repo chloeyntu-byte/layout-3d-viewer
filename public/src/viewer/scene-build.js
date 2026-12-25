@@ -126,7 +126,7 @@ function preparedBatch(kind, layer, records, fillLength, edgeLength, fillBase, e
     kind, layer, records, mesh: null, edgeObject: null, fill: null, edge: null,
     fillArray: new Float32Array(fillLength), edgeArray: edgeLength ? new Float32Array(edgeLength) : null,
     fillDirty: [Infinity, -Infinity], edgeDirty: [Infinity, -Infinity],
-    // Selection-outline mask flag (0/255) per instance or per polygon vertex.
+    // Selection-outline mask and transparency (see colors.js) per instance or per polygon vertex.
     flag: null, flagArray: kind === 'instance-batch' ? null : new Uint8Array(fillLength / 3), flagDirty: [Infinity, -Infinity],
   };
   fillArrayWith(batch.fillArray, fillBase || FALLBACK_RECORD_COLOR);

@@ -26,34 +26,27 @@ export function activate(api) {
     activate(ctx) {
       ctx.panel.textContent = 'Click a net in the table below to colour its shapes by area.';
       const dock = ctx.dock({ title: 'Nets (example mode)', position: 'bottom', size: 220 });
-      const table = document.createElement('table');
-      table.className = 'vl3d-table';
-      table.innerHTML = '<thead><tr><th>Net</th><th>Scope</th><th>Shapes</th><th>Area (um²)</th></tr></thead>';
-      const body = document.createElement('tbody');
-      for (const row of netRows(api)) {
-        const line = document.createElement('tr');
-        line.tabIndex = 0;
-        line.dataset.net = row.key;
-        for (const value of [row.name, row.scope, row.shapes, row.areaUm2.toFixed(2)]) {
-          const cell = document.createElement('td');
-          cell.textContent = String(value);
-          line.append(cell);
-        }
-        const choose = () => {
-          const shapes = api.layout.shapes({ netKey: row.key });
-          api.overlay.shapeScalars('net-area', { indices: shapes.map((shape) => shape.index), values: shapes.map(area) },
-            { colormap: 'viridis', dimOthers: true, legend: { title: `${row.name} shape area`, unit: 'um²' } });
-          api.camera.flyTo({ bbox: shapes.reduce((box, shape) => ({
-            min: [Math.min(box.min[0], shape.bbox.min[0]), Math.min(box.min[1], shape.bbox.min[1])],
-            max: [Math.max(box.max[0], shape.bbox.max[0]), Math.max(box.max[1], shape.bbox.max[1])],
-          }), { min: [Infinity, Infinity], max: [-Infinity, -Infinity] }) }, { padding: 0.4 });
-        };
-        line.addEventListener('click', choose);
-        line.addEventListener('keydown', (event) => { if (event.key === 'Enter') choose(); });
-        body.append(line);
-      }
-      table.append(body);
-      dock.append(table);
+      const choose = (row) => {
+        const shapes = api.layout.shapes({ netKey: row.key });
+        api.overlay.shapeScalars('net-area', { indices: shapes.map((shape) => shape.index), values: shapes.map(area) },
+          { colormap: 'viridis', dimOthers: true, legend: { title: `${row.name} shape area`, unit: 'um²' } });
+        api.camera.flyTo({ bbox: shapes.reduce((box, shape) => ({
+          min: [Math.min(box.min[0], shape.bbox.min[0]), Math.min(box.min[1], shape.bbox.min[1])],
+          max: [Math.max(box.max[0], shape.bbox.max[0]), Math.max(box.max[1], shape.bbox.max[1])],
+        }), { min: [Infinity, Infinity], max: [-Infinity, -Infinity] }) }, { padding: 0.4 });
+      };
+      const table = api.ui.kit.table(dock, {
+        id: 'nets', noun: 'net', rowKey: 'key', rows: netRows(api), label: 'Nets', sort: { key: 'areaUm2', desc: true },
+        groupings: [['scope', 'Module']],
+        columns: [
+          { key: 'name', title: 'Net', fixed: true, width: 180, grow: true },
+          { key: 'scope', title: 'Module', width: 160 },
+          { key: 'shapes', title: 'Shapes', kind: 'count', sum: true },
+          { key: 'areaUm2', title: 'Area', kind: 'number', unit: 'µm²', digits: 3, width: 110, sum: true },
+        ],
+        onSelect: choose,
+      });
+      ctx.signal.addEventListener('abort', () => table.destroy());
     },
     // Nothing to undo: the host removes the dock, panel, colour layer and legend when the mode ends.
     deactivate() {},

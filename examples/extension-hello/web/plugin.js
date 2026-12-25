@@ -14,21 +14,14 @@ function polygonArea(ring) {
 
 const shapeArea = (shape) => shape.footprints.reduce((sum, ring) => sum + polygonArea(ring), 0);
 
-function button(text, title) {
-  const element = document.createElement('button');
-  element.type = 'button';
-  element.textContent = text;
-  element.title = title;
-  return element;
-}
-
 export function activate(api) {
   const body = api.ui.panel({ id: 'hello', title: 'Hello extension', location: 'inspector', order: 10 });
   const status = document.createElement('p');
   status.className = 'list-note';
   status.textContent = 'Select a net or trace a pin to colour its shapes by area.';
-  const labelButton = button('Label selected pin', 'Place a label above the selected pin');
-  const pingButton = button('Ping backend', 'POST to the echo backend through /api/ext/extension-hello/echo');
+  const { button } = api.ui.kit;
+  const labelButton = button('Label selected pin', { title: 'Place a label above the selected pin' });
+  const pingButton = button('Ping backend', { title: 'POST to the echo backend through /api/ext/extension-hello/echo' });
   pingButton.disabled = !api.backend.available;
   const actions = document.createElement('div');
   actions.className = 'selection-actions';

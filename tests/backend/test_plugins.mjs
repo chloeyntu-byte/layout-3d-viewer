@@ -1,0 +1,230 @@
+// Plugin directories, enabled state, shared backend services (one process per id), their proxy routes, the
+// manager API and `vl3d plugins`. Uses examples/plugins for the real Python service and a fake Node one.
+import assert from 'node:assert/strict';
+import { spawn, spawnSync } from 'node:child_process';
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
+import { request } from 'node:http';
+import { tmpdir } from 'node:os';
+import { delimiter, dirname, join, resolve } from 'node:path';
+import { fileURLToPath } from 'node:url';
+import { loadExtensionManifest } from '../../tools/extensions.mjs';
+import { createExtensionRegistry, pluginDirectories, scanPluginDirectory } from '../../tools/plugins.mjs';
+
+const root = resolve(dirname(fileURLToPath(import.meta.url)), '../..');
+const directory = realpathSync(mkdtempSync(join(tmpdir(), 'vl3d-plugins-')));
+const pause = (ms) => new Promise((done) => setTimeout(done, ms));
+const alive = (pid) => { try { process.kill(pid, 0); return true; } catch { return false; } };
+const gone = async (pid) => { for (let attempt = 0; attempt < 80 && alive(pid); attempt += 1) await pause(50); return !alive(pid); };
+
+const serviceSource = `import { createServer } from 'node:http';
+import { appendFileSync } from 'node:fs';
+appendFileSync(process.env.STARTS, process.pid + '\\n');
+if (process.env.FAIL_FLAG && (await import('node:fs')).existsSync(process.env.FAIL_FLAG)) { console.error('fixture: refusing to start'); process.exit(3); }
+const port = Number(process.argv[process.argv.indexOf('--port') + 1]);
+createServer((req, res) => {
+  const chunks = [];
+  req.on('data', (chunk) => chunks.push(chunk));
+  req.on('end', () => {
+    res.setHeader('content-type', 'application/json');
+    if (req.url === '/health') { setTimeout(() => res.end('{"ok":true}'), 60); return; }
+    if (req.url === '/crash') { res.end('{}', () => process.exit(7)); return; }
+    res.end(JSON.stringify({ url: req.url, method: req.method, body: Buffer.concat(chunks).toString(), pid: process.pid, cwd: process.cwd(),
+      prefix: req.headers['x-forwarded-prefix'] || null, plugin: req.headers['x-vl3d-extension'] || null, service: process.env.VL3D_SERVICE_ID || null }));
+  });
+}).listen(port, '127.0.0.1');
+`;
+const suite = join(directory, 'suite');
+mkdirSync(suite, { recursive: true });
+writeFileSync(join(suite, 'service.mjs'), serviceSource);
+function plugin(base, name, manifest = {}) {
+  const path = join(base, name);
+  mkdirSync(join(path, 'web'), { recursive: true });
+  writeFileSync(join(path, 'web/plugin.js'), 'export function activate() {}\n');
+  writeFileSync(join(path, 'vl3d-extension.json'), typeof manifest === 'string' ? manifest : JSON.stringify({ id: name, name: `Plugin ${name}`, version: '1.2.3', ...manifest }));
+  return path;
+}
+const starts = join(directory, 'starts.log');
+const failFlag = join(directory, 'fail');
+const backend = { service: 'fake-core', command: [process.execPath, 'service.mjs', '--port', '{port}'], cwd: '{extensionDir}/..', env: { STARTS: starts, FAIL_FLAG: failFlag } };
+const alpha = plugin(suite, 'alpha', { backend, activation: 'lazy', modes: [{ id: 'alpha-mode', title: 'Alpha' }], settings: true, description: 'First' });
+plugin(suite, 'beta', { backend });
+plugin(suite, 'gamma');
+mkdirSync(join(suite, 'not-a-plugin'));
+plugin(suite, '.hidden-plugin');
+const startCount = () => (existsSync(starts) ? readFileSync(starts, 'utf8').trim().split('\n').length : 0);
+
+// ---- directories and manifests -----------------------------------------------------------------------
+assert.deepEqual(pluginDirectories({ cli: ['suite'], environment: { VL3D_PLUGINS: ['/env/a', suite, ''].join(delimiter), HOME: '/home/user' }, config: { plugins: ['~/mine', 'rel'] }, cwd: directory, root: '/project', dataRoot: '/data' })
+  .map((entry) => [entry.path, entry.source]), [
+  [suite, '--plugins'], ['/env/a', 'VL3D_PLUGINS'], ['/home/user/mine', 'config'], ['/project/rel', 'config'], ['/data/plugins', 'default'],
+], 'command line, environment, configuration, then the default; duplicates dropped');
+assert.deepEqual(scanPluginDirectory({ path: suite, source: 'x' }).map((entry) => entry.path.slice(suite.length + 1)), ['alpha', 'beta', 'gamma'], 'sub-directories with a manifest, by name');
+assert.deepEqual(scanPluginDirectory({ path: alpha, source: 'x' }).map((entry) => entry.path), [alpha], 'a plugin given directly');
+assert.deepEqual(scanPluginDirectory({ path: join(directory, 'missing'), source: 'x' }), []);
+const loaded = loadExtensionManifest(alpha);
+assert.equal(loaded.backend.service, 'fake-core');
+assert.equal(loaded.backend.cwd, suite, 'a service may start above its plugin');
+assert.equal(loaded.backend.healthPath, '/health', 'services default to /health');
+assert.throws(() => loadExtensionManifest(plugin(directory, 'badservice', { backend: { ...backend, service: 'a b' } })), /backend\.service/);
+assert.throws(() => loadExtensionManifest(plugin(directory, 'legacy-escape', { backend: { ...backend, service: undefined } })), /inside the extension/, 'without a service, cwd stays inside');
+
+// ---- registry: state, one process, failures, reclaim ---------------------------------------------------------
+const development = plugin(join(directory, 'dev'), 'gamma', { version: '9.9.9' });
+const make = (extra = {}) => createExtensionRegistry({ plugins: [suite], environment: { ...process.env, VL3D_PLUGINS: '', VL3D_EXTENSIONS: '' }, root: directory, dataRoot: join(directory, 'data'), configDirectory: join(directory, 'config'), log: () => {}, ...extra });
+const registry = make({ extensions: [development] });
+assert.deepEqual(registry.publicList().extensions.map((entry) => [entry.id, entry.version, entry.enabled, entry.plugin]), [['gamma', '9.9.9', true, false], ['alpha', '1.2.3', true, true], ['beta', '1.2.3', true, true]]);
+assert.equal(registry.rejected.length, 0, 'an installed copy of an explicit mount is not an error');
+assert.equal(registry.shadowed[0].id, 'gamma');
+assert.deepEqual(registry.publicList().extensions[1].backend, { service: 'fake-core', state: 'stopped' });
+assert.equal(registry.publicList().extensions[0].backend, null);
+const [first, second] = await Promise.all(['alpha', 'beta'].map((id) => registry.ensureBackend(registry.require(id))));
+assert.equal(first.port, second.port, 'two plugins, one service process');
+assert.equal(startCount(), 1);
+assert.equal(registry.publicList().extensions[2].backend.state, 'ready', 'the state is the service state for both');
+const servicePid = registry.backends.get('service:fake-core').child.pid;
+await registry.setEnabled('alpha', false);
+assert.ok(alive(servicePid), 'still used by beta');
+assert.throws(() => registry.require('alpha'), /disabled/);
+assert.deepEqual(JSON.parse(readFileSync(join(directory, 'config/plugins.json'), 'utf8')), { schemaVersion: 1, disabled: ['alpha'] });
+await registry.setEnabled('beta', false);
+assert.ok(await gone(servicePid), 'reclaimed when nobody uses it');
+assert.equal(registry.backends.size, 0);
+assert.deepEqual(make().publicList().extensions.map((entry) => [entry.id, entry.enabled]), [['alpha', false], ['beta', false], ['gamma', true]], 'the choice survives a restart');
+await registry.setEnabled('gamma', false);
+assert.equal(make({ extensions: [development] }).extensions.get('gamma').enabled, true, 'an explicit mount is switched off for this run only');
+await registry.setEnabled('alpha', true);
+await registry.setEnabled('beta', true);
+writeFileSync(failFlag, '');
+await assert.rejects(registry.ensureBackend(registry.require('beta')), (error) => /exited during startup \(code 3\)/.test(error.message) && /refusing to start/.test(error.details.output));
+assert.equal(registry.publicList().extensions[1].backend.state, 'error');
+assert.match(registry.managerList().extensions[1].backend.output, /refusing to start/);
+assert.equal(registry.doctor().find((entry) => entry.id === 'alpha').level, 'error');
+rmSync(failFlag);
+await registry.restartBackend('alpha');
+assert.equal(registry.publicList().extensions[1].backend.state, 'ready', 'restart clears the failure');
+const switchedOff = assert.rejects(registry.restartBackend('alpha'), /disabled/, 'switching off during a restart ends it');
+await registry.setEnabled('alpha', false);
+await registry.setEnabled('beta', false);
+await switchedOff;
+await registry.setEnabled('beta', true);
+const starting = assert.rejects(registry.ensureBackend(registry.require('beta')), /stopped while starting/, 'switching off during a start ends it');
+await registry.setEnabled('beta', false);
+await starting;
+assert.equal(registry.backends.size, 0);
+await registry.setEnabled('alpha', true);
+await registry.setEnabled('beta', true);
+// Rescan: new, removed and edited plugins.
+plugin(suite, 'delta', { modes: [{ id: 'alpha-mode', title: 'Clash' }] });
+plugin(suite, 'broken', '{ nope');
+rmSync(join(suite, 'gamma'), { recursive: true });
+await registry.rescan();
+assert.deepEqual([...registry.extensions.keys()], ['gamma', 'alpha', 'beta']);
+assert.equal(registry.extensions.get('gamma').enabled, false, 'a rescan keeps the switch of an explicit mount');
+assert.deepEqual(registry.rejected.map((entry) => /not valid JSON|already declared/.test(entry.message)), [true, true]);
+assert.ok(registry.doctor().filter((entry) => entry.level === 'error').length >= 2);
+rmSync(join(suite, 'delta'), { recursive: true });
+rmSync(join(suite, 'broken'), { recursive: true });
+const twin = plugin(suite, 'twin', { backend: { ...backend, env: { STARTS: starts, OTHER: '1' } } });
+await registry.rescan();
+assert.match(registry.doctor().find((entry) => entry.id === 'twin').message, /differently from alpha/);
+rmSync(twin, { recursive: true });
+registry.stopAll();
+
+// ---- server routes ----------------------------------------------------------------------------------------
+rmSync(starts, { force: true });
+const dataDirectory = join(directory, 'data');
+mkdirSync(join(dataDirectory, 'plugins'), { recursive: true });
+symlinkSync(join(root, 'examples/plugins/net-table'), join(dataDirectory, 'plugins/net-table'));
+const environment = { ...process.env, VL3D_EXTENSIONS: '', VL3D_PLUGINS: suite, VL3D_CONFIG_DIR: join(directory, 'config'), VL3D_CONFIG: join(directory, 'config/none.json') };
+const child = spawn(process.execPath, [join(root, 'tools/server.mjs'), '--root', root, '--port', '0', '--data-dir', dataDirectory, '--state-dir', join(directory, 'state')], { stdio: ['ignore', 'pipe', 'pipe'], env: environment });
+let output = '';
+child.stdout.on('data', (value) => { output += value; });
+child.stderr.on('data', (value) => { output += value; });
+let port;
+function call(path, { method = 'GET', body, headers = {} } = {}) {
+  return new Promise((resolveCall, rejectCall) => {
+    const req = request({ host: '127.0.0.1', port, path, method, headers: { host: `127.0.0.1:${port}`, ...(body ? { 'content-type': 'application/json' } : {}), ...headers } }, (res) => {
+      const chunks = [];
+      res.on('data', (chunk) => chunks.push(chunk));
+      res.on('end', () => { const text = Buffer.concat(chunks).toString(); let json = null; try { json = JSON.parse(text); } catch { json = null; } resolveCall({ status: res.statusCode, text, json }); });
+    });
+    req.on('error', rejectCall);
+    req.end(body ? JSON.stringify(body) : undefined);
+  });
+}
+const manage = (body, headers) => call('/api/plugins', { method: 'POST', body, headers });
+const cli = (...args) => spawnSync(process.execPath, [join(root, 'tools/vl3d.mjs'), 'plugins', ...args], { encoding: 'utf8', cwd: directory, env: { ...environment, VL3D_DATA_DIR: dataDirectory } });
+try {
+  for (let attempt = 0; attempt < 400 && !port; attempt += 1) {
+    const line = output.split('\n').find((value) => value.startsWith('VL3D_READY '));
+    if (line) port = JSON.parse(line.slice(11)).port; else if (child.exitCode !== null) throw new Error(output); else await pause(25);
+  }
+  const listing = (await call('/api/extensions')).json;
+  assert.deepEqual(listing.extensions.map((entry) => [entry.id, entry.enabled, entry.hasBackend, entry.backend]), [
+    ['alpha', true, true, { service: 'fake-core', state: 'stopped' }], ['beta', true, true, { service: 'fake-core', state: 'stopped' }],
+    ['net-table', true, true, { service: 'example-service', state: 'stopped' }],
+  ], 'VL3D_PLUGINS and <data dir>/plugins (links included)');
+  assert.ok(!JSON.stringify(listing).includes(directory), 'the public list holds no paths');
+  assert.equal((await call('/public/data/plugins/net-table/vl3d-extension.json')).status, 403, 'plugins are not public data');
+  assert.equal((await call('/ext/net-table/web/plugin.js')).status, 200);
+  const [a, b, c] = await Promise.all([call('/api/ext/alpha/x/y?q=1', { method: 'POST', body: { n: 1 } }), call('/api/ext/beta'), call('/api/services/fake-core/session', { method: 'POST', body: { s: 1 } })]);
+  assert.deepEqual([a.json.url, a.json.prefix, a.json.plugin, a.json.body, a.json.cwd, a.json.service], ['/alpha/x/y?q=1', '/api/ext/alpha', 'alpha', '{"n":1}', suite, 'fake-core']);
+  assert.equal(b.json.url, '/beta/');
+  assert.deepEqual([c.json.url, c.json.prefix, c.json.plugin], ['/session', '/api/services/fake-core', null]);
+  assert.equal(new Set([a.json.pid, b.json.pid, c.json.pid]).size, 1);
+  assert.equal(startCount(), 1, 'three simultaneous first requests start one process');
+  assert.equal((await call('/api/services/fake-core/health')).json.ok, true);
+  assert.equal((await call('/api/services/unknown/health')).status, 404);
+  assert.equal((await call('/api/services/fake-core/..%2fx')).status, 403);
+  assert.equal((await call('/api/services/fake-core/health', { headers: { origin: 'http://attacker.example' } })).status, 403);
+  assert.equal((await manage({ action: 'disable', id: 'beta' }, { origin: 'http://attacker.example' })).status, 403);
+  const manager = (await call('/api/plugins')).json;
+  assert.equal(manager.extensions[0].directory, alpha);
+  assert.equal(manager.extensions[0].settings, true);
+  assert.deepEqual(manager.directories.map((entry) => [entry.path, entry.exists]), [[suite, true], [join(dataDirectory, 'plugins'), true]]);
+  const restarted = await manage({ action: 'restart', id: 'beta' });
+  assert.equal(restarted.status, 200, restarted.text);
+  assert.ok(await gone(a.json.pid));
+  assert.equal(startCount(), 2);
+  await call('/api/services/fake-core/crash');
+  await pause(200);
+  assert.match((await call('/api/plugins')).json.extensions[0].backend.detail, /exited \(code 7\)/);
+  assert.equal((await call('/api/ext/alpha/again')).status, 200, 'a crashed service starts again on the next request');
+  const disabled = await manage({ action: 'disable', id: 'alpha' });
+  assert.equal(disabled.json.extensions[0].enabled, false);
+  assert.equal((await call('/api/ext/alpha/x')).status, 404);
+  assert.equal((await call('/ext/alpha/web/plugin.js')).status, 404);
+  assert.equal((await manage({ action: 'explode' })).status, 400);
+  assert.equal((await manage({ action: 'enable', id: 'nope' })).status, 404);
+  // The real Python example service, reached through a link in the data directory.
+  const session = await call('/api/services/example-service/session', { method: 'POST', body: { nets: [{ name: 'A', shapeCount: 1 }, { name: 'B', shapeCount: 5 }] } });
+  assert.equal(session.status, 200, session.text);
+  const rows = await call('/api/ext/net-table/rows', { method: 'POST', body: { sessionId: session.json.sessionId, request: { page: 0, pageSize: 10 } } });
+  assert.deepEqual(rows.json.rows.map((row) => row.name), ['B', 'A']);
+
+  // ---- command line, against the same state file --------------------------------------------------------
+  const list = cli('list');
+  assert.equal(list.status, 0, list.stderr);
+  assert.match(list.stdout, /alpha\s+1\.2\.3\s+disabled\s+alpha-mode\s+fake-core/);
+  assert.equal(cli('enable', 'alpha').status, 0);
+  assert.equal((await call('/api/extensions')).json.extensions[0].enabled, true, 'a running server follows the command line');
+  assert.equal(cli('disable', 'nope').status, 2);
+  assert.equal(cli('disable').status, 2);
+  assert.equal(cli('frobnicate').status, 2);
+  assert.equal(JSON.parse(cli('list', '--json').stdout).extensions.length, 3);
+  const doctor = cli('doctor', '--json');
+  assert.equal(doctor.status, 0, doctor.stdout + doctor.stderr);
+  assert.match(JSON.parse(doctor.stdout).checks.find((entry) => entry.id === 'beta').message, /running/);
+  writeFileSync(failFlag, '');
+  const failing = cli('doctor');
+  assert.equal(failing.status, 1);
+  assert.match(failing.stdout, /FAIL\] alpha: Service fake-core exited[\s\S]*refusing to start/);
+  const pid = (await call('/api/ext/beta/x')).json.pid;
+  child.kill('SIGTERM');
+  await new Promise((done) => child.once('exit', done));
+  assert.ok(await gone(pid), 'the server stops services on exit');
+  console.log('Plugin tests passed: directories, state, shared services, proxy routes, manager API, command line');
+} finally {
+  if (child.exitCode === null) child.kill('SIGKILL');
+  rmSync(directory, { recursive: true, force: true });
+}

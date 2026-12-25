@@ -48,6 +48,30 @@ export const EMPHASIS_GROUP_SHIFT = 5;
 // Emphasis that gets the screen-space selection outline (master highlights are too broad).
 const OUTLINE_MASK = 1 | 2 | 8 | 16;
 const fillScratchColor = new THREE.Color();
+const fadedEdgeColor = new THREE.Color();
+// vl3dFlag, one byte per record: bit 7 = inside the selection outline's mask, bits 0-6 = transparency
+// (0 = opaque, 127 = almost gone), drawn by the surface shader as an ordered dither (materials.js).
+const OUTLINE_BIT = 128;
+
+// Transparency 0…255 of a record under api.overlay.shapeOpacity; a via cluster is as opaque as its most opaque member.
+function recordTransparency(record) {
+  const levels = S.shapeTransparency;
+  const levelOf = (member) => levels[(member.shape || member.source)?.shapeIndex] || 0;
+  return record.records?.length ? record.records.reduce((least, member) => Math.min(least, levelOf(member)), 255) : levelOf(record);
+}
+export const recordInvisible = (record) => S.shapeTransparency !== null && recordTransparency(record) === 255;
+
+// Writes the records whose transparency changed; the rest of the scene is not touched.
+export function setShapeTransparency(levels, indices) {
+  const touched = new Set();
+  for (const list of [S.transparentShapeIndices, indices]) for (const index of list || []) addIndexedRecords(touched, S.shapeRecordIndex[index]);
+  S.shapeTransparency = levels;
+  S.transparentShapeIndices = levels ? indices : null;
+  recordColorMemo.batch = null;
+  const mode = colorBaseMode();
+  for (const record of touched) writeRecordColor(record, mode);
+  app.requestRender();
+}
 
 // Hot per-record helpers (direct calls, no late binding): physical-trace membership and net groups.
 export function physicalRecordMatch(record) {
@@ -164,7 +188,9 @@ function writeBatchSlot(batch, slot, fill, edge, flag = -1) {
     const start = batch.vertexStart ? batch.vertexStart[slot] : slot;
     const end = batch.vertexStart ? start + batch.vertexCount[slot] : slot + 1;
     if (batch.flagArray[start] !== flag || batch.flagArray[end - 1] !== flag) {
-      batch.flagCount = Math.max(0, (batch.flagCount || 0) + (flag ? 1 : (batch.flagArray[start] ? -1 : 0)));
+      const previous = batch.flagArray[start];
+      batch.flagCount = Math.max(0, (batch.flagCount || 0) + (flag ? 1 : 0) - (previous ? 1 : 0));
+      batch.outlineCount = Math.max(0, (batch.outlineCount || 0) + (flag >> 7) - (previous >> 7));
       if (end - start === 1) batch.flagArray[start] = flag; else batch.flagArray.fill(flag, start, end);
       // The fill colour written with it registers the batch for upload; only widen the range here.
       const range = batch.flagDirty;
@@ -224,12 +250,19 @@ export function writeRecordColor(record, mode = colorBaseMode()) {
     return;
   }
   const mask = emphasisMask(record);
-  // The outline's mask flag is maintained only while the outline option is on (-1 = leave as is).
-  const flag = on.outline ? (mask & OUTLINE_MASK ? 255 : 0) : -1;
+  const transparency = S.shapeTransparency ? recordTransparency(record) : 0;
+  if (transparency === 255) {
+    writeBatchSlot(batch, record.slot, HIDDEN_RECORD_COLOR, batch.edge ? HIDDEN_RECORD_COLOR : null, batch.flagCount ? 0 : -1);
+    return;
+  }
+  // Flags are maintained only while the outline option or a transparency needs them (-1 = leave as is).
+  const flag = on.outline || S.shapeTransparency || batch.flagCount ? (on.outline && mask & OUTLINE_MASK ? OUTLINE_BIT : 0) | (transparency >> 1) : -1;
+  // Outlines stay readable on a translucent shape: they fade towards the background by half as much.
+  const fadeEdge = (color) => (transparency ? fadedEdgeColor.copy(color).lerp(focusBackgroundColor.set(currentTheme().background), transparency / 510) : color);
   if (S.shapeColorOverride) {
     const fill = overrideStyledColor(record, recordFillBase(record), true, mask, mode, fillScratchColor);
     const edge = batch.edge ? overrideStyledColor(record, record.baseColor, false, mask, mode, recordColorMemo.edge) : null;
-    writeBatchSlot(batch, record.slot, fill, edge, flag);
+    writeBatchSlot(batch, record.slot, fill, edge && fadeEdge(edge), flag);
     return;
   }
   const memo = recordColorMemo;
@@ -238,7 +271,7 @@ export function writeRecordColor(record, mode = colorBaseMode()) {
     if (batch.edge) styleColor(record.baseColor, mask, mode, memo.edge, batch.layer, false);
     memo.batch = batch; memo.mask = mask; memo.mode = mode;
   }
-  writeBatchSlot(batch, record.slot, memo.fill, batch.edge ? memo.edge : null, flag);
+  writeBatchSlot(batch, record.slot, memo.fill, batch.edge ? fadeEdge(memo.edge) : null, flag);
 }
 
 export function fillArrayWith(array, color) {
@@ -253,7 +286,7 @@ export function fillArrayWith(array, color) {
 function paintBatchBase(batch, mode) {
   const sample = batch.records[0];
   if (!sample) return;
-  if (batch.flagArray && batch.flag && batch.flagCount) { batch.flagArray.fill(0); batch.flagCount = 0; markColorDirty(batch, 'flag', 0, batch.flagArray.length); }
+  if (batch.flagArray && batch.flag && batch.flagCount) { batch.flagArray.fill(0); batch.flagCount = 0; batch.outlineCount = 0; markColorDirty(batch, 'flag', 0, batch.flagArray.length); }
   if (S.isolateState?.mode === 'only' && batch.kind !== 'instance-batch') {
     // Isolation: everything starts hidden; the isolated module's records are rewritten after this.
     fillArrayWith(batch.fill?.array, HIDDEN_RECORD_COLOR);
@@ -342,6 +375,11 @@ export function updateAllColors() {
       const coloured = new Set();
       for (const shapeIndex of S.shapeOverrideIndices) addIndexedRecords(coloured, S.shapeRecordIndex[shapeIndex]);
       for (const record of coloured) if (!next.has(record)) writeRecordColor(record, mode);
+    }
+    if (S.shapeTransparency) {
+      const faded = new Set();
+      for (const shapeIndex of S.transparentShapeIndices) addIndexedRecords(faded, S.shapeRecordIndex[shapeIndex]);
+      for (const record of faded) if (!next.has(record)) writeRecordColor(record, mode);
     }
     for (const record of next) writeRecordColor(record, mode);
     S.forceFullColorRefresh = false;

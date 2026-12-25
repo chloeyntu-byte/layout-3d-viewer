@@ -5,6 +5,7 @@ import { canvas, routingToggle, zScale } from './dom.js';
 import { clamp } from './util.js';
 import { camera } from './scene-graph.js';
 import { verticalUnit } from './layers.js';
+import { recordInvisible } from './colors.js';
 
 // ---- Shape picking ------------------------------------------------------------------------------
 // Each batch gets a lazily built uniform grid (CSR arrays) over its records' layout bboxes. A pick
@@ -158,6 +159,7 @@ export function pickBatch(batch, worldRay, best) {
     if (stamp[index] === pickStampSerial) return;
     stamp[index] = pickStampSerial;
     const record = batch.records[index];
+    if (recordInvisible(record)) return; // hidden by api.overlay.shapeOpacity
     const t = recordPickParameter(batch, record, ray, y0, y1);
     if (t < found.t) found = { t, record, batch };
   };

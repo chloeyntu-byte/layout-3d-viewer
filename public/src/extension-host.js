@@ -15,12 +15,15 @@ import {
 } from './extension-stack.js';
 import { terminalsForConductor, validateExcitation } from './extension-excitation.js';
 import { createDock, createModeSwitcher, openExcitationDialog } from './extension-modes-ui.js';
+import { combineOpacity, createArrows, createPointCloud } from './extension-primitives.js';
+import { createKit } from './kit/index.js';
 
 export const EXTENSION_API_VERSION = 1;
 const EVENT_TYPES = new Set([
   'layout:loaded', 'layout:cleared', 'selection:changed', 'pick', 'hover',
   'layers:changed', 'view:changed', 'camera:changed', 'camera:motion',
   'mode:changed', 'excitation:changed', 'view:option',
+  'plugins:changed', // engine-platform
 ]);
 // Overlays draw after the layout (three.js sorts by the nearest Group's renderOrder first), so
 // transparent extension materials with depthTest:true / depthWrite:false are occluded by metal.
@@ -549,6 +552,7 @@ function cameraFlyTo(target = {}, options = {}) {
 
 function disposeObject(object) {
   object.traverse((child) => {
+    if (child.isInstancedMesh) child.dispose(); // instance buffers are not part of the geometry
     child.geometry?.dispose?.();
     const materials = Array.isArray(child.material) ? child.material : [child.material];
     for (const material of materials) {
@@ -582,6 +586,7 @@ function removeGroup(key) {
   entry.group.removeFromParent();
   disposeObject(entry.group);
   overlayGroups.delete(key);
+  primitives.delete(key);
   return true;
 }
 
@@ -591,6 +596,7 @@ function removeOverlay(owner, name) {
   if (labels.has(key)) { removeLabel(key); changed = true; }
   if (legends.has(key)) { setLegend(owner, name, null); changed = true; }
   if (shapeLayer?.owner === owner && shapeLayer.name === String(name)) { clearShapeLayer(); changed = true; }
+  if (clearOpacity(owner, name)) changed = true;
   if (changed) requestRender();
 }
 
@@ -750,9 +756,157 @@ function shapeColors(owner, name, input = {}, options = {}) {
 }
 
 function clearShapes(owner, name) {
+  clearOpacity(owner, name);
   if (!shapeLayer || shapeLayer.owner !== owner) return;
   if (name != null && shapeLayer.name !== String(name)) return;
   clearShapeLayer();
+}
+
+// ---- engine-platform: shape opacity, point clouds, arrows ------------------------------------------------
+// Points and arrows live in an ordinary overlay group of the same name, so overlay.remove(name), the mode
+// clean-up and layout changes treat them like any other overlay.
+const primitives = new Map(); // overlay group key -> { rebuild }
+const opacityLayers = new Map(); // scoped key -> { owner, indices, opacity }
+
+function applyOpacity() {
+  const layers = [...opacityLayers.values()];
+  const levels = combineOpacity(layers, shapeCount());
+  bridge?.setShapeTransparency?.(levels, levels ? [...new Set(layers.flatMap((layer) => layer.indices))] : null);
+  requestRender();
+}
+
+function shapeOpacity(owner, name, input = {}) {
+  if (!shapeCount()) return null;
+  const indices = Array.from(input.indices || [], Number).filter((index) => Number.isInteger(index) && index >= 0 && index < shapeCount());
+  const { opacity } = input;
+  if (typeof opacity !== 'number' && opacity?.length !== input.indices?.length) throw codedError('E9003', 'shapeOpacity needs opacity: a number 0..1, or one per index');
+  if (typeof opacity === 'number' ? !Number.isFinite(opacity) : indices.length !== input.indices.length) throw codedError('E9003', 'shapeOpacity needs finite opacities and valid shape indices');
+  const key = scopedKey(owner, name);
+  opacityLayers.set(key, { owner, indices, opacity });
+  trackForMode(owner, 'opacity', key);
+  applyOpacity();
+  return { applied: indices.length };
+}
+
+function clearOpacity(owner, name = null) {
+  let changed = false;
+  for (const [key, layer] of [...opacityLayers]) if (layer.owner === owner && (name == null || key === scopedKey(owner, name))) changed = opacityLayers.delete(key);
+  if (changed) applyOpacity();
+  return changed;
+}
+
+function numberArray(value, label, length = null) {
+  if (value == null || !Number.isInteger(value.length)) throw codedError('E9003', `${label} must be an array of numbers`);
+  if (length != null && value.length !== length) throw codedError('E9003', `${label} needs ${length} numbers, got ${value.length}`);
+  return Float32Array.from(value);
+}
+
+function mountPrimitive(owner, name, primitive, options) {
+  const key = scopedKey(owner, name);
+  removeGroup(key);
+  const group = overlayGroup(owner, name);
+  if (options.hideWhileMoving) group.userData.hideWhileMoving = true;
+  primitive.object.name = String(name);
+  primitive.object.userData.vl3dPrimitive = true;
+  group.add(primitive.object);
+  primitives.set(key, primitive);
+  return { key, live: () => primitives.get(key) === primitive };
+}
+
+function primitiveLegend(owner, name, options, range) {
+  if (options.legend && range) {
+    setLegend(owner, name, { title: options.legend.title || String(name), unit: options.legend.unit || '', min: range.min, max: range.max, colormap: options.colormap || DEFAULT_COLORMAP, log: range.log });
+  } else if (legends.has(scopedKey(owner, name))) setLegend(owner, name, null);
+}
+
+function pointCloud(owner, name, data = {}, initial = {}) {
+  if (!viewData()) return null;
+  const positions = numberArray(data.positions, 'positions');
+  if (positions.length % 3) throw codedError('E9003', 'positions must hold x, y, zUm triples');
+  let options = { ...initial };
+  const cloud = createPointCloud({ positions, values: numberArray(data.values, 'values', positions.length / 3), options, texture: colormap(options.colormap || DEFAULT_COLORMAP).texture(), mapPoint: toWorld });
+  const { key, live } = mountPrimitive(owner, name, cloud, options);
+  primitiveLegend(owner, name, options, cloud.range);
+  requestRender();
+  return Object.freeze({
+    get count() { return cloud.values.length; },
+    get range() { return cloud.range; },
+    update(patch = {}) {
+      if (!live()) return;
+      const { positions: nextPositions, values: nextValues, ...rest } = patch;
+      if (nextPositions || nextValues) {
+        const moved = nextPositions ? numberArray(nextPositions, 'positions') : null;
+        const points = (moved || cloud.positions).length / 3;
+        if (!Number.isInteger(points)) throw codedError('E9003', 'positions must hold x, y, zUm triples');
+        if (!nextValues && points !== cloud.values.length) throw codedError('E9003', `values needs ${points} numbers for the new positions`);
+        cloud.setData(moved, nextValues ? numberArray(nextValues, 'values', points) : null);
+      }
+      options = { ...options, ...rest };
+      cloud.setOptions(options, colormap(options.colormap || DEFAULT_COLORMAP).texture());
+      primitiveLegend(owner, name, options, cloud.range);
+      requestRender();
+    },
+    // Nearest drawn point to a client position within radiusPx (occlusion by the layout is not considered).
+    pick(clientX, clientY, radiusPx = 10) {
+      if (!live() || !bridge?.canvas) return null;
+      const rect = bridge.canvas.getBoundingClientRect();
+      const { array } = cloud.object.geometry.getAttribute('position');
+      const matrix = new THREE.Matrix4().multiplyMatrices(bridge.camera.projectionMatrix, bridge.camera.matrixWorldInverse);
+      const e = matrix.elements;
+      const threshold = Number.isFinite(options.threshold) ? options.threshold : -Infinity;
+      let best = null;
+      for (let index = 0; index < cloud.values.length; index += 1) {
+        const value = cloud.values[index];
+        if (!Number.isFinite(value) || value < threshold || (cloud.range.log && value <= 0)) continue;
+        const x = array[index * 3], y = array[index * 3 + 1], z = array[index * 3 + 2];
+        const w = e[3] * x + e[7] * y + e[11] * z + e[15];
+        if (w <= 0) continue;
+        const dx = rect.left + ((e[0] * x + e[4] * y + e[8] * z + e[12]) / w + 1) * rect.width / 2 - clientX;
+        const dy = rect.top + (1 - (e[1] * x + e[5] * y + e[9] * z + e[13]) / w) * rect.height / 2 - clientY;
+        const distance = Math.hypot(dx, dy);
+        if (distance <= radiusPx && (!best || distance < best.distancePx - 0.5 || (distance < best.distancePx + 0.5 && w < best.w))) best = { index, value, distancePx: distance, w };
+      }
+      if (!best) return null;
+      const [x, y, zUm] = cloud.positions.subarray(best.index * 3, best.index * 3 + 3);
+      return { index: best.index, value: best.value, at: { x, y, zUm }, distancePx: best.distancePx };
+    },
+    remove() { if (live()) { removeGroup(key); setLegend(owner, name, null); requestRender(); } },
+  });
+}
+
+function arrowField(owner, name, data = {}, initial = {}) {
+  if (!viewData()) return null;
+  const read = (input, current) => {
+    const at = input.at ? numberArray(input.at, 'at') : null;
+    const length = (at || current.at).length;
+    if (length % 3) throw codedError('E9003', 'at must hold x, y, zUm triples');
+    const dir = input.dir ? numberArray(input.dir, 'dir', length) : null;
+    const values = input.values ? numberArray(input.values, 'values', length / 3) : null;
+    if (current.at && length !== current.at.length && (!dir || (current.values && !values))) throw codedError('E9003', 'A new number of arrows needs at, dir and values together');
+    return { at, dir, values };
+  };
+  if (!data.at || !data.dir) throw codedError('E9003', 'arrows needs at and dir (x, y, zUm triples)');
+  let current = read(data, {});
+  let options = { ...initial };
+  const field = createArrows({ ...current, options, lut: colormap(options.colormap || DEFAULT_COLORMAP).lut, mapPoint: toWorld });
+  const { key, live } = mountPrimitive(owner, name, field, options);
+  primitiveLegend(owner, name, options, field.range);
+  requestRender();
+  return Object.freeze({
+    get count() { return field.count; },
+    get range() { return field.range; },
+    update(patch = {}) {
+      if (!live()) return;
+      const { at, dir, values, ...rest } = patch;
+      const next = read({ at, dir, values }, current);
+      current = { at: next.at || current.at, dir: next.dir || current.dir, values: next.values || current.values };
+      if (Object.keys(rest).length) { options = { ...options, ...rest }; field.setOptions(options, colormap(options.colormap || DEFAULT_COLORMAP).lut); }
+      if (next.at || next.dir || next.values) field.setData(next);
+      primitiveLegend(owner, name, options, field.range);
+      requestRender();
+    },
+    remove() { if (live()) { removeGroup(key); setLegend(owner, name, null); requestRender(); } },
+  });
 }
 
 // ---- screen-space labels -----------------------------------------------------------------------
@@ -1085,12 +1239,50 @@ function storageKey(owner, key) {
   return `vl3d.ext.${owner || 'global'}.${String(key)}`;
 }
 
+async function backendJson(url, body) {
+  const response = await fetch(url, body === undefined ? { method: 'GET' } : {
+    method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify(body),
+  });
+  const text = await response.text();
+  let payload = null;
+  try { payload = text ? JSON.parse(text) : null; } catch { payload = null; }
+  if (!response.ok) {
+    const detail = payload?.error || {};
+    if (String(detail.code || '').endsWith('E8010')) managePlugins().catch(() => {}); // its state changed
+    throw codedError(detail.code || 'E8010', detail.message || `Extension backend request failed (${response.status})`);
+  }
+  return payload;
+}
+
 function createApi(owner, descriptor = {}) {
   const hasBackend = Boolean(descriptor.hasBackend) && Boolean(owner);
   const backendUrl = (path = '') => {
     const suffix = String(path || '');
     return new URL(`../../api/ext/${encodeURIComponent(owner)}${suffix.startsWith('/') || !suffix ? suffix : `/${suffix}`}`, import.meta.url);
   };
+  // engine-platform: a shared backend's root (sessions, jobs) next to the plugin's own path below it.
+  const serviceId = hasBackend ? descriptor.backend?.service || null : null;
+  const backendCall = (url) => ({
+    fetch: (path = '', init = {}) => fetch(url(path), init),
+    json: (path = '', body = undefined) => backendJson(url(path), body),
+  });
+  const serviceUrl = (path = '') => new URL(`../../api/services/${encodeURIComponent(serviceId)}/${String(path || '').replace(/^\/+/, '')}`, import.meta.url);
+  const storage = Object.freeze({
+    get(key, fallback = null) {
+      try {
+        const raw = globalScope.localStorage?.getItem(storageKey(owner, key));
+        return raw == null ? fallback : JSON.parse(raw);
+      } catch { return fallback; }
+    },
+    set(key, value) {
+      try {
+        if (value === undefined) globalScope.localStorage?.removeItem(storageKey(owner, key));
+        else globalScope.localStorage?.setItem(storageKey(owner, key), JSON.stringify(value));
+        return true;
+      } catch { return false; }
+    },
+  });
+  const kit = createKit(storage);
   const api = {
     version: EXTENSION_API_VERSION,
     id: owner,
@@ -1219,6 +1411,11 @@ function createApi(owner, descriptor = {}) {
       shapeScalars: (name, input, options) => shapeScalars(owner, name, input, options),
       shapeColors: (name, input, options) => shapeColors(owner, name, input, options),
       clearShapes: (name) => clearShapes(owner, name),
+      // ---- engine-platform: opacity per shape, point clouds, arrows ----
+      shapeOpacity: (name, input) => shapeOpacity(owner, name, input),
+      points: (name, data, options) => pointCloud(owner, name, data, options),
+      arrows: (name, data, options) => arrowField(owner, name, data, options),
+      // ---- /engine-platform ----
       shapeLayer: () => (shapeLayer ? { owner: shapeLayer.owner, name: shapeLayer.name, count: shapeLayer.count } : null),
       label: (name, options) => setLabel(owner, name, options),
       legend: (name, spec) => { setLegend(owner, name, spec || null); },
@@ -1231,6 +1428,10 @@ function createApi(owner, descriptor = {}) {
       selectionAction: (options) => registerSelectionAction(owner, options),
       toast: (message, options) => showToast(message, options),
       theme: themeInfo,
+      // ---- engine-platform: shared components and the plugin's settings page ----
+      kit,
+      settings: (options) => registerSettings(owner, options),
+      // ---- /engine-platform ----
     }),
     backend: Object.freeze({
       available: hasBackend,
@@ -1240,34 +1441,21 @@ function createApi(owner, descriptor = {}) {
       },
       async json(path = '', body = undefined) {
         if (!hasBackend) throw codedError('E8010', `Extension ${owner || '(global)'} has no backend`);
-        const response = await fetch(backendUrl(path), body === undefined ? { method: 'GET' } : {
-          method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify(body),
-        });
-        const text = await response.text();
-        let payload = null;
-        try { payload = text ? JSON.parse(text) : null; } catch { payload = null; }
-        if (!response.ok) {
-          const detail = payload?.error || {};
-          throw codedError(detail.code || 'E8010', detail.message || `Extension backend request failed (${response.status})`);
-        }
-        return payload;
+        return backendJson(backendUrl(path), body);
       },
+      // engine-platform: { id, fetch, json } at the root of the shared service, or null.
+      service: serviceId ? Object.freeze({ id: serviceId, ...backendCall(serviceUrl) }) : null,
     }),
-    storage: Object.freeze({
-      get(key, fallback = null) {
-        try {
-          const raw = globalScope.localStorage?.getItem(storageKey(owner, key));
-          return raw == null ? fallback : JSON.parse(raw);
-        } catch { return fallback; }
-      },
-      set(key, value) {
-        try {
-          if (value === undefined) globalScope.localStorage?.removeItem(storageKey(owner, key));
-          else globalScope.localStorage?.setItem(storageKey(owner, key), JSON.stringify(value));
-          return true;
-        } catch { return false; }
-      },
+    storage,
+    // ---- engine-platform: installed plugins (docs/PLUGINS.md) ----
+    plugins: Object.freeze({
+      list: pluginList,
+      refresh: () => managePlugins().then(pluginList),
+      setEnabled: (id, enabled) => managePlugins({ action: enabled ? 'enable' : 'disable', id: String(id) }).then(pluginList),
+      restart: (id) => managePlugins({ action: 'restart', id: String(id) }).then(pluginList),
+      open: openPluginManager,
     }),
+    // ---- /engine-platform ----
   };
   return Object.freeze(api);
 }
@@ -1291,6 +1479,7 @@ async function activateExtension(moduleUrl, descriptor = {}) {
     reportActivationFailure(id, codedError('E8011', `Extension id ${id} is already active`));
     return null;
   }
+  activationErrors.delete(id);
   const api = createApi(id, descriptor);
   const record = { id, descriptor: { ...descriptor, id }, module, api, active: false, handle: undefined };
   extensions.set(id, record);
@@ -1311,6 +1500,7 @@ async function activateExtension(moduleUrl, descriptor = {}) {
 }
 
 function reportActivationFailure(name, error) {
+  activationErrors.set(String(name), error?.message || String(error));
   warn(`extension ${name} failed to activate`, error);
   showToast(`Extension ${name} failed to load: ${error?.message || error}`, { kind: 'error' });
 }
@@ -1325,6 +1515,8 @@ function disposeOwner(owner) {
   for (const [key, entry] of [...toolbarButtons]) if (entry.owner === owner) { entry.button.remove(); toolbarButtons.delete(key); }
   for (const [key, entry] of [...panels]) if (entry.owner === owner) { entry.details.remove(); panels.delete(key); }
   if (shapeLayer?.owner === owner) clearShapeLayer();
+  clearOpacity(owner);
+  settingsPages.delete(owner);
 }
 
 async function loadBuiltins() {
@@ -1339,7 +1531,8 @@ async function loadBuiltins() {
     const spec = typeof entry === 'string' ? { url: entry } : entry || {};
     if (!spec.url) continue;
     const url = new URL(spec.url, new URL('./extensions/index.js', import.meta.url)).href;
-    const descriptor = { id: spec.id, builtin: true, hasBackend: false, modes: spec.modes, provides: spec.provides };
+    const descriptor = { id: spec.id, name: spec.name || spec.modes?.[0]?.title || spec.id, builtin: true, hasBackend: false, modes: spec.modes, provides: spec.provides };
+    builtinPlugins.push(descriptor);
     // Lazy entries only declare their modes/services; their module is imported on first use.
     if (spec.activation === 'lazy') declareLazyExtension(spec.id, url, descriptor);
     else await activateExtension(url, descriptor);
@@ -1359,16 +1552,126 @@ async function loadExternal() {
   for (const rejected of Array.isArray(payload?.rejected) ? payload.rejected : []) {
     showToast(`Extension mount rejected (${rejected.code || 'VL3D-E2024'}): ${rejected.message || ''}`, { kind: 'warn', ms: 8000 });
   }
-  for (const entry of Array.isArray(payload?.extensions) ? payload.extensions : []) {
-    if (!entry?.id || typeof entry.entry !== 'string' || !entry.entry.startsWith('/ext/')) continue;
-    const url = new URL(entry.entry, globalScope.location?.href || import.meta.url).href;
+  await applyPluginPayload(payload);
+}
+
+// ---- engine-platform: plugins (docs/PLUGINS.md) ---------------------------------------------------------
+// The server says which plugins exist, which are enabled and how their backends are; the host loads and
+// unloads them accordingly, without a page reload.
+const builtinPlugins = [];
+const activationErrors = new Map(); // extension id -> why it did not load
+const settingsPages = new Map(); // extension id -> { title, render }
+let pluginEntries = []; // the server's list, in its order
+let pluginDetails = { directories: [], rejected: [], shadowed: [] };
+let pluginDialog = null;
+
+async function applyPluginPayload(payload) {
+  const usable = (entry) => entry?.id && typeof entry.entry === 'string' && entry.entry.startsWith('/ext/');
+  const next = (Array.isArray(payload?.extensions) ? payload.extensions : []).filter(usable);
+  const signature = JSON.stringify([next, payload?.rejected]);
+  const enabled = new Set(next.filter((entry) => entry.enabled !== false).map((entry) => entry.id));
+  // Gone, switched off, or declared differently since the last look (after a rescan): unload.
+  const declaration = (entry) => JSON.stringify([entry.entry, entry.name, entry.version, entry.activation, entry.modes, entry.provides, entry.hasBackend, entry.backend?.service]);
+  const changedEntries = new Set();
+  for (const entry of pluginEntries) {
+    const now = next.find((candidate) => candidate.id === entry.id);
+    if (now && declaration(now) !== declaration(entry)) changedEntries.add(entry.id);
+    if (!enabled.has(entry.id) || changedEntries.has(entry.id)) await unloadExtension(entry.id);
+  }
+  const changed = signature !== applyPluginPayload.last;
+  applyPluginPayload.last = signature;
+  pluginEntries = next;
+  if (Array.isArray(payload?.directories)) pluginDetails = { directories: payload.directories, rejected: payload.rejected || [], shadowed: payload.shadowed || [] };
+  for (const entry of next) {
+    if (!enabled.has(entry.id) || extensions.has(entry.id) || lazyExtensions.has(entry.id)) continue;
+    // The browser keeps imported modules: a changed plugin is asked for under a new URL.
+    const url = `${new URL(entry.entry, globalScope.location?.href || import.meta.url).href}${changedEntries.has(entry.id) ? `?v=${Date.now()}` : ''}`;
     const descriptor = {
       id: entry.id, name: entry.name, version: entry.version, apiVersion: entry.apiVersion, hasBackend: entry.hasBackend === true, builtin: false,
-      modes: entry.modes, provides: entry.provides,
+      modes: entry.modes, provides: entry.provides, backend: entry.backend,
     };
     if (entry.activation === 'lazy') declareLazyExtension(entry.id, url, descriptor);
     else await activateExtension(url, descriptor);
   }
+  renderModeSwitcher();
+  if (changed) emit('plugins:changed', () => ({ plugins: pluginList() }));
+}
+
+// Everything the extension made disappears: its active mode, declarations, services and UI.
+function unloadExtension(id) {
+  if (activeMode?.owner === id) activeMode.controller.abort(); // do not wait for an activation that is still loading
+  return enqueueMode(async () => {
+    const record = extensions.get(id);
+    if (!record && !lazyExtensions.has(id)) return;
+    if (pendingReactivate && modeEntries.get(pendingReactivate.id)?.extension === id) pendingReactivate = null;
+    if (activeMode?.owner === id) { const previous = deactivateModeNow(); emit('mode:changed', { id: null, previous }); }
+    safely(`extension ${id} deactivate()`, () => record?.module?.deactivate?.());
+    disposeOwner(id);
+    renderSelectionActions();
+    for (const [name, service] of [...services]) if (service.owner === id) services.delete(name);
+    for (const [name, provider] of [...serviceProviders]) if (provider === id) serviceProviders.delete(name);
+    for (const [modeId, entry] of [...modeEntries]) if (entry.extension === id) modeEntries.delete(modeId);
+    extensions.delete(id);
+    lazyExtensions.delete(id);
+    activationErrors.delete(id);
+    requestRender();
+  });
+}
+
+function pluginList() {
+  const modesOf = (id, declared) => {
+    const registered = [...modeEntries.values()].filter((entry) => entry.extension === id);
+    return (registered.length ? registered : declared || []).map((mode) => ({ id: mode.id, title: mode.title || mode.id }));
+  };
+  const common = (id) => ({ loaded: extensions.get(id)?.active === true, error: activationErrors.get(id) || '' });
+  return [
+    ...pluginEntries.map((entry) => ({
+      id: entry.id, name: entry.name || entry.id, description: entry.description || '', version: entry.version || '', enabled: entry.enabled !== false, builtin: false,
+      modes: modesOf(entry.id, entry.modes), backend: entry.backend ? { ...entry.backend } : null, installed: entry.plugin === true,
+      hasSettings: entry.settings === true || settingsPages.has(entry.id), directory: entry.directory || '', ...common(entry.id),
+    })),
+    ...builtinPlugins.map((entry) => ({
+      id: entry.id, name: entry.name, description: entry.modes?.[0]?.description || '', version: '', enabled: true, builtin: true,
+      modes: modesOf(entry.id, entry.modes), backend: null, installed: false, hasSettings: settingsPages.has(entry.id), directory: '', ...common(entry.id),
+    })),
+  ];
+}
+
+let managing = null;
+// One request of the manager API at a time; `change` is { action, id }, nothing just refreshes.
+async function managePlugins(change = null) {
+  if (!serverReachable) { if (!change) return null; throw codedError('E8010', 'Plugins need the local VL3D server'); }
+  while (managing) { if (!change) return managing; await managing.catch(() => {}); }
+  managing = (async () => {
+    const response = await fetch(new URL('../../api/plugins', import.meta.url), change ? { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify(change) } : { cache: 'no-store' });
+    const payload = await response.json().catch(() => null);
+    if (!response.ok) throw codedError(payload?.error?.code || 'E8010', payload?.error?.message || `Plugin request failed (${response.status})`);
+    await applyPluginPayload(payload);
+    return payload;
+  })();
+  try { return await managing; } finally { managing = null; }
+}
+
+function registerSettings(owner, options = {}) {
+  if (typeof options.render !== 'function') throw codedError('E9003', 'ui.settings needs render(container)');
+  const page = { title: options.title || '', render: options.render };
+  settingsPages.set(owner, page);
+  return Object.freeze({ remove() { if (settingsPages.get(owner) === page) settingsPages.delete(owner); } });
+}
+
+// The dialog's module is imported on first use.
+async function openPluginManager(options = {}) {
+  if (!hasDocument) return;
+  const { openPluginDialog } = await import('./extension-plugins-ui.js');
+  pluginDialog?.close();
+  pluginDialog = openPluginDialog({
+    kit: globalApi.ui.kit, select: options.id || '', settings: options.settings === true,
+    list: pluginList, details: () => pluginDetails, manage: managePlugins, available: () => serverReachable,
+    doctor: async () => { const response = await fetch(new URL('../../api/plugins/doctor', import.meta.url), { cache: 'no-store' }); if (!response.ok) throw codedError('E8010', `The check failed (${response.status})`); return (await response.json()).checks; },
+    onChange: (handler) => subscribe('', 'plugins:changed', handler),
+    // A lazy plugin registers its settings page when it loads.
+    settingsPage: async (id) => { await loadLazyExtension(id); return settingsPages.get(id) || null; },
+  });
 }
 
 function bootExtensions() {
@@ -1441,20 +1744,26 @@ function modeAvailability(entry) {
 }
 
 function modeList() {
+  // Modes of one plugin stay together; plugins follow the order of their first mode.
+  const rank = new Map();
+  for (const entry of modeEntries.values()) rank.set(entry.extension, Math.min(entry.order, rank.get(entry.extension) ?? Infinity));
   return [...modeEntries.values()]
-    .sort((first, second) => first.order - second.order || first.title.localeCompare(second.title))
+    .sort((first, second) => rank.get(first.extension) - rank.get(second.extension) || first.extension.localeCompare(second.extension)
+      || first.order - second.order || first.title.localeCompare(second.title))
     .map((entry) => {
       const availability = modeAvailability(entry);
       return {
         id: entry.id, title: entry.title, description: entry.description, available: availability.available,
         ...(availability.reason ? { reason: availability.reason } : {}), active: activeMode?.id === entry.id, extension: entry.extension,
+        plugin: (lazyExtensions.get(entry.extension) || extensions.get(entry.extension))?.descriptor?.name || entry.extension,
       };
     });
 }
 
 function renderModeSwitcher() {
   if (!hasDocument || !bridge) return;
-  if (!modeEntries.size) { modeSwitcher?.remove(); modeSwitcher = null; return; }
+  // Without modes the switcher still leads to the plugin manager, but only where plugins can exist.
+  if (!modeEntries.size && !serverReachable) { modeSwitcher?.remove(); modeSwitcher = null; return; }
   if (!modeSwitcher) {
     const toolbar = bridge?.toolbarSlot?.() || document.querySelector('.view-toolbar');
     if (!toolbar) return;
@@ -1469,9 +1778,10 @@ function renderModeSwitcher() {
         onLoad: (document) => { setExcitation(document, { source: 'file' }); return excitationDocument; },
         onClear: () => clearExcitation(),
       }),
+      onManage: () => openPluginManager().catch((error) => { warn('plugin manager failed', error); showToast(`The plugin manager could not open: ${error.message}`, { kind: 'error' }); }),
     });
   }
-  modeSwitcher.render(modeList(), activeMode?.id || null);
+  modeSwitcher.render(modeList(), activeMode?.id || null, { managed: serverReachable });
 }
 
 function modeSpec(spec, extensionId, declared) {
@@ -1526,6 +1836,7 @@ function cleanupActivation(activation) {
   for (const key of tracked.actions) selectionActions.delete(key);
   if (tracked.actions.size) renderSelectionActions();
   if (shapeLayer?.owner === owner) clearShapeLayer();
+  if (tracked.opacity.size) { for (const key of tracked.opacity) opacityLayers.delete(key); applyOpacity(); }
   for (const dock of activation.docks) dock.remove();
   requestRender();
 }
@@ -1579,7 +1890,7 @@ function activateMode(id, params = {}) {
     const controller = new AbortController();
     const activation = {
       id: entry.id, owner: entry.extension, entry, params: { ...(params || {}) }, controller, docks: [],
-      tracked: { groups: new Set(), labels: new Set(), legends: new Set(), panels: new Set(), toolbar: new Set(), actions: new Set(), unsubscribe: new Set() },
+      tracked: { opacity: new Set(), groups: new Set(), labels: new Set(), legends: new Set(), panels: new Set(), toolbar: new Set(), actions: new Set(), unsubscribe: new Set() },
     };
     activeMode = activation;
     const panel = hasDocument ? createPanel(entry.extension, { id: `mode-${entry.id}`, title: entry.title, location: 'inspector', order: 5, open: true }) : null;
@@ -1726,6 +2037,7 @@ function onLayoutCleared() {
   stackCache = null;
   lastSelection = null;
   clearShapeLayer(false);
+  if (opacityLayers.size) { opacityLayers.clear(); bridge?.setShapeTransparency?.(null, null); }
   for (const [key, entry] of [...overlayGroups]) if (!entry.persist) removeGroup(key);
   for (const key of [...labels.keys()]) removeLabel(key);
   for (const legend of [...legends.values()]) setLegend(legend.owner, legend.name, null);
@@ -1764,6 +2076,7 @@ function onViewChanged() {
     for (const label of labels.values()) labelWorld(label);
     labelsDirty = true;
   }
+  for (const primitive of primitives.values()) primitive.rebuild(); // engine-platform: heights follow the Z scale
   emitCoalesced('view:changed');
 }
 
@@ -1934,6 +2247,7 @@ export const internals = Object.freeze({
   createApi, emit, listeners, hooks, overlayRoot, activateExtension, declareLazyExtension, deepLinkRequest,
   get bridge() { return bridge; }, get activeMode() { return activeMode; }, lazyExtensions, modeEntries,
   setServerReachable(value) { serverReachable = Boolean(value); },
+  applyPluginPayload, unloadExtension, opacityLayers, primitives,
 });
 
 const globalApi = createApi('', {});

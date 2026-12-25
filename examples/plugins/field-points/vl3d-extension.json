@@ -1,0 +1,17 @@
+{
+  "id": "field-points",
+  "name": "Field points example",
+  "description": "A point cloud, arrows and faded shapes around a synthetic current loop",
+  "version": "1.0.0",
+  "apiVersion": 1,
+  "entry": "web/plugin.js",
+  "activation": "lazy",
+  "modes": [
+    { "id": "field-points", "title": "Loop field", "description": "|B| of a 1 A loop placed over the selection or the layout", "order": 70, "requires": { "layout": true, "backend": true } }
+  ],
+  "backend": {
+    "service": "example-service",
+    "command": ["{python}", "shared-service/serve.py", "--port", "{port}"],
+    "cwd": "{extensionDir}/.."
+  }
+}

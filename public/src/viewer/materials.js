@@ -65,7 +65,7 @@ export function createSurfaceMaterial(layerName) {
   app.layerDepthTint(layerName, material.color);
   material.clippingPlanes = sectionState.enabled && S.currentBounds ? [sectionPlane] : NO_PLANES;
   material.onBeforeCompile = patchSurfaceShader;
-  material.customProgramCacheKey = () => 'vl3d-surface-v2';
+  material.customProgramCacheKey = () => 'vl3d-surface-v3';
   S.surfaceMaterials.add(material);
   return material;
 }
@@ -74,7 +74,9 @@ export function createSurfaceMaterial(layerName) {
 // * a record whose colour has a negative red channel (HIDDEN_RECORD_COLOR) is discarded: module
 //   isolation hides records through the same colour buffers as highlighting;
 // * with a section plane on, back faces seen through the cut are painted flat in the layer colour
-//   with a faint hatch, which reads as the cut face of the solid (the prisms are closed).
+//   with a faint hatch, which reads as the cut face of the solid (the prisms are closed);
+// * a record with transparency in its flag (api.overlay.shapeOpacity) drops that share of its pixels in an
+//   ordered pattern: no blending, sorting or second material, and overlays inside it show through.
 function patchSurfaceShader(shader) {
   shader.uniforms.vl3dCapStrength = sectionUniforms.capStrength;
   shader.uniforms.vl3dMaskPass = outlineUniforms.maskPass;
@@ -82,11 +84,19 @@ function patchSurfaceShader(shader) {
     .replace('#include <common>', '#include <common>\nattribute float vl3dFlag;\nvarying float vVl3dFlag;')
     .replace('#include <begin_vertex>', '#include <begin_vertex>\n  vVl3dFlag = vl3dFlag;');
   shader.fragmentShader = shader.fragmentShader
-    .replace('#include <common>', '#include <common>\nuniform float vl3dCapStrength;\nuniform float vl3dMaskPass;\nvarying float vVl3dFlag;')
+    .replace('#include <common>', '#include <common>\nuniform float vl3dCapStrength;\nuniform float vl3dMaskPass;\nvarying float vVl3dFlag;
+float vl3dDither( vec2 pixel ) {
+  vec2 a = floor( pixel ), b = floor( pixel * 0.5 );
+  return fract( b.x * 0.5 + b.y * b.y * 0.75 ) * 0.25 + fract( a.x * 0.5 + a.y * a.y * 0.75 ) + 0.03125;
+}')
     .replace('#include <color_fragment>', `#include <color_fragment>
 #if defined( USE_COLOR ) || defined( USE_INSTANCING_COLOR )
   if ( vColor.r < -1.0 ) discard;
-#endif`)
+#endif
+  if ( vVl3dFlag > 0.002 && vl3dMaskPass < 0.5 ) {
+    float vl3dByte = floor( vVl3dFlag * 255.0 + 0.5 );
+    if ( vl3dDither( gl_FragCoord.xy ) < mod( vl3dByte, 128.0 ) / 127.0 ) discard;
+  }`)
     .replace('#include <dithering_fragment>', `#include <dithering_fragment>
 #if defined( USE_COLOR ) || defined( USE_INSTANCING_COLOR )
   if ( vl3dCapStrength > 0.0 && !gl_FrontFacing ) {
@@ -95,7 +105,7 @@ function patchSurfaceShader(shader) {
     gl_FragColor = linearToOutputTexel( vec4( cap, 1.0 ) );
   }
 #endif
-  if ( vl3dMaskPass > 0.5 ) gl_FragColor = vec4( vVl3dFlag, 0.0, 0.0, 1.0 );`);
+  if ( vl3dMaskPass > 0.5 ) gl_FragColor = vec4( step( 0.5, vVl3dFlag ), 0.0, 0.0, 1.0 );`);
 }
 
 // Draft outlines must read clearly while moving, even in styles whose resting edges are faint.
