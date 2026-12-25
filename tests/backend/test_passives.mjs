@@ -197,7 +197,7 @@ assert.deepEqual(await harness(example('hierarchy-demo')).passives.list(), [], '
   assert.deepEqual((await h.passives.list()).map((passive) => [passive.id, passive.source]), [['OCT_IND', 'user']]);
 }
 {
-  // Marked shapes: one winding; ignored and reported as stale once the shape numbers mean something else.
+  // Marked shapes: one winding, found again when the file is renumbered, reported as stale when one changed.
   const store = new Map();
   const data = example('octagon-inductor');
   const h = harness(data, { store });
@@ -209,8 +209,17 @@ assert.deepEqual(await harness(example('hierarchy-demo')).passives.list(), [], '
   assert.deepEqual([record.id, record.label, record.source, names(record.windings[0].ports)], [id, 'Net OUT', 'user', 'P1,P2']);
   assert.equal((await h.passives.containing(metal[0])).id, id);
   const changed = harness({ ...data, shapes: [...data.shapes].reverse() }, { store });
-  assert.equal(changed.passives.user().find((item) => item.id === id).stale, 'the layout changed');
-  assert.ok(!(await changed.passives.list()).some((passive) => passive.id === id));
+  assert.equal(changed.passives.user().find((item) => item.id === id).stale, undefined);
+  const [again] = await changed.passives.list();
+  assert.deepEqual([again.id, names(again.windings[0].ports)], [id, 'P1,P2']);
+  assert.deepEqual(again.shapeIndices, metal.map((index) => data.shapes.length - 1 - index).sort((a, b) => a - b), 'same shapes, new numbers');
+  assert.equal((await changed.passives.containing(again.shapeIndices[0])).id, id);
+  changed.passives.add(again.shapeIndices, 'transformer');
+  assert.equal(changed.passives.user().filter((item) => item.type === 'shapes').length, 1, 'marking them again replaces the entry');
+  h.passives.add(metal, 'inductor');
+  const gone = harness({ ...data, shapes: data.shapes.filter((_, index) => index !== metal[0]) }, { store });
+  assert.equal(gone.passives.user().find((item) => item.type === 'shapes').stale, 'the marked shapes changed');
+  assert.ok(!(await gone.passives.list()).some((passive) => passive.id.startsWith('shapes:')));
 }
 {
   // Word table: user > profile > built-in, reset with null.
@@ -251,7 +260,7 @@ assert.deepEqual(await harness(example('hierarchy-demo')).passives.list(), [], '
   for (const [bad, field] of [
     [{ items: [] }, 'schema'], [{ ...file, items: {} }, 'items'], [{ ...file, items: [{ type: 'net' }] }, 'items[0].type'],
     [{ ...file, items: [{ type: 'module', hierPath: 'A', kind: 'cap' }] }, 'items[0].kind'], [{ ...file, items: [{ type: 'exclude' }] }, 'items[0].hierPath'],
-    [{ ...file, items: [{ type: 'shapes', kind: 'inductor', shapeIndices: [1.5], check: '' }] }, 'items[0].shapeIndices'], [{ ...file, patterns: 'x' }, 'patterns'],
+    [{ ...file, items: [{ type: 'shapes', kind: 'inductor', shapeIndices: [1.5], keys: ['a'] }] }, 'items[0].shapeIndices'], [{ ...file, items: [{ type: 'shapes', kind: 'inductor', shapeIndices: [1] }] }, 'items[0].keys'], [{ ...file, patterns: 'x' }, 'patterns'],
   ]) assert.throws(() => to.passives.import(bad), (error) => error.code === 'VL3D-E2027' && error.field === field, field);
   assert.deepEqual(to.passives.user(), before, 'a refused file changes nothing');
 }

@@ -133,16 +133,14 @@ class Client {
   }
 }
 
-// Fingerprint of the marked shapes: a stored conductor is ignored (and reported as
-// stale) when its shape numbers now mean other shapes, because the layout file was regenerated.
-function shapesCheck(shapes) {
+// Fingerprint of a marked shape: layer and box in nm. Shape numbers shift when the layout file is written
+// again; the fingerprints find the same shapes under their new numbers.
+function shapeKey(shape) {
+  const box = shape?.bbox;
+  const text = `${upper(shape?.layer)}|${[...(box?.min || []), ...(box?.max || [])].map((v) => Math.round(v * 1000)).join()}`;
   let hash = 5381;
-  for (const shape of shapes) {
-    const box = shape.bbox;
-    const text = `${upper(shape.layer)}|${[...(box?.min || []), ...(box?.max || [])].map((v) => Math.round(v * 1000)).join()}`;
-    for (let i = 0; i < text.length; i += 1) hash = (Math.imul(hash, 33) ^ text.charCodeAt(i)) >>> 0;
-  }
-  return `${shapes.length}:${hash.toString(36)}`;
+  for (let i = 0; i < text.length; i += 1) hash = (Math.imul(hash, 33) ^ text.charCodeAt(i)) >>> 0;
+  return hash.toString(36);
 }
 
 // host: { layoutKey(), data(), index(), layers(), pins(), extras(), storage: { get(key), set(key, value) }, emit(type, payload) }
@@ -177,12 +175,23 @@ export function createPassivesService(host) {
   const rootPath = () => host.index()?.rootPath || String(current()?.data.cell || '');
   const canonical = (path) => { const p = String(path ?? ''); return p === rootPath() ? '' : p; };
 
+  // Current shape numbers of marked shapes, or null when one of them is gone or changed. The stored numbers
+  // are right unless the file was written again; only then are the layout's shapes looked through, once.
+  function currentIndices(s, item) {
+    const all = s.data.shapes || [];
+    if (item.shapeIndices.every((index, k) => all[index] && shapeKey(all[index]) === item.keys[k])) return item.shapeIndices;
+    if (!s.byKey) {
+      s.byKey = new Map();
+      for (let i = 0; i < all.length; i += 1) { const key = shapeKey(all[i]); if (s.byKey.has(key)) s.byKey.get(key).push(i); else s.byKey.set(key, [i]); }
+    }
+    const used = new Map(); // identical shapes drawn twice have the same key
+    const found = item.keys.map((key) => { const n = used.get(key) || 0; used.set(key, n + 1); return s.byKey.get(key)?.[n]; });
+    return found.every((index) => index !== undefined) ? found.sort((a, b) => a - b) : null;
+  }
+
   // Why a stored entry has no effect on the open layout, or ''.
   function staleReason(s, item) {
-    if (item.type === 'shapes') {
-      const all = s.data.shapes || [];
-      return shapesCheck(item.shapeIndices.map((i) => all[i] || {})) === item.check ? '' : 'the layout changed';
-    }
+    if (item.type === 'shapes') return currentIndices(s, item) ? '' : 'the marked shapes changed';
     return !item.hierPath || instanceAt(s)(item.hierPath) || s.data.deviceScopes?.[item.hierPath] ? '' : 'not in this layout';
   }
   const moduleEntries = (s) => storedList().filter((item) => item.type !== 'shapes' && !staleReason(s, item));
@@ -197,8 +206,8 @@ export function createPassivesService(host) {
       if (item.type !== 'exclude' && !PASSIVE_KINDS.includes(item.kind)) throw listError(`${at}.kind`, `must be ${PASSIVE_KINDS.join(' or ')}`);
       if (item.type === 'shapes') {
         if (!Array.isArray(item.shapeIndices) || !item.shapeIndices.length || !item.shapeIndices.every((i) => Number.isInteger(i) && i >= 0)) throw listError(`${at}.shapeIndices`, 'must be a list of shape numbers');
-        if (typeof item.check !== 'string') throw listError(`${at}.check`, 'is required');
-        return { type: 'shapes', shapeIndices: [...item.shapeIndices], kind: item.kind, check: item.check, ...(item.label ? { label: String(item.label) } : {}) };
+        if (!Array.isArray(item.keys) || item.keys.length !== item.shapeIndices.length || !item.keys.every((key) => typeof key === 'string')) throw listError(`${at}.keys`, 'must have one text per shape');
+        return { type: 'shapes', shapeIndices: [...item.shapeIndices], kind: item.kind, keys: [...item.keys], ...(item.label ? { label: String(item.label) } : {}) };
       }
       if (typeof item.hierPath !== 'string') throw listError(`${at}.hierPath`, 'must be a hierarchy path');
       return { type: item.type, hierPath: canonical(item.hierPath), ...(item.type === 'module' ? { kind: item.kind } : {}) };
@@ -365,9 +374,10 @@ export function createPassivesService(host) {
 
   function shapesRecord(s, item) {
     const all = s.data.shapes || [];
-    if (staleReason(s, item)) return null;
-    const shapes = item.shapeIndices.map((index) => all[index]);
-    const plain = shapes.map((shape, k) => ({ index: item.shapeIndices[k], layer: shape.layer, footprints: shapeFootprints(shape), holes: shape.holes, bbox: shape.bbox }));
+    const indices = currentIndices(s, item);
+    if (!indices) return null;
+    const shapes = indices.map((index) => all[index]);
+    const plain = shapes.map((shape, k) => ({ index: indices[k], layer: shape.layer, footprints: shapeFootprints(shape), holes: shape.holes, bbox: shape.bbox }));
     const { layers } = stackOf(s);
     const winding = windingOf(plain, layers, pinsForShapes(plain, host.pins()));
     if (!winding) return null;
@@ -428,7 +438,7 @@ export function createPassivesService(host) {
         const record = moduleRecord(s, module, result);
         if (record.windings.length && record.shapeIndices.includes(shapeIndex)) return record;
       }
-      const item = storedList().find((entry) => entry.type === 'shapes' && entry.shapeIndices.includes(shapeIndex));
+      const item = storedList().find((entry) => entry.type === 'shapes' && currentIndices(s, entry)?.includes(shapeIndex));
       return item ? shapesRecord(s, item) : null;
     },
 
@@ -453,7 +463,7 @@ export function createPassivesService(host) {
       if (!s) return [];
       return storedList().map((item) => {
         const stale = staleReason(s, item);
-        return { ...item, id: itemId(item), ...(item.type === 'shapes' ? {} : { hierPath: item.hierPath || rootPath() }), ...(stale ? { stale } : {}) };
+        return { ...item, id: itemId(item), ...(item.type === 'shapes' ? { shapeIndices: [...(currentIndices(s, item) || item.shapeIndices)] } : { hierPath: item.hierPath || rootPath() }), ...(stale ? { stale } : {}) };
       });
     },
 
@@ -494,9 +504,10 @@ export function createPassivesService(host) {
         const { conductors } = stackOf(s);
         const indices = [...new Set([...(target || [])].map(Number))].filter((i) => conductors.has(upper(s.data.shapes?.[i]?.layer))).sort((a, b) => a - b);
         if (!indices.some((i) => isMetalLayer(stackOf(s).byName.get(upper(s.data.shapes[i].layer))))) throw usageError('passives.add: none of these shapes is on a metal layer');
-        item = { type: 'shapes', shapeIndices: indices, kind, check: shapesCheck(indices.map((i) => s.data.shapes[i])), ...(options.label ? { label: String(options.label) } : {}) };
-        const id = itemId(item);
-        save([...storedList().filter((entry) => itemId(entry) !== id), item]);
+        item = { type: 'shapes', shapeIndices: indices, kind, keys: indices.map((i) => shapeKey(s.data.shapes[i])), ...(options.label ? { label: String(options.label) } : {}) };
+        // Marking the same shapes again replaces the entry, also under renumbered shapes.
+        const same = (entry) => entry.type === 'shapes' && String(currentIndices(s, entry)) === String(indices);
+        save([...storedList().filter((entry) => !same(entry)), item]);
       }
       return itemId(item);
     },
