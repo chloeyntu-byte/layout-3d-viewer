@@ -86,6 +86,8 @@
     "tools/layout_units.py",
     "docs/LAYOUT_JSON.md",
     "tools/technology_layers.py",
+    "tools/layout_hierarchy.py",
+    "tools/json_files.py",
     "docs/LAYER_PROFILES.md",
     "public/src/extension-host.js",
     "public/src/extension-colormap.js",

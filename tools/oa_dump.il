@@ -1,12 +1,20 @@
-; Read-only Virtuoso OA layout dump for the 3D viewer.
+; Read-only Virtuoso OA layout dump for the 3D viewer (TSV v5).
 ; Inputs are environment variables:
-;   VL3D_LIB, VL3D_CELLS, VL3D_VIEW, VL3D_OUT_DIR, VL3D_MAX_DEPTH, VL3D_SHAPE_LIMIT
-; Default hierarchy depth is intentionally larger than a simple device stack so
-; exported top cells include nested PDK devices, MIM arrays, and via/contact cells.
-; TSV v4 adds read-only device category evidence and actual technology via endpoints.
-; TSV v3 added explicit terminal pins, hierarchical instance connections, labels,
-; technology-library identity, and export-completeness metadata while keeping
-; the stream easy to parse.
+;   VL3D_LIB, VL3D_CELLS, VL3D_VIEW, VL3D_OUT_DIR, VL3D_RECORD_LIMIT
+; Every master cellview (also a parameterized variant, also the generated master of a native via) is
+; written once, in its own coordinates, followed by the instances and vias placed in it. The converter
+; (tools/convert_layout_tsv.py) puts the hierarchy together, applies the depth and shape limits and
+; knows what they leave out. A layout with a hundred thousand via cuts is a few thousand records here,
+; so the time in Virtuoso is mostly its start.
+; Records, tab-separated; coordinates are integers in database units, widths
+; and extensions too (or halves):
+;   MASTER id lib cell view            the records up to the next MASTER belong to it
+;   SHAPE  type layer purpose width bbox points net label sourceType sourceWidth pathStyle beginStyle endStyle beginExt endExt
+;   PIN    terminal pin direction net layer purpose bbox points
+;   VIA    master x y orient net
+;   INST   name master lib cell view x y orient mag bbox
+;   TERM   parentNet childFormalNet terminal      of the INST before it
+; SOURCE, TECHLAYER and VIADEF carry device categories, layer materials and via endpoints as in v4.
 
 procedure(vl3dEnv(name fallback)
   let((value)
@@ -15,19 +23,19 @@ procedure(vl3dEnv(name fallback)
   )
 )
 
-procedure(vl3dPointX(pt)
-  car(pt)
+; A length or coordinate as an integer in database units.
+procedure(vl3dDbu(value)
+  round((value || 0) * vl3dDbuPerUu)
 )
 
-procedure(vl3dPointY(pt)
-  cadr(pt)
+; A width or extension: half of an odd width is not a whole number of units.
+procedure(vl3dLength(value)
+  sprintf(nil "%.10g" round(2.0 * (value || 0) * vl3dDbuPerUu) / 2.0)
 )
 
 procedure(vl3dBBoxString(bb)
   if(bb then
-    sprintf(nil "%L,%L,%L,%L"
-      vl3dPointX(car(bb)) vl3dPointY(car(bb))
-      vl3dPointX(cadr(bb)) vl3dPointY(cadr(bb)))
+    sprintf(nil "%d,%d,%d,%d" vl3dDbu(caar(bb)) vl3dDbu(cadar(bb)) vl3dDbu(caadr(bb)) vl3dDbu(cadr(cadr(bb))))
   else
     ""
   )
@@ -37,19 +45,24 @@ procedure(vl3dSafe(value fallback)
   if(value == nil then fallback else value)
 )
 
+; Text without tabs and line breaks. Names repeat a lot: every one is looked at once.
 procedure(vl3dTsvText(value fallback)
-  let((text controls)
+  let((text clean)
     text = vl3dSafe(value fallback)
     unless(stringp(text)
       text = sprintf(nil "%L" text)
     )
-    controls = list(sprintf(nil "\t") sprintf(nil "\n") sprintf(nil "\r"))
-    foreach(control controls
-      while(rexMatchp(control text)
-        text = rexReplace(text " " 0)
+    clean = vl3dTextCache[text]
+    unless(clean
+      clean = text
+      foreach(control list(sprintf(nil "\t") sprintf(nil "\n") sprintf(nil "\r"))
+        while(rexMatchp(control clean)
+          clean = rexReplace(clean " " 0)
+        )
       )
+      vl3dTextCache[text] = clean
     )
-    text
+    clean
   )
 )
 
@@ -73,30 +86,15 @@ procedure(vl3dTechLibraryName(cv)
   )
 )
 
-procedure(vl3dReserveRecord(kind)
-  let((allowed)
-    allowed = nil
-    cond(
-      ((vl3dRecordCount >= vl3dRecordLimit)
-        vl3dTruncated = t
-        vl3dStopWalk = t)
-      ((kind == "shape" && vl3dShapeCount >= vl3dShapeLimit)
-        vl3dTruncated = t
-        vl3dStopWalk = t)
-      ((kind == "instance" && vl3dInstanceCount >= vl3dInstanceLimit)
-        vl3dTruncated = t
-        vl3dStopWalk = t)
-      ((kind == "pin" && vl3dPinCount >= vl3dPinLimit)
-        vl3dTruncated = t
-        vl3dStopWalk = t)
-      ((kind == "connection" && vl3dConnectionCount >= vl3dConnectionLimit)
-        vl3dTruncated = t
-        vl3dStopWalk = t)
-      (t
-        vl3dRecordCount = vl3dRecordCount + 1
-        allowed = t)
-    )
-    allowed
+; Bounds the size of the dump itself; the limits of the picture are the converter's.
+procedure(vl3dReserveRecord()
+  if(vl3dRecordCount >= vl3dRecordLimit then
+    vl3dTruncated = t
+    vl3dStopWalk = t
+    nil
+  else
+    vl3dRecordCount = vl3dRecordCount + 1
+    t
   )
 )
 
@@ -119,46 +117,22 @@ procedure(vl3dShapePurpose(shape)
   )
 )
 
-procedure(vl3dTransPoint(pt xform)
-  if(xform then dbTransformPoint(pt xform) else pt)
-)
-
-procedure(vl3dTransBBox(bb xform)
-  if(bb && xform then dbTransformBBox(bb xform) else bb)
-)
-
-procedure(vl3dPointsString(points xform)
-  let((text first tpt)
-    text = ""
-    first = t
-    foreach(pt points
-      tpt = vl3dTransPoint(pt xform)
-      if(first then
-        first = nil
-      else
-        text = strcat(text ";")
-      )
-      text = strcat(text sprintf(nil "%L,%L" vl3dPointX(tpt) vl3dPointY(tpt)))
-    )
-    text
-  )
+procedure(vl3dPointsString(points)
+  buildString(
+    foreach(mapcar pt points sprintf(nil "%d,%d" vl3dDbu(car(pt)) vl3dDbu(cadr(pt))))
+    ";")
 )
 
 procedure(vl3dRectPointsFromBBox(bb)
   if(bb then
-    list(
-      car(bb)
-      list(vl3dPointX(cadr(bb)) vl3dPointY(car(bb)))
-      cadr(bb)
-      list(vl3dPointX(car(bb)) vl3dPointY(cadr(bb)))
-    )
+    list(car(bb) list(caadr(bb) cadar(bb)) cadr(bb) list(caar(bb) cadr(cadr(bb))))
   else
     nil
   )
 )
 
-procedure(vl3dShapePoints(shape xform)
-  let((objType points bb)
+procedure(vl3dShapePoints(shape)
+  let((objType points)
     objType = shape~>objType
     points = nil
     cond(
@@ -174,7 +148,7 @@ procedure(vl3dShapePoints(shape xform)
       ((shape~>bBox)
         points = vl3dRectPointsFromBBox(shape~>bBox))
     )
-    if(points then vl3dPointsString(points xform) else "")
+    if(points then vl3dPointsString(points) else "")
   )
 )
 
@@ -188,16 +162,13 @@ procedure(vl3dShapeLabel(shape)
   )
 )
 
-procedure(vl3dEmitShape(out shape xform ownerCell path @optional inheritedNet)
-  let((objType layer purpose width bbox points netName label sourceType sourceWidth scale pathStyle beginStyle endStyle beginExt endExt)
-    vl3dShapeSeen = vl3dShapeSeen + 1
-    if(vl3dReserveRecord("shape") then
+procedure(vl3dEmitShape(out shape)
+  let((objType purpose width netName sourceType sourceWidth pathStyle beginStyle endStyle beginExt endExt)
+    when(vl3dReserveRecord()
       objType = vl3dSafe(shape~>objType "shape")
-      layer = vl3dShapeLayer(shape)
       purpose = vl3dShapePurpose(shape)
       sourceType = objType
-      scale = if(xform then abs(caddr(xform)) else 1.0)
-      sourceWidth = vl3dSafe(shape~>width 0) * scale
+      sourceWidth = vl3dSafe(shape~>width 0)
       width = sourceWidth
       pathStyle = ""
       beginStyle = ""
@@ -208,8 +179,8 @@ procedure(vl3dEmitShape(out shape xform ownerCell path @optional inheritedNet)
         pathStyle = vl3dSafe(shape~>pathStyle "truncate")
         beginStyle = vl3dSafe(shape~>beginStyle pathStyle)
         endStyle = vl3dSafe(shape~>endStyle pathStyle)
-        beginExt = vl3dSafe(shape~>beginExt 0) * scale
-        endExt = vl3dSafe(shape~>endExt 0) * scale
+        beginExt = vl3dSafe(shape~>beginExt 0)
+        endExt = vl3dSafe(shape~>endExt 0)
         when(beginStyle == "extend" beginExt = sourceWidth / 2.0)
         when(endStyle == "extend" endExt = sourceWidth / 2.0)
       )
@@ -217,116 +188,86 @@ procedure(vl3dEmitShape(out shape xform ownerCell path @optional inheritedNet)
         objType = "polygon"
         width = 0.0
       )
-      bbox = vl3dBBoxString(vl3dTransBBox(shape~>bBox xform))
-      points = vl3dShapePoints(shape xform)
-      netName = vl3dSafe(inheritedNet "")
-      when(netName == "" && shape~>net
-        netName = vl3dSafe(shape~>net~>name "")
-      )
-      label = vl3dShapeLabel(shape)
-      fprintf(out "SHAPE\t%s\t%s\t%s\t%s\t%s\t%L\t%s\t%s\t%s\t%s\t%s\t%L\t%s\t%s\t%s\t%L\t%L\n"
-        vl3dTsvText(ownerCell "unknown") vl3dTsvText(path "")
-        vl3dTsvText(objType "shape") vl3dTsvText(layer "unknown")
-        vl3dTsvText(purpose "drawing") width bbox points
-        vl3dTsvText(netName "") vl3dTsvText(label "")
-        vl3dTsvText(sourceType "") sourceWidth vl3dTsvText(pathStyle "")
-        vl3dTsvText(beginStyle "") vl3dTsvText(endStyle "") beginExt endExt)
-      vl3dShapeCount = vl3dShapeCount + 1
+      netName = if(shape~>net then vl3dSafe(shape~>net~>name "") else "")
+      fprintf(out "SHAPE\t%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\n"
+        vl3dTsvText(objType "shape") vl3dTsvText(vl3dShapeLayer(shape) "unknown")
+        vl3dTsvText(purpose "drawing") vl3dLength(width) vl3dBBoxString(shape~>bBox) vl3dShapePoints(shape)
+        vl3dTsvText(netName "") vl3dTsvText(vl3dShapeLabel(shape) "")
+        vl3dTsvText(sourceType "") vl3dLength(sourceWidth) vl3dTsvText(pathStyle "")
+        vl3dTsvText(beginStyle "") vl3dTsvText(endStyle "") vl3dLength(beginExt) vl3dLength(endExt))
     )
   )
 )
 
-procedure(vl3dEmitPinFig(out fig xform ownerCell path terminalName pinName direction netName)
-  prog((layer purpose bbox points)
-    unless(vl3dReserveRecord("pin")
-      return(nil)
-    )
-    layer = vl3dShapeLayer(fig)
-    purpose = vl3dShapePurpose(fig)
-    bbox = vl3dBBoxString(vl3dTransBBox(fig~>bBox xform))
-    points = vl3dShapePoints(fig xform)
-    fprintf(out "PIN\t%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\n"
-      vl3dTsvText(ownerCell "unknown") vl3dTsvText(path "")
-      vl3dTsvText(terminalName "") vl3dTsvText(pinName "")
-      vl3dTsvText(direction "unknown") vl3dTsvText(netName "")
-      vl3dTsvText(layer "unknown") vl3dTsvText(purpose "pin") bbox points)
-    vl3dPinCount = vl3dPinCount + 1
-  )
-)
-
-procedure(vl3dEmitPins(out cv xform path)
-  prog((terminalName pinName direction netName figs)
+procedure(vl3dEmitPins(out cv)
+  prog((terminalName direction netName)
     foreach(term cv~>terminals
-      when(vl3dStopWalk return(nil))
       terminalName = vl3dSafe(term~>name "")
       direction = vl3dSafe(term~>direction "unknown")
-      netName = ""
-      if(term~>net then netName = vl3dSafe(term~>net~>name ""))
+      netName = if(term~>net then vl3dSafe(term~>net~>name "") else "")
       foreach(pin term~>pins
-        pinName = terminalName
-        figs = pin~>figs
-        foreach(fig figs
-          when(vl3dStopWalk return(nil))
-          vl3dEmitPinFig(out fig xform cv~>cellName path
-            terminalName pinName direction netName)
+        foreach(fig pin~>figs
+          unless(vl3dReserveRecord() return(nil))
+          fprintf(out "PIN\t%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\n"
+            vl3dTsvText(terminalName "") vl3dTsvText(terminalName "")
+            vl3dTsvText(direction "unknown") vl3dTsvText(netName "")
+            vl3dTsvText(vl3dShapeLayer(fig) "unknown") vl3dTsvText(vl3dShapePurpose(fig) "pin")
+            vl3dBBoxString(fig~>bBox) vl3dShapePoints(fig))
         )
       )
     )
   )
 )
 
-procedure(vl3dEmitInstance(out inst xform path)
-  prog((master mlib mcell mview name bbox)
-    unless(vl3dReserveRecord("instance")
-      return(nil)
+; Number of a master in this dump. The first request puts it in the queue of masters to write.
+procedure(vl3dMasterId(cv)
+  let((id)
+    id = vl3dMasterIds[cv]
+    unless(id
+      vl3dMasterCount = vl3dMasterCount + 1
+      id = vl3dMasterCount
+      vl3dMasterIds[cv] = id
+      vl3dMasterQueue = tconc(vl3dMasterQueue cv)
     )
-    master = inst~>master
-    name = vl3dSafe(inst~>name "inst")
-    mlib = "unknown"
-    mcell = "unknown"
-    mview = "unknown"
-    if(master then
-      mlib = vl3dSafe(master~>libName "unknown")
-      mcell = vl3dSafe(master~>cellName "unknown")
-      mview = vl3dSafe(master~>viewName "unknown")
-    )
-    bbox = vl3dBBoxString(vl3dTransBBox(inst~>bBox xform))
-    fprintf(out "INSTANCE\t%s\t%s\t%s\t%s\t%s\t%s\n"
-      vl3dTsvText(path "") vl3dTsvText(name "inst")
-      vl3dTsvText(mlib "unknown") vl3dTsvText(mcell "unknown")
-      vl3dTsvText(mview "unknown") bbox)
-    vl3dInstanceCount = vl3dInstanceCount + 1
+    id
   )
 )
 
-procedure(vl3dEmitConnections(out inst occurrencePath parentPath)
+procedure(vl3dEmitInstance(out inst)
+  prog((master xform)
+    unless(vl3dReserveRecord() return(nil))
+    master = inst~>master
+    xform = inst~>transform
+    fprintf(out "INST\t%s\t%d\t%s\t%s\t%s\t%d\t%d\t%s\t%g\t%s\n"
+      vl3dTsvText(inst~>name "inst") if(master then vl3dMasterId(master) else 0)
+      vl3dTsvText(if(master then master~>libName else nil) "unknown")
+      vl3dTsvText(if(master then master~>cellName else nil) "unknown")
+      vl3dTsvText(if(master then master~>viewName else nil) "unknown")
+      vl3dDbu(caar(xform)) vl3dDbu(cadar(xform)) vl3dSafe(cadr(xform) "R0") float(vl3dSafe(caddr(xform) 1.0))
+      vl3dBBoxString(inst~>bBox))
+    when(master vl3dEmitSource(out master))
+    vl3dEmitConnections(out inst)
+  )
+)
+
+procedure(vl3dEmitConnections(out inst)
   prog((terminalName parentNet childFormalNet formalTerm)
     foreach(instTerm inst~>instTerms
-      when(vl3dStopWalk return(nil))
-      unless(vl3dReserveRecord("connection")
-        return(nil)
-      )
+      unless(vl3dReserveRecord() return(nil))
       formalTerm = instTerm~>term
       terminalName = vl3dSafe(instTerm~>name "")
       if(terminalName == "" && formalTerm then
         terminalName = vl3dSafe(formalTerm~>name "")
       )
-      parentNet = ""
-      if(instTerm~>net then parentNet = vl3dSafe(instTerm~>net~>name ""))
-      childFormalNet = ""
-      if(formalTerm && formalTerm~>net then
-        childFormalNet = vl3dSafe(formalTerm~>net~>name "")
-      )
-      fprintf(out "CONNECTION\t%s\t%s\t%s\t%s\t%s\n"
-        vl3dTsvText(occurrencePath "") vl3dTsvText(parentPath "")
-        vl3dTsvText(parentNet "") vl3dTsvText(childFormalNet "")
-        vl3dTsvText(terminalName ""))
-      vl3dConnectionCount = vl3dConnectionCount + 1
+      parentNet = if(instTerm~>net then vl3dSafe(instTerm~>net~>name "") else "")
+      childFormalNet = if(formalTerm && formalTerm~>net then vl3dSafe(formalTerm~>net~>name "") else "")
+      fprintf(out "TERM\t%s\t%s\t%s\n"
+        vl3dTsvText(parentNet "") vl3dTsvText(childFormalNet "") vl3dTsvText(terminalName ""))
     )
   )
 )
 
- ; Category membership is PDK-authored device evidence. Never classify devices
+; Category membership is PDK-authored device evidence. Never classify devices
 ; by their instance/cell spelling. Multiple incompatible categories stay unknown.
 procedure(vl3dCategoryKind(name)
   let((key)
@@ -422,7 +363,7 @@ procedure(vl3dEmitViaDefinitions(out cv)
         ; This metadata stays in the user's local export, never in built-in profiles.
         foreach(layer tf~>layers
           when(vl3dStopWalk return(nil))
-          unless(vl3dReserveRecord("techlayer") return(nil))
+          unless(vl3dReserveRecord() return(nil))
           fprintf(out "TECHLAYER\t%s\t%s\t%s\n"
             vl3dTsvText(layer~>name "") vl3dTsvText(layer~>material "unknown")
             vl3dTsvText(techName ""))
@@ -436,7 +377,7 @@ procedure(vl3dEmitViaDefinitions(out cv)
             when(stringp(cut) && stringp(lower) && stringp(upper)
               key = strcat(techName "/" cut "/" lower "/" upper)
               unless(member(key vl3dViaDefKeys)
-                unless(vl3dReserveRecord("viadef") return(nil))
+                unless(vl3dReserveRecord() return(nil))
                 vl3dViaDefKeys = cons(key vl3dViaDefKeys)
                 fprintf(out "VIADEF\t%s\t%s\t%s\t%s\t%s\n"
                   vl3dTsvText(cut "") vl3dTsvText(lower "") vl3dTsvText(upper "")
@@ -457,7 +398,7 @@ procedure(vl3dEmitSource(out cv)
     viewName = vl3dSafe(cv~>viewName "unknown")
     key = strcat(libName "/" cellName "/" viewName)
     unless(member(key vl3dSourceKeys)
-      unless(vl3dReserveRecord("source")
+      unless(vl3dReserveRecord()
         return(nil)
       )
       vl3dSourceKeys = cons(key vl3dSourceKeys)
@@ -471,101 +412,46 @@ procedure(vl3dEmitSource(out cv)
   )
 )
 
-procedure(vl3dConcatTransform(instXform parentXform)
-  if(parentXform then
-    dbConcatTransform(instXform parentXform)
-  else
-    instXform
-  )
-)
-
-; Native OA vias live in cv~>vias, not cv~>shapes or cv~>instances.
-; Export the generated master figures (cuts AND enclosures), using the via's
-; real origin/orientation and parent net. Never replace a cut array with its
-; enclosing bbox. Keep geometry in its owning module's scope, without adding
-; an artificial hierarchy node per via/cut. All shapes share existing limits.
-procedure(vl3dEmitViaMaster(out master xform ownerCell path netName depth)
-  prog(()
-    when(depth > 16
-      error("VL3D native via master hierarchy exceeds 16 levels")
-    )
-    foreach(shape master~>shapes
-      when(vl3dStopWalk return(nil))
-      vl3dEmitShape(out shape xform ownerCell path netName)
-    )
-    foreach(inst master~>instances
-      when(vl3dStopWalk return(nil))
-      when(inst~>master
-        vl3dEmitViaMaster(out inst~>master
-          vl3dConcatTransform(inst~>transform xform)
-          ownerCell path netName depth + 1)
-      )
-    )
-    foreach(via master~>vias
-      when(vl3dStopWalk return(nil))
-      vl3dEmitNativeVia(out via xform ownerCell path netName depth + 1)
-    )
-  )
-)
-
-procedure(vl3dEmitNativeVia(out via xform ownerCell path inheritedNet depth)
-  let((header master viaXform netName)
+; Native OA vias live in cv~>vias, not in cv~>shapes or cv~>instances. The generated master holds the
+; cuts and the enclosures; never a bounding box instead of a cut array.
+procedure(vl3dEmitNativeVia(out via cv)
+  let((header master)
     header = via~>viaHeader
     master = if(header then header~>master else nil)
     unless(master
-      error("VL3D native via in %s has no readable generated master geometry" path)
+      error("VL3D native via in %s has no readable generated master geometry" cv~>cellName)
     )
-    netName = vl3dSafe(inheritedNet "")
-    when(netName == "" && via~>net
-      netName = vl3dSafe(via~>net~>name "")
+    when(vl3dReserveRecord()
+      fprintf(out "VIA\t%d\t%d\t%d\t%s\t%s\n" vl3dMasterId(master)
+        vl3dDbu(car(via~>origin)) vl3dDbu(cadr(via~>origin)) vl3dSafe(via~>orient "R0")
+        vl3dTsvText(if(via~>net then via~>net~>name else nil) ""))
     )
-    viaXform = vl3dConcatTransform(
-      list(via~>origin via~>orient 1.0) xform)
-    vl3dEmitViaMaster(out master viaXform ownerCell path netName depth)
   )
 )
 
-procedure(vl3dWalkCv(out cv xform depth maxDepth path)
-  prog((inst childXform childPath)
-    when(vl3dStopWalk return(nil))
-    vl3dEmitSource(out cv)
-    when(vl3dStopWalk return(nil))
-    when(depth > vl3dMaxDepthReached
-      vl3dMaxDepthReached = depth
-    )
+procedure(vl3dEmitMaster(out cv id)
+  prog(()
+    unless(vl3dReserveRecord() return(nil))
+    fprintf(out "MASTER\t%d\t%s\t%s\t%s\n" id vl3dTsvText(cv~>libName "unknown")
+      vl3dTsvText(cv~>cellName "unknown") vl3dTsvText(cv~>viewName "unknown"))
     foreach(shape cv~>shapes
       when(vl3dStopWalk return(nil))
-      vl3dEmitShape(out shape xform cv~>cellName path)
+      vl3dEmitShape(out shape)
     )
     foreach(via cv~>vias
       when(vl3dStopWalk return(nil))
-      vl3dEmitNativeVia(out via xform cv~>cellName path "" 0)
+      vl3dEmitNativeVia(out via cv)
     )
-    when(vl3dStopWalk return(nil))
-    vl3dEmitPins(out cv xform path)
-    when(vl3dStopWalk return(nil))
+    vl3dEmitPins(out cv)
     foreach(inst cv~>instances
       when(vl3dStopWalk return(nil))
-      childPath = strcat(path "/" vl3dTsvText(inst~>name "inst"))
-      vl3dEmitInstance(out inst xform childPath)
-      when(vl3dStopWalk return(nil))
-      vl3dEmitConnections(out inst childPath path)
-      when(vl3dStopWalk return(nil))
-      when(inst~>master
-        if(depth < maxDepth then
-          childXform = vl3dConcatTransform(inst~>transform xform)
-          vl3dWalkCv(out inst~>master childXform depth + 1 maxDepth childPath)
-          when(vl3dStopWalk return(nil))
-        else
-          vl3dDepthLimited = t
-        )
-      )
+      vl3dEmitInstance(out inst)
     )
   )
 )
 
-procedure(vl3dExportCell(libName cellName viewName outDir maxDepth)
-  let((cv out path dbu bbox safeLib safeCell safeView techLibName)
+procedure(vl3dExportCell(libName cellName viewName outDir)
+  let((cv out path safeLib safeCell safeView)
     unless(vl3dValidOaName(libName) && vl3dValidOaName(cellName) && vl3dValidOaName(viewName)
       error("VL3D unsafe OA identity")
     )
@@ -582,57 +468,51 @@ procedure(vl3dExportCell(libName cellName viewName outDir maxDepth)
     if(out == nil then
       error("VL3D could not write %s" path)
     )
-    dbu = vl3dSafe(cv~>DBUPerUU 1000)
-    bbox = vl3dBBoxString(cv~>bBox)
-    techLibName = vl3dTechLibraryName(cv)
-    fprintf(out "# vl3d_layout_tsv_v4\n")
-    fprintf(out "SCHEMA\t4\n")
-    fprintf(out "CELL\t%s\t%s\t%s\t%L\t%s\n" safeLib safeCell safeView dbu bbox)
-    fprintf(out "TECH\t%s\n" vl3dTsvText(techLibName ""))
-    vl3dShapeSeen = 0
-    vl3dShapeCount = 0
-    vl3dInstanceCount = 0
-    vl3dPinCount = 0
-    vl3dConnectionCount = 0
+    vl3dDbuPerUu = float(vl3dSafe(cv~>DBUPerUU 1000))
     vl3dRecordCount = 0
+    vl3dMasterCount = 0
+    vl3dMasterIds = makeTable('vl3dMasterIds nil)
+    vl3dMasterQueue = nil
     vl3dSourceKeys = nil
     vl3dViaTechKeys = nil
     vl3dViaDefKeys = nil
     vl3dCategoryLibraries = nil
     vl3dDeviceCategories = makeTable('vl3dDeviceCategories nil)
     vl3dTruncated = nil
-    vl3dDepthLimited = nil
     vl3dStopWalk = nil
-    vl3dMaxDepthReached = 0
-    vl3dWalkCv(out cv nil 0 maxDepth safeCell)
-    fprintf(out "STATUS\t%L\t%L\t%L\t%L\t%L\t%L\t%L\t%L\t%L\t%L\n"
-      vl3dShapeSeen vl3dShapeCount vl3dTruncated vl3dMaxDepthReached
-      maxDepth vl3dDepthLimited vl3dPinCount vl3dConnectionCount
-      vl3dInstanceCount vl3dRecordCount)
-    fprintf(out "ENDCELL\t%s\t%s\t%s\t%L\n" safeLib safeCell safeView vl3dShapeCount)
+    fprintf(out "# vl3d_layout_tsv_v5\n")
+    fprintf(out "SCHEMA\t5\n")
+    fprintf(out "CELL\t%s\t%s\t%s\t%L\t%s\n" safeLib safeCell safeView vl3dDbuPerUu vl3dBBoxString(cv~>bBox))
+    fprintf(out "TECH\t%s\n" vl3dTsvText(vl3dTechLibraryName(cv) ""))
+    vl3dEmitSource(out cv)
+    vl3dMasterId(cv)
+    ; Breadth first: a dump that hits its record limit has the upper levels.
+    let((pending id)
+      id = 0
+      pending = car(vl3dMasterQueue)
+      while(pending && !vl3dStopWalk
+        id = id + 1
+        vl3dEmitMaster(out car(pending) id)
+        pending = cdr(pending)
+      )
+    )
+    fprintf(out "STATUS\t%L\t%L\t%L\n" vl3dTruncated vl3dMasterCount vl3dRecordCount)
+    fprintf(out "ENDCELL\t%s\t%s\t%s\t%L\n" safeLib safeCell safeView vl3dMasterCount)
     close(out)
     dbClose(cv)
-    printf("VL3D wrote %s with %L shapes\n" path vl3dShapeCount)
+    printf("VL3D wrote %s: %L masters, %L records\n" path vl3dMasterCount vl3dRecordCount)
   )
 )
 
 procedure(vl3dMain()
-  let((libName cellCsv viewName outDir maxDepthStr limitStr maxDepth cells)
+  let((libName viewName outDir)
     libName = vl3dEnv("VL3D_LIB" "")
-    cellCsv = vl3dEnv("VL3D_CELLS" "TOP")
     viewName = vl3dEnv("VL3D_VIEW" "layout")
     outDir = vl3dEnv("VL3D_OUT_DIR" ".")
-    maxDepthStr = vl3dEnv("VL3D_MAX_DEPTH" "8")
-    limitStr = vl3dEnv("VL3D_SHAPE_LIMIT" "200000")
-    maxDepth = atoi(maxDepthStr)
-    vl3dShapeLimit = atoi(limitStr)
-    vl3dInstanceLimit = atoi(vl3dEnv("VL3D_INSTANCE_LIMIT" "200000"))
-    vl3dPinLimit = atoi(vl3dEnv("VL3D_PIN_LIMIT" "200000"))
-    vl3dConnectionLimit = atoi(vl3dEnv("VL3D_CONNECTION_LIMIT" "400000"))
     vl3dRecordLimit = atoi(vl3dEnv("VL3D_RECORD_LIMIT" "1000000"))
-    cells = parseString(cellCsv ",")
-    foreach(cellName cells
-      vl3dExportCell(libName cellName viewName outDir maxDepth)
+    vl3dTextCache = makeTable('vl3dTextCache nil)
+    foreach(cellName parseString(vl3dEnv("VL3D_CELLS" "TOP") ",")
+      vl3dExportCell(libName cellName viewName outDir)
     )
     t
   )

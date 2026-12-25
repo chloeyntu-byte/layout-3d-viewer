@@ -30,13 +30,25 @@ MANIFEST_MODE="merge"
 RAW_DIR=""
 RUNTIME_DIR=""
 DATA_DIR="${VL3D_DATA_DIR:-$VL3D_CACHE_ROOT/data}"
-MANIFEST="${VL3D_MANIFEST:-$DATA_DIR/manifest.json}"
+MANIFEST="${VL3D_MANIFEST:-}"
+# Limits that were not chosen by name may be raised when the layout needs it ("low" never is).
+RAISE=""
+if [[ "$RESOURCE_MODE" != low ]]; then
+  [[ -n "${VL3D_MAX_DEPTH:-}" ]] || RAISE="$RAISE,depth"
+  [[ -n "${VL3D_SHAPE_LIMIT:-}" ]] || RAISE="$RAISE,shapes"
+  [[ -n "${VL3D_INSTANCE_LIMIT:-}" ]] || RAISE="$RAISE,instances"
+  [[ -n "${VL3D_PIN_LIMIT:-}" ]] || RAISE="$RAISE,pins"
+  [[ -n "${VL3D_CONNECTION_LIMIT:-}" ]] || RAISE="$RAISE,connections"
+  RAISE="$RAISE,"
+fi
 LOG=""
 CONVERT=1
 PYTHON_BIN="${VL3D_PYTHON_BIN:-}"
 
 if [[ ${EUID:-$(id -u)} -eq 0 ]]; then
-  echo "Refusing to run Virtuoso as root; run this command as the layout owner" >&2
+  echo "VL3D-E2018: Virtuoso is not started as root. Run this command as the owner of the library:" >&2
+  echo "  runuser -u LAYOUT_OWNER -- $0 --lib LIB --cells CELL --cds-lib PATH --data-dir DIR" >&2
+  echo "and open DIR with: vl3d web --data-dir DIR (docs/USAGE.md, \"OA layouts as root\")" >&2
   exit 2
 fi
 
@@ -56,22 +68,27 @@ while [[ $# -gt 0 ]]; do
       ;;
     --max-depth)
       MAX_DEPTH="$2"
+      RAISE="${RAISE/,depth,/,}"
       shift 2
       ;;
     --shape-limit)
       SHAPE_LIMIT="$2"
+      RAISE="${RAISE/,shapes,/,}"
       shift 2
       ;;
     --instance-limit)
       INSTANCE_LIMIT="$2"
+      RAISE="${RAISE/,instances,/,}"
       shift 2
       ;;
     --pin-limit)
       PIN_LIMIT="$2"
+      RAISE="${RAISE/,pins,/,}"
       shift 2
       ;;
     --connection-limit)
       CONNECTION_LIMIT="$2"
+      RAISE="${RAISE/,connections,/,}"
       shift 2
       ;;
     --record-limit)
@@ -110,6 +127,10 @@ while [[ $# -gt 0 ]]; do
       LOG="$2"
       shift 2
       ;;
+    --profile)
+      export VL3D_PDK_PROFILE="$2"
+      shift 2
+      ;;
     --raw-only)
       CONVERT=0
       shift
@@ -122,6 +143,8 @@ while [[ $# -gt 0 ]]; do
 done
 
 TS="$(date +%Y%m%d-%H%M%S)"
+# The manifest belongs to the data directory, wherever that is.
+MANIFEST="${MANIFEST:-$DATA_DIR/manifest.json}"
 RAW_DIR="${RAW_DIR:-$VL3D_STATE_ROOT/exports/raw-$TS}"
 LOG="${LOG:-$VL3D_STATE_ROOT/logs/virtuoso-export-$TS.log}"
 RUNTIME_DIR="${RUNTIME_DIR:-$RAW_DIR/runtime}"
@@ -191,6 +214,21 @@ if [[ ! -r "$CDS_LIB" ]]; then
 fi
 printf 'INCLUDE %s\n' "$CDS_LIB" > "$RUNTIME_DIR/cds.lib"
 
+if [[ "$CONVERT" == 1 ]]; then
+  if [[ -z "$PYTHON_BIN" ]]; then
+    PYTHON_BIN="$(command -v python3 || true)"
+  fi
+  if [[ -z "$PYTHON_BIN" || ! -x "$PYTHON_BIN" ]]; then
+    echo "Python 3 executable not found; set VL3D_PYTHON_BIN" >&2
+    exit 1
+  fi
+  # A profile that cannot be used is found now, not after Virtuoso has run.
+  if ! PYTHONDONTWRITEBYTECODE=1 "$PYTHON_BIN" "$ROOT/tools/pdk_profile.py" --check; then
+    echo "Nothing was exported: correct the layer profile first (docs/LAYER_PROFILES.md)." >&2
+    exit 2
+  fi
+fi
+
 (
   cd "$RUNTIME_DIR"
   if [[ -n "$CADENCE_ENV" ]]; then
@@ -204,35 +242,32 @@ printf 'INCLUDE %s\n' "$CDS_LIB" > "$RUNTIME_DIR/cds.lib"
   export VL3D_CELLS="$CELLS"
   export VL3D_VIEW="$VIEW"
   export VL3D_OUT_DIR="$RAW_DIR"
-  export VL3D_MAX_DEPTH="$MAX_DEPTH"
-  export VL3D_SHAPE_LIMIT="$SHAPE_LIMIT"
-  export VL3D_INSTANCE_LIMIT="$INSTANCE_LIMIT"
-  export VL3D_PIN_LIMIT="$PIN_LIMIT"
-  export VL3D_CONNECTION_LIMIT="$CONNECTION_LIMIT"
   export VL3D_RECORD_LIMIT="$RECORD_LIMIT"
   virtuoso -nograph -nocdsinit -restore "$ROOT/tools/oa_dump.il" -log "$LOG"
 )
 
 if [[ "$CONVERT" == 1 ]]; then
-  if [[ -z "$PYTHON_BIN" ]]; then
-    PYTHON_BIN="$(command -v python3 || true)"
-  fi
-  if [[ -z "$PYTHON_BIN" || ! -x "$PYTHON_BIN" ]]; then
-    echo "Python 3 executable not found; set VL3D_PYTHON_BIN" >&2
-    exit 1
-  fi
+  RAISE="${RAISE#,}"
   (
     unset LD_LIBRARY_PATH LD_PRELOAD LD_AUDIT PYTHONHOME PYTHONPATH
     "$PYTHON_BIN" "$ROOT/tools/convert_layout_tsv.py" \
       --input-dir "$RAW_DIR" \
       --output-dir "$DATA_DIR" \
       --manifest "$MANIFEST" \
-      --manifest-mode "$MANIFEST_MODE"
+      --manifest-mode "$MANIFEST_MODE" \
+      --max-depth "$MAX_DEPTH" \
+      --max-shapes "$SHAPE_LIMIT" \
+      --max-instances "$INSTANCE_LIMIT" \
+      --max-pins "$PIN_LIMIT" \
+      --max-connections "$CONNECTION_LIMIT" \
+      --max-records "$(( 10#$RECORD_LIMIT + 16 ))" \
+      --raise-limits "${RAISE%,}"
   )
 fi
 
 echo "Raw TSV: $RAW_DIR"
 if [[ "$CONVERT" == 1 ]]; then
   echo "JSON:    $DATA_DIR"
+  echo "Manifest: $MANIFEST"
 fi
 echo "Log:     $LOG"

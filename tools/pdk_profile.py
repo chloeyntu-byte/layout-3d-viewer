@@ -1,13 +1,19 @@
 #!/usr/bin/env python3
-"""Load and apply compact VL3D PDK profile v1 files."""
+"""Load and apply compact VL3D PDK profile v1 files.
+
+`python3 pdk_profile.py --check [FILE ...]` validates the profiles an export would use (the given
+files, or those of the VL3D_PDK_PROFILE* variables) and lists every unsupported field with the allowed ones.
+"""
 
 from __future__ import print_function
 
+import difflib
 import hashlib
 import json
 import math
 import os
 import re
+import sys
 
 
 PROFILE_SCHEMA_VERSION = 1
@@ -86,7 +92,7 @@ ELECTRICAL_PROPERTY_KEYS = ("conductivitySPerM", "sheetResistanceOhmSq", "resist
 MAX_FREE_FORM_BYTES = 64 * 1024
 PROPERTY_KEYS = set((
     "kind", "semantic", "routing", "defaultVisible", "metal", "lowerMetal",
-    "upperMetal", "lowerLayer", "upperLayer", "lowerLayers", "stackIndex",
+    "upperMetal", "lowerLayer", "upperLayer", "lowerLayers", "upperLayers", "stackIndex",
     "thicknessUm", "thicknessSource", "zBottomUm", "zTopUm", "approximate",
 ) + ELECTRICAL_PROPERTY_KEYS)
 STREAM_LAYER_KEYS = PROPERTY_KEYS | set(("name", "purpose", "color"))
@@ -159,8 +165,9 @@ def _validate_properties(properties, label):
         if key in properties:
             if not isinstance(properties[key], str) or not properties[key].strip():
                 _fail("E5005", "%s %s must be a non-empty string" % (label, key))
-    if "lowerLayers" in properties:
-        _string_list(properties["lowerLayers"], "%s lowerLayers" % label)
+    for key in ("lowerLayers", "upperLayers"):
+        if key in properties:
+            _string_list(properties[key], "%s %s" % (label, key))
     for key in ("conductivitySPerM", "sheetResistanceOhmSq", "resistancePerCutOhm"):
         if key in properties:
             _number(properties[key], "%s %s" % (label, key), positive=True)
@@ -262,9 +269,55 @@ def profile_stack_metadata(profile):
     return result
 
 
+RULE_KEYS = set(("layers", "prefixes", "suffixes", "purposes", "properties"))
+
+
+def unsupported_fields(data):
+    """[(place, field, allowed fields)] for every field of a profile this version does not know."""
+    found = []
+
+    def look(place, value, allowed):
+        if isinstance(value, dict):
+            found.extend((place, str(key), allowed) for key in sorted(set(value) - allowed, key=str))
+
+    look("the profile", data, ROOT_KEYS)
+    look("match", data.get("match"), MATCH_KEYS)
+    look("preferences", data.get("preferences"), PREFERENCE_KEYS)
+    look("defaults", data.get("defaults"), PROPERTY_KEYS)
+    layers = data.get("streamLayers")
+    for key in sorted(layers, key=str) if isinstance(layers, dict) else ():
+        look("streamLayers.%s" % key, layers[key], STREAM_LAYER_KEYS)
+    rules = data.get("rules")
+    for index, rule in enumerate(rules if isinstance(rules, list) else ()):
+        look("rule %d" % index, rule, RULE_KEYS)
+        if isinstance(rule, dict):
+            look("rule %d properties" % index, rule.get("properties"), PROPERTY_KEYS)
+    return found
+
+
+def _unsupported_message(found, path):
+    """All unsupported fields at once: `field` in place, place, ... with a likely spelling and the allowed names."""
+    grouped = {}
+    for place, field, allowed in found:
+        grouped.setdefault((field, tuple(sorted(allowed))), []).append(place)
+    lines = ["Profile has unsupported fields: %s" % path]
+    allowed_sets = []
+    for (field, allowed), places in sorted(grouped.items()):
+        close = difflib.get_close_matches(field, allowed, 1)
+        lines.append("  %s in %s%s%s" % (field, ", ".join(places[:4]), " and %d more" % (len(places) - 4) if len(places) > 4 else "",
+                                         " (did you mean %s?)" % close[0] if close else ""))
+        if allowed not in allowed_sets:
+            allowed_sets.append(allowed)
+            lines.append("    allowed there: %s" % ", ".join(allowed))
+    return "\n".join(lines)
+
+
 def _validate_profile(data, path):
     if not isinstance(data, dict):
         _fail("E5005", "Profile must contain a JSON object: %s" % path)
+    found = unsupported_fields(data)
+    if found:
+        _fail("E5005", _unsupported_message(found, path))
     unknown = sorted(set(data.keys()) - ROOT_KEYS)
     if unknown:
         _fail("E5005", "Profile has unsupported keys %s: %s" % (", ".join(unknown), path))
@@ -527,6 +580,84 @@ def _apply_rules(profile, info, name, purpose):
         info.update(rule.get("properties", {}))
 
 
+CONDUCTOR_KINDS = ("metal", "poly", "via", "contact")
+HEIGHT_KEYS = ("zBottomUm", "zTopUm", "thicknessUm", "thicknessSource", "approximate")
+
+
+def _stream_layer_entry(profile, name, purpose):
+    """The streamLayers entry that describes an OA layer: same name, and this purpose or a drawing entry."""
+    drawing = None
+    for entry in (profile.get("streamLayers") or {}).values():
+        if isinstance(entry, str):
+            entry = {"name": entry}
+        if not isinstance(entry, dict) or _normalized_name(entry.get("name")) != name:
+            continue
+        if entry.get("purpose") and _normalized_purpose(entry["purpose"]) == purpose:
+            return entry
+        if drawing is None and _normalized_purpose(entry.get("purpose")) == "drawing":
+            drawing = entry
+    return drawing
+
+
+def _apply_stream_layer(profile, info, name, purpose):
+    """A layer is described once: what a streamLayers entry says also holds for the OA layer of that name."""
+    entry = _stream_layer_entry(profile, name, purpose)
+    if not entry:
+        return
+    known = info.get("kind") if info.get("semantic") != "unknown" else None
+    # "metal" says no more than the kind does; the name already gave "metal-3".
+    plain = known is not None and entry.get("kind", known) == known and entry.get("semantic") == known
+    info.update((key, entry[key]) for key in entry if key in PROPERTY_KEYS and key not in ELECTRICAL_PROPERTY_KEYS
+                and not (plain and key == "semantic"))
+    if "kind" in entry:
+        if "semantic" not in entry and entry["kind"] != known:
+            info["semantic"] = entry["kind"]
+        if "routing" not in entry:
+            info["routing"] = entry["kind"] in CONDUCTOR_KINDS
+        if "defaultVisible" not in entry:
+            info["defaultVisible"] = info["routing"]
+    if entry.get("zBottomUm") is not None and entry.get("zTopUm") is not None:
+        info["approximate"] = entry.get("approximate", False)
+        info["thicknessSource"] = entry.get("thicknessSource", "profile")
+        info["thicknessUm"] = entry.get("thicknessUm", round(float(entry["zTopUm"]) - float(entry["zBottomUm"]), 9))
+
+
+def _apply_profile(profile, info, name, purpose):
+    """streamLayers first, then the rules of the same profile; heights of the two are never mixed."""
+    info.update(profile.get("defaults", {}))
+    _apply_auxiliary(profile, info, name)
+    _apply_stream_layer(profile, info, name, purpose)
+    rules = {}
+    _apply_rules(profile, rules, name, purpose)
+    if any(key in rules for key in ("zBottomUm", "zTopUm", "thicknessUm")):
+        for key in ("zBottomUm", "zTopUm"):
+            info.pop(key, None)
+        # Heights that are written down are data; a thickness alone leaves the position open.
+        stated = rules.get("zBottomUm") is not None and rules.get("zTopUm") is not None
+        info["approximate"] = not stated
+        if stated:
+            info["thicknessSource"] = "profile"
+            info["thicknessUm"] = round(float(rules["zTopUm"]) - float(rules["zBottomUm"]), 9)
+    info.update(rules)
+    _apply_stream_layer_electrical(profile, info, name)
+
+
+def profile_layers_missing(profile, technology_layers):
+    """Conductor layers a profile gives heights for that a technology has no layer of that name for."""
+    names = set(_normalized_name(name) for name in technology_layers)
+    described = {}
+    for entry in (profile.get("streamLayers") or {}).values():
+        if isinstance(entry, dict) and entry.get("kind") in CONDUCTOR_KINDS and any(entry.get(key) is not None for key in HEIGHT_KEYS[:3]):
+            described[_normalized_name(entry.get("name"))] = entry.get("name")
+    for rule in profile.get("rules", []):
+        if rule.get("properties", {}).get("kind") in CONDUCTOR_KINDS and any(key in rule["properties"] for key in HEIGHT_KEYS[:3]):
+            # A rule may list several spellings of one layer; one that exists is enough.
+            spellings = [item for item in rule.get("layers", [])]
+            if spellings and not any(_normalized_name(item) in names for item in spellings):
+                described[_normalized_name(spellings[0])] = spellings[0]
+    return sorted(str(label) for name, label in described.items() if name and name not in names)
+
+
 def _apply_stream_layer_electrical(profile, info, name):
     """Electrical values declared on a streamLayers entry also apply to the same-named OA layer."""
     for entry in (profile.get("streamLayers") or {}).values():
@@ -590,9 +721,6 @@ def _apply_technology_layer(info, evidence):
             info["metal"] = ordinal
 
 
-CONDUCTOR_KINDS = ("metal", "poly", "via", "contact")
-
-
 def conductor_stack_accuracy(layers):
     """(accuracy, names of approximate layers) judged on the classified conductors only.
 
@@ -637,10 +765,7 @@ def classify_layer(registry, selected_profile, layer, purpose=None, technology_l
             "thicknessSource": "generic-fallback", "approximate": True,
         })
     if selected_profile["id"] != "generic":
-        info.update(selected_profile.get("defaults", {}))
-        _apply_auxiliary(selected_profile, info, name)
-        _apply_rules(selected_profile, info, name, normalized_purpose)
-        _apply_stream_layer_electrical(selected_profile, info, name)
+        _apply_profile(selected_profile, info, name, normalized_purpose)
     _apply_technology_layer(info, technology_layer)
     if is_hard_non_conductive_layer_name(name):
         if info.get("kind") in ("metal", "poly", "via", "contact"):
@@ -662,3 +787,33 @@ def profile_preferences(registry, selected_profile):
     result.update(dict((key, list(value))
                        for key, value in selected_profile.get("preferences", {}).items()))
     return result
+
+
+def main(arguments):
+    """Check profiles before anything slow starts. Exit status 0: usable, 2: not."""
+    files = [item for item in arguments if item != "--check"]
+    directories = []
+    if not files:
+        directories = [item for item in os.environ.get("VL3D_PDK_PROFILE_DIRS", "").split(os.pathsep) if item]
+        directories += [item for item in (os.environ.get("VL3D_PDK_PROFILE_DIR"),) if item]
+        files = [item for item in (os.environ.get("VL3D_PDK_PROFILE"),) if item]
+    problems = []
+    checked = []
+    for path in files:
+        try:
+            checked.append(_load_profile(os.path.abspath(os.path.expanduser(path)), "check", 0)["id"])
+        except ProfileError as error:
+            problems.append(str(error))
+    try:
+        load_registry(directories)
+    except ProfileError as error:
+        problems.append(str(error))
+    for problem in problems:
+        print("VL3D-%s" % re.sub(r"^(E[0-9]{4}) ", r"\1: ", problem), file=sys.stderr)
+    if not problems and checked:
+        print("Profile %s is valid" % ", ".join(checked))
+    return 2 if problems else 0
+
+
+if __name__ == "__main__":
+    sys.exit(main(sys.argv[1:]))

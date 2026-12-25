@@ -557,6 +557,8 @@ export function pipelineFingerprint(root, policy = OA_EXPORT_POLICY, pdkProfiles
     'tools/pdk_profile.py',
     'tools/trace_rules.py',
     'tools/technology_layers.py',
+    'tools/layout_hierarchy.py',
+    'tools/json_files.py',
     ...profileFingerprintPaths(root),
   ];
   for (const relativePath of pipelinePaths) {
