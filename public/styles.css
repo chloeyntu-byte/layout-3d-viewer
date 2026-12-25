@@ -1926,3 +1926,6 @@ body[data-vl3d-style="studio"] .tech-panel { box-shadow: none; }
 .tech-heights { display: flex; align-items: center; justify-content: space-between; gap: 14px; }
 .tech-heights p { margin: 0; }
 .tech-heights .vl3d-kit-btn { flex: none; }
+
+/* The active mode's panel: the same heading for every plugin. */
+.inspector-mode-slot > details > summary { padding: 2px 0 6px; color: var(--text); font-size: 13px; font-weight: 700; }

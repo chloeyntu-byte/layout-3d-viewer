@@ -14,7 +14,7 @@ import {
   buildZMap, electricalProperties, normalizedDielectrics, normalizedSubstrate, yToZ, zToY,
 } from './extension-stack.js';
 import { terminalsForConductor, validateExcitation } from './extension-excitation.js';
-import { createDock, createModeSwitcher, openExcitationDialog } from './extension-modes-ui.js';
+import { createDock, createModeSwitcher, modeLabel, openExcitationDialog } from './extension-modes-ui.js';
 import { combineOpacity, createArrows, createPointCloud } from './extension-primitives.js';
 import { createKit } from './kit/index.js';
 import { createLegacyPassives } from './passives-legacy.js';
@@ -1805,6 +1805,14 @@ function modeAvailability(entry) {
   return { available: true };
 }
 
+const pluginName = (entry) => (lazyExtensions.get(entry.extension) || extensions.get(entry.extension))?.descriptor?.name || entry.extension;
+// Every mode's panel and dock is headed the same way: "RCprobe · Parasitics".
+function modeHeading(entry) {
+  const plugin = pluginName(entry);
+  const label = modeLabel({ ...entry, shortLabel: '', plugin });
+  return plugin && plugin !== label ? `${plugin} · ${label}` : label;
+}
+
 function modeList() {
   // Modes of one plugin stay together; plugins follow the order of their first mode.
   const rank = new Map();
@@ -1817,7 +1825,7 @@ function modeList() {
       return {
         id: entry.id, title: entry.title, ...(entry.shortLabel ? { shortLabel: entry.shortLabel } : {}), description: entry.description, available: availability.available,
         ...(availability.reason ? { reason: availability.reason } : {}), active: activeMode?.id === entry.id, extension: entry.extension,
-        plugin: (lazyExtensions.get(entry.extension) || extensions.get(entry.extension))?.descriptor?.name || entry.extension,
+        plugin: pluginName(entry),
       };
     });
 }
@@ -1929,7 +1937,7 @@ function openDock(activation, options = {}) {
   if (!viewport) return null;
   const existing = activation.docks.find((dock) => !dock.removed);
   if (existing) { if (options.title) existing.setTitle(options.title); return existing.body; }
-  const dock = createDock({ viewport, title: options.title || activation.entry.title, position: options.position, size: options.size });
+  const dock = createDock({ viewport, title: options.title || modeHeading(activation.entry), position: options.position, size: options.size });
   dock.element.dataset.mode = activation.id;
   activation.docks.push(dock);
   return dock.body;
@@ -1958,7 +1966,7 @@ function activateMode(id, params = {}) {
       tracked: { opacity: new Set(), groups: new Set(), labels: new Set(), legends: new Set(), panels: new Set(), toolbar: new Set(), actions: new Set(), unsubscribe: new Set() },
     };
     activeMode = activation;
-    const panel = hasDocument ? createPanel(entry.extension, { id: `mode-${entry.id}`, title: entry.title, location: 'inspector', order: 5, open: true }) : null;
+    const panel = hasDocument ? createPanel(entry.extension, { id: `mode-${entry.id}`, title: modeHeading(entry), location: 'inspector', order: 5, open: true }) : null;
     if (panel) {
       const section = panel.closest('details');
       section?.setAttribute('data-mode', entry.id);

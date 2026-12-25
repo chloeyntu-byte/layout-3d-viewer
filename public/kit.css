@@ -91,6 +91,7 @@ body.light-theme .vl3d-kit-badge.is-warn { color: color-mix(in srgb, var(--warn)
 .vl3d-dock-body > .vl3d-kit-table:only-child { height: 100%; }
 
 @container (max-width: 900px) { .vl3d-kit-table-bar .vl3d-kit-btn.is-menu { min-width: 28px; padding: 0 6px; } .vl3d-kit-table-bar .is-menu > span:last-child { display: none; } .vl3d-kit-find { flex-basis: 200px; } }
+@container (max-width: 520px) { .vl3d-kit-inline > span:first-child { display: none; } .vl3d-kit-find { flex: 1 1 110px; min-width: 110px; } }
 @container (max-width: 400px) { .vl3d-kit-table-bar { gap: 4px; } .vl3d-kit-find { flex: 1 1 96px; min-width: 96px; } .vl3d-kit-table-bar .vl3d-kit-spring { display: none; } }
 
 /* ---- form ---- */
@@ -107,10 +108,10 @@ body.light-theme .vl3d-kit-badge.is-warn { color: color-mix(in srgb, var(--warn)
 .vl3d-kit-field.is-buttons { display: flex; flex-wrap: wrap; gap: 6px; }
 .vl3d-kit-field > select, .vl3d-kit-text { width: 100%; min-width: 0; }
 .vl3d-kit-text { min-height: 28px; padding: 0 8px; font-size: 12px; }
-.vl3d-kit-number { display: grid; grid-template-columns: minmax(0, 1fr) auto; align-items: center; gap: 0 6px; }
+.vl3d-kit-number { display: grid; grid-template-columns: minmax(0, 1fr) auto; align-items: center; }
 .vl3d-kit-number input[type="text"] { width: 100%; min-width: 0; min-height: 28px; padding: 0 8px; font-size: 12px; font-variant-numeric: tabular-nums; text-align: right; }
 .vl3d-kit-number input[aria-invalid="true"] { border-color: var(--danger); }
-.vl3d-kit-number-unit { min-width: 2.4em; color: var(--muted); font-size: 11px; }
+.vl3d-kit-number-unit { min-width: 2.4em; margin-left: 6px; color: var(--muted); font-size: 11px; }
 .vl3d-kit-problem { grid-column: 1 / -1; color: var(--danger); font-size: 11px; line-height: 1.5; }
 .vl3d-kit-range { display: grid; grid-template-columns: minmax(0, 1fr) minmax(4.6em, auto); align-items: center; gap: 8px; }
 .vl3d-kit-range input { width: 100%; min-width: 0; }

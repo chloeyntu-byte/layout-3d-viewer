@@ -66,6 +66,7 @@ try {
   for (const [mode, label] of [[null, 'Analysis: Off'], ['two-a', 'Parasitics tool · Parasitics'], ['two-b', 'Parasitics tool · Coupling'], ['one-a', 'Current tool']]) {
     await page.evaluate((id) => (id ? window.VL3D.modes.activate(id) : window.VL3D.modes.deactivate()), mode);
     assert.equal(await button.textContent(), label);
+    if (mode) assert.equal(await page.locator('#inspectorModeSlot summary').textContent(), { 'two-a': 'Parasitics tool · Parasitics', 'two-b': 'Parasitics tool · Coupling neighbours of the selected net', 'one-a': 'Current tool · Current density & reliability of every net' }[mode], 'the panel names the plugin and the mode');
     for (const width of [1280, 1440, 1700, 1920]) {
       await page.setViewportSize({ width, height: 800 });
       const bar = await toolbarRows(page);

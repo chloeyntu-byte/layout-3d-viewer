@@ -447,7 +447,7 @@ handle.remove()
   (`#vl3dModeButton`, a menu of radio items grouped by plugin, with availability and the reason when unavailable,
   Off first, arrow keys / Enter / Escape) and *Excitation…* (`#vl3dExcitationButton`). With the local server the menu ends
   with *Manage plugins…* and is there even without modes; in a static deployment without modes neither control exists.
-* **`ctx`.** `panel` is an inspector section (`data-mode="<id>"`); `dock()` creates a dock under or right
+* **`ctx`.** `panel` is an inspector section (`data-mode="<id>"`) headed *Plugin · mode title*, as is a dock without a `title`; `dock()` creates a dock under or right
   of the 3D view (`.vl3d-dock`, `data-mode`), resizable with the mouse or the arrow keys on its edge; the 3D
   viewport shrinks by the dock size, so the renderer resizes, and returns to full size when the dock
   closes. The dock's × closes only the dock. `params` come from `activate(id, params)` or the URL;
