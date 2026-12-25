@@ -66,6 +66,37 @@ JSON 必须已归一化为微米。遇到 nm/dbu 等单位提示时，按 [Layou
 **View options → When the file changes** 可选 **Reload**（默认）、**Tell me**（只提示 `file changed — reload`，点击才重载）、
 **Do not look**（完全不查看）。状态栏的按钮随时可以手动重载。
 
+重载只读入和处理变化的图形；插件会收到变化的图形清单（[EXTENSION_API.md](EXTENSION_API.md#what-changed-in-a-reload)），
+只重算受影响的部分。
+
+### 从命令行导出 OA 版图
+
+```
+tools/export_layouts.sh --lib LIB --cells CELL --cds-lib /project/cds.lib --cadence-env /project/env.sh \
+  --profile my-process.json --data-dir /project/vl3d-data
+vl3d web --data-dir /project/vl3d-data
+```
+
+- 不写 `--data-dir` 时用 `~/.cache/vl3d/data`，即 `vl3d web` 的默认目录。manifest 总是写在数据目录里；数据目录里的 cell
+  会列在首页、cell 下拉框和 **Load** 窗口。
+- 重复同一条命令即可更新，打开着的页面会自动重载。
+- 层次深度和图形数的限值按资源档（`VL3D_RESOURCE_MODE`，默认 `balanced`）；版图超出时自动放宽到 `large` 档并提示。用
+  `--max-depth` 等选项明确指定的限值不会放宽，缺了哪几层、多少图形会写在导出结果和状态栏里。
+- 启动 Virtuoso 之前先检查 profile；字段写错时立即报错并列出允许的字段。
+
+### OA layouts as root
+
+Virtuoso 不以 root 身份启动，所以以 root 运行的查看器不打开 OA 库（`VL3D-E3011`），其余功能照常。两种替代做法：
+
+1. 整个查看器用普通用户启动：`runuser -u OWNER -- vl3d web`。
+2. 用普通用户导出，root 只查看：`runuser -u OWNER -- tools/export_layouts.sh … --data-dir DIR`，然后在 **Load** 里选
+   **Local file path**，填 `DIR` 里的 `.json`。重新导出后页面同样会自动更新。
+
+### 同名的版图
+
+用 **Local file path** 导入的文件与数据目录里已有的 cell 同名、但不是同一个文件时，两者并存：后来的以文件名区分，例如
+`TOP · edited.json`，各自跟随自己的文件重载。再次导入同一个文件会更新它自己；文件没有变化时直接打开，不重新导入。
+
 ## 层级和 pin
 
 左侧层级树按实际实例路径区分模块，同一个 master 的不同实例可以分别选中。

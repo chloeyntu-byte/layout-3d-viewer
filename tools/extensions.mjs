@@ -486,7 +486,9 @@ export class ExtensionRegistry {
     const checks = [];
     const add = (id, level, message, hint) => checks.push({ id, level, message, ...(hint ? { hint } : {}) });
     for (const directory of this.plugins?.directories() || []) {
-      if (!directory.exists) add('', directory.default ? 'ok' : 'warning', `Plugin directory ${directory.path} does not exist`, directory.default ? 'Create it to install plugins there.' : `Named by ${directory.source}.`);
+      if (directory.exists) continue;
+      if (directory.default) checks.push({ id: '', level: 'ok', optional: true, message: `Not used: the plugin folder ${directory.path} has not been created`, hint: 'Create it to install plugins there.' });
+      else add('', 'warning', `Plugin directory ${directory.path} does not exist`, `Named by ${directory.source}.`);
     }
     for (const entry of this.rejected) add('', 'error', `${entry.path || entry.source}: ${entry.message}`, 'Fix the manifest field or path, then rescan.');
     for (const entry of this.shadowed) add(entry.id, 'warning', `${entry.path} is not used: ${entry.by} has the same id and comes first`);

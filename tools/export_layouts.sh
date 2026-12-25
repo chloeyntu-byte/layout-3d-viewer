@@ -46,9 +46,9 @@ CONVERT=1
 PYTHON_BIN="${VL3D_PYTHON_BIN:-}"
 
 if [[ ${EUID:-$(id -u)} -eq 0 ]]; then
-  echo "VL3D-E2018: Virtuoso is not started as root. Run this command as the owner of the library:" >&2
+  echo "VL3D-E3011: Virtuoso is not started as root. Run this command as the owner of the library:" >&2
   echo "  runuser -u LAYOUT_OWNER -- $0 --lib LIB --cells CELL --cds-lib PATH --data-dir DIR" >&2
-  echo "and open DIR with: vl3d web --data-dir DIR (docs/USAGE.md, \"OA layouts as root\")" >&2
+  echo "and open the JSON file in DIR with Load, Local file path (docs/USAGE.md, \"OA layouts as root\")" >&2
   exit 2
 fi
 

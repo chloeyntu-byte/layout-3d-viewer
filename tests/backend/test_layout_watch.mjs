@@ -5,7 +5,8 @@ import { mkdirSync, mkdtempSync, readFileSync, renameSync, rmSync, statSync, uti
 import { tmpdir } from 'node:os';
 import { dirname, join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { LayoutWatch, SETTLE_MS } from '../../tools/layout_watch.mjs';
+import { gzipSync } from 'node:zlib';
+import { LayoutWatch, SETTLE_COMPLETE_MS, SETTLE_MS, looksComplete } from '../../tools/layout_watch.mjs';
 
 const root = resolve(dirname(fileURLToPath(import.meta.url)), '../..');
 const work = mkdtempSync(join(tmpdir(), 'vl3d-watch-'));
@@ -26,7 +27,13 @@ try {
   assert.notEqual(half.revision, first.revision); assert.equal(half.stable, false, 'just written');
   now += SETTLE_MS - 100; writeFileSync(json, '{"cell":"A"}');
   assert.equal((await watch.state('L/A/layout')).stable, false, 'still growing');
+  now += SETTLE_COMPLETE_MS; assert.equal((await watch.state('L/A/layout')).stable, true, 'a file with its end is settled soon');
+  writeFileSync(json, '{"cell":"A",'); await watch.state('L/A/layout'); now += SETTLE_COMPLETE_MS;
+  assert.equal((await watch.state('L/A/layout')).stable, false, 'one without waits'); writeFileSync(json, '{"cell":"A"}'); await watch.state('L/A/layout');
   now += SETTLE_MS; assert.equal((await watch.state('L/A/layout')).stable, true, 'settled');
+  // a sidecar that belongs to another JSON is still being replaced
+  assert.equal(looksComplete(json), true); writeFileSync(`${json}.gz`, gzipSync('{"cell":"AB"}')); assert.equal(looksComplete(json), false);
+  writeFileSync(`${json}.gz`, gzipSync('{"cell":"A"}')); assert.equal(looksComplete(json), true); rmSync(`${json}.gz`);
   // stream import: the input files count, and are remembered over a restart
   const { fileState } = await import('../../tools/layout_watch.mjs');
   watch.remember('L/A/layout', { path: gds }, [gds], fileState([gds]).signature);
@@ -76,6 +83,55 @@ try {
     assert.equal(operation.result.entry.shapeCount, layout.shapes.length - 1);
     const after = (await call(`/api/layouts/watch?key=${key}`)).body;
     assert.equal(after.sourceChanged, false); assert.notEqual(after.revision, fresh.revision);
+
+    // ---- the same request again, and files that share a name ----
+    const manifest = () => JSON.parse(readFileSync(join(data, 'manifest.json'), 'utf8')).cells;
+    const keys = () => manifest().map((entry) => `${entry.library}/${entry.cell}/${entry.view}${entry.variant ? `#${entry.variant}` : ''}`);
+    const plainKey = decodeURIComponent(key);
+    const repeated = await call('/api/streams/import', { path: source });
+    assert.equal(repeated.body.cached, true, 'nothing changed: not imported again'); assert.deepEqual(repeated.body.entry, operation.result.entry);
+    assert.equal((await call('/api/streams/import', { path: source, force: true })).body.cached, false);
+    assert.deepEqual(keys(), [plainKey], 'the same file takes its own place');
+    mkdirSync(join(work, 'copy'));
+    const edited = { ...layout, shapes: layout.shapes.slice(2), shapeCount: layout.shapes.length - 2 };
+    for (const name of ['mine.json', 'copy/mine.json', 'other name.json']) if (name !== 'mine.json') writeFileSync(join(work, name), JSON.stringify(edited));
+    const second = await call('/api/streams/import', { path: join(work, 'copy/mine.json') }), third = await call('/api/streams/import', { path: join(work, 'other name.json') });
+    assert.equal(second.body.entry.variant, 'mine.json'); assert.equal(third.body.entry.variant, 'other_name.json');
+    assert.deepEqual(keys(), [plainKey, `${plainKey}#mine.json`, `${plainKey}#other_name.json`], 'another file does not take the place of the first');
+    assert.equal(new Set(manifest().map((entry) => entry.path)).size, 3);
+    assert.equal(manifest()[0].shapeCount, layout.shapes.length - 1); assert.equal(manifest()[1].shapeCount, layout.shapes.length - 2);
+    assert.ok(!JSON.stringify(manifest()).includes(work), 'no paths in the manifest');
+    const sourceOf = async (name) => (await call(`/api/layouts/source?key=${encodeURIComponent(name)}`)).body.path;
+    assert.notEqual(await sourceOf(plainKey), await sourceOf(`${plainKey}#mine.json`));
+    // every one follows its own file
+    writeFileSync(join(work, 'copy/mine.json'), JSON.stringify(layout));
+    assert.equal((await call(`/api/layouts/watch?key=${encodeURIComponent(`${plainKey}#mine.json`)}`)).body.sourceChanged, true);
+    assert.equal((await call(`/api/layouts/watch?key=${key}`)).body.sourceChanged, false);
+    // a file the viewer already serves, by its .json or its .json.gz, is opened and not copied
+    const exported = { ...layout, cell: 'EXPORTED' };
+    writeFileSync(join(data, 'exported.json'), JSON.stringify(exported)); writeFileSync(join(data, 'exported.json.gz'), gzipSync(JSON.stringify(exported)));
+    writeFileSync(join(data, 'manifest.json'), JSON.stringify({ schemaVersion: 2, cells: [...manifest(), { library: exported.library, cell: 'EXPORTED', view: exported.view, path: 'data/exported.json', shapeCount: exported.shapes.length }] }));
+    for (const name of ['exported.json', 'exported.json.gz']) {
+      const opened2 = await call('/api/streams/import', { path: join(data, name) });
+      assert.equal(opened2.body.cached, true, name); assert.equal(opened2.body.entry.path, 'data/exported.json');
+    }
+    assert.equal(manifest().length, 4);
+    // an export of that name imported from elsewhere: next to it
+    writeFileSync(join(work, 'exported.json'), JSON.stringify(exported));
+    assert.equal((await call('/api/streams/import', { path: join(work, 'exported.json') })).body.entry.variant, 'exported.json');
+    // the server answers while a layout is imported
+    const large = { ...layout, cell: 'LARGE', shapes: Array.from({ length: 60000 }, (_, id) => ({ ...layout.shapes[0], id })), shapeCount: 60000 };
+    writeFileSync(join(work, 'large.json'), JSON.stringify(large));
+    const running = await fetch(`http://127.0.0.1:${port}/api/streams/import`, { method: 'POST', headers: { 'content-type': 'application/json', prefer: 'respond-async' }, body: JSON.stringify({ path: join(work, 'large.json') }) }).then((response) => response.json());
+    const messages = new Set(); let slowest = 0, state = running;
+    while (state.state === 'running') {
+      const asked = performance.now(); state = (await call(`/api/operations/${running.operationId}`)).body; slowest = Math.max(slowest, performance.now() - asked);
+      if (state.progress) messages.add(state.progress.message);
+      await new Promise((done) => setTimeout(done, 5));
+    }
+    assert.equal(state.state, 'succeeded', JSON.stringify(state)); assert.equal(state.result.entry.shapeCount, 60000);
+    assert.ok([...messages].some((message) => /large\.json/.test(message)) && messages.has('Checking the imported layout'), [...messages].join(', '));
+    console.log(`  slowest answer during an import of 60000 shapes: ${Math.round(slowest)} ms`);
   } finally { server.kill(); }
   console.log('layout watch passed');
 } finally { rmSync(work, { recursive: true, force: true }); }

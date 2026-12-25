@@ -318,6 +318,12 @@ Configuration priority is: command line -> `VL3D_*` environment -> user XDG conf
 - **Cause:** Library, cell, or view names contain unsupported characters.
 - **Recommended action:** Select an OA-valid identity and avoid passing filesystem paths as cell names.
 
+### VL3D-E3011 (E3011) - OA export is not run as root
+
+- **Severity:** error
+- **Cause:** The viewer or the export command runs as root, and Virtuoso is never started with root rights.
+- **Recommended action:** Start `vl3d web` as the owner of the library; or export with that account (tools/export_layouts.sh --data-dir DIR) and open the JSON file from DIR with Load, Local file path (docs/USAGE.md, "OA layouts as root").
+
 ## VL3D-E4xxx - Conversion
 
 ### VL3D-E4001 (E4001) - Layout TSV schema is unsupported
@@ -386,7 +392,7 @@ Configuration priority is: command line -> `VL3D_*` environment -> user XDG conf
 
 - **Severity:** error
 - **Cause:** The selected profile has an unsupported schema, duplicate mapping, or invalid numeric stack value.
-- **Recommended action:** Validate against the profile schema and correct the first reported field.
+- **Recommended action:** Correct the reported fields; `python3 tools/pdk_profile.py --check FILE` checks a profile without an export (docs/LAYER_PROFILES.md).
 
 ### VL3D-E5006 (E5006) - Layer map conflicts with PDK metadata
 
@@ -503,8 +509,8 @@ Configuration priority is: command line -> `VL3D_*` environment -> user XDG conf
 ### VL3D-E7006 (E7006) - Cache ownership is unsafe
 
 - **Severity:** error
-- **Cause:** Runtime files are owned by another account or are writable by untrusted users.
-- **Recommended action:** Correct ownership and use private XDG directories with 0700/0600 permissions.
+- **Cause:** Runtime files are owned by another account, or other accounts have access to them.
+- **Recommended action:** Apply the command shown with each path: directories need mode 0700 and files 0600, owned by the account that runs VL3D.
 
 ## VL3D-E8xxx - Frontend and interaction
 

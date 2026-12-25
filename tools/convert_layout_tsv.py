@@ -1287,6 +1287,9 @@ def convert_tsv(path, output_dir, limits, expected_identity=None, profile_regist
         ),
         "exportStatus": export_status,
     })
+    if export_status.get("message"):
+        # Shown in the status line of the viewer.
+        cell["warnings"] = [{"code": "export-limit", "severity": "warning", "message": "VL3D-E4004: " + export_status["message"]}]
 
     safe_name = "%s@%s@%s.json" % (cell["library"], cell["cell"], cell["view"])
     output_path = os.path.join(output_dir, safe_name)
@@ -1468,10 +1471,11 @@ def run():
                     previous = json.load(handle)
                 merged = {}
                 for entry in previous.get("cells", []):
-                    key = (entry.get("library"), entry.get("cell"), entry.get("view"))
+                    # An imported file of the same name is an entry of its own ("variant").
+                    key = (entry.get("library"), entry.get("cell"), entry.get("view"), entry.get("variant"))
                     merged[key] = entry
                 for entry in cells:
-                    key = (entry.get("library"), entry.get("cell"), entry.get("view"))
+                    key = (entry.get("library"), entry.get("cell"), entry.get("view"), None)
                     merged[key] = entry
                 cells = list(merged.values())
             except (IOError, OSError, ValueError, TypeError):
@@ -1480,7 +1484,7 @@ def run():
         manifest = {
             "schemaVersion": 2,
             "generatedAt": datetime.datetime.utcnow().isoformat() + "Z",
-            "cells": sorted(cells, key=lambda item: (item["library"], item["cell"], item["view"])),
+            "cells": sorted(cells, key=lambda item: (item["library"], item["cell"], item["view"], item.get("variant") or "")),
         }
         write_json_and_gzip(args.manifest, manifest)
     print("Converted %d layout JSON file(s)" % len(input_names))

@@ -218,7 +218,7 @@ export function parseCli(argv = process.argv.slice(2)) {
     ['--python', 'python'], ['--browser', 'browser'], ['--picker', 'picker'], ['--xprop', 'xprop'],
     ['--klayout', 'klayout'], ['--virtuoso', 'virtuoso'], ['--cds-lib', 'cdsLib'],
     ['--cadence-env', 'cadenceEnv'], ['--license', 'license'], ['--library', 'libraryPath'],
-    ['--native-python', 'nativePython'], ['--venv', 'nativeVenv'], ['--wheelhouse', 'wheelhouse'],
+    ['--data-dir', 'dataDir'], ['--native-python', 'nativePython'], ['--venv', 'nativeVenv'], ['--wheelhouse', 'wheelhouse'],
   ]);
   for (; index < argv.length; index += 1) {
     const arg = argv[index];
@@ -716,7 +716,7 @@ export function auditRuntimeCache(dataDirectory) {
         if (![entry.library, entry.cell, view].every((value) => CACHE_IDENTITY.test(String(value || '')))) {
           throw new Error('entry has an invalid library/cell/view identity');
         }
-        const identity = `${entry.library}/${entry.cell}/${view}`;
+        const identity = `${entry.library}/${entry.cell}/${view}${entry.variant ? `#${entry.variant}` : ''}`;
         if (identities.has(identity)) throw new Error(`duplicate identity ${identity}`);
         identities.add(identity);
         if (!CACHE_ASSET_PATH.test(String(entry.path || ''))) throw new Error(`invalid asset path ${entry.path || '<missing>'}`);
@@ -809,6 +809,8 @@ function sanitizeEffective(effective) {
   };
 }
 
+const runsAsRoot = () => process.getuid?.() === 0;
+
 export async function resolveConfiguration(cli, options = {}) {
   const env = options.env || process.env;
   const home = env.HOME || homedir();
@@ -827,6 +829,9 @@ export async function resolveConfiguration(cli, options = {}) {
       && resolve(projectPath) !== resolve(xdg.configFile)) {
     configCandidates.push(readConfiguration(projectPath, 'project-config', issues));
   }
+  // The directory with the exported layouts, the same way for the checks and for the server.
+  const dataChoice = chosenValue('dataDir', cli, env, configCandidates, ['VL3D_DATA_DIR']);
+  if (asString(dataChoice.value)) xdg.dataDir = absolutePath(dataChoice.value, dataChoice.source === 'command-line' ? invocationCwd : initialRoot, home);
   const rootChoice = chosenValue('root', cli, env, configCandidates, ['VL3D_ROOT']);
   const root = absolutePath(rootChoice.value || initialRoot, initialRoot, home);
   const enableChoice = chosenValue('enableOa', cli, env, configCandidates, ['VL3D_ENABLE_OA']);
@@ -1399,6 +1404,41 @@ async function launchNative(report, cli) {
   }
 }
 
+const octal = (mode) => `0${(mode & 0o777).toString(8).padStart(3, '0')}`;
+const quoted = (path) => (/^[A-Za-z0-9_@%+=:,./-]+$/.test(path) ? path : `'${String(path).replaceAll("'", "'\\''")}'`);
+
+/** An issue in words: what exactly is wrong (which path, port, value) and what to do about it. */
+export function issueLines(issue) {
+  const details = issue.details || {};
+  const lines = [];
+  let remedy = issue.remedy;
+  if (details.path && details.problem) {
+    const facts = [details.mode !== undefined ? `mode ${octal(details.mode)}` : '', details.uid !== undefined ? `owner uid ${details.uid}, expected ${details.expectedUid}` : ''].filter(Boolean);
+    lines.push(`${details.path}: ${details.problem}${facts.length ? ` (${facts.join(', ')})` : ''}`);
+    if (details.expectedMode !== undefined) remedy = `chmod ${octal(details.expectedMode).slice(1)} ${quoted(details.path)}`;
+    else if (details.expectedUid !== undefined) remedy = `chown -R ${details.expectedUid} ${quoted(details.path)}   (or use another directory: VL3D_CACHE_DIR, VL3D_DATA_DIR)`;
+  } else {
+    const place = details.path || details.host && `${details.host}:${details.port}` || details.field && `${details.field} = ${JSON.stringify(details.value ?? null)}` || '';
+    const text = [place, details.message].filter(Boolean).join(': ');
+    if (text) lines.push(text);
+    else if (Object.keys(details).length) lines.push(Object.entries(details).map(([key, value]) => `${key}: ${typeof value === 'object' ? JSON.stringify(value) : value}`).join(', '));
+  }
+  return [...lines.map((line) => `  ${line}`), `  Fix: ${remedy}`];
+}
+
+const issueText = (issue) => `${issue.code} ${issue.severity.toUpperCase()}: ${issue.title}\n${issueLines(issue).join('\n')}`;
+
+/** Why `vl3d web` does not start: the checks that failed and everything known about them. */
+export function preflightText(report) {
+  const blocking = report.issues.filter((issue) => issue.severity === 'error');
+  const failed = report.checks.filter((check) => check.status === 'fail' && !blocking.some((issue) => issue.code === check.code));
+  return [
+    `The viewer was not started: ${blocking.length + failed.length === 1 ? 'one problem' : `${blocking.length + failed.length} problems`} found.`,
+    ...blocking.map(issueText),
+    ...failed.map((check) => `${check.code ? `${check.code} ` : ''}${check.label}: ${typeof check.value === 'object' ? JSON.stringify(check.value) : check.value ?? 'failed'}`),
+  ].join('\n');
+}
+
 function printDoctor(report) {
   const symbol = { pass: 'OK', warn: 'WARN', fail: 'FAIL' };
   process.stdout.write(`VL3D doctor: ${report.ok ? 'ready' : 'blocked'}\n`);
@@ -1406,7 +1446,7 @@ function printDoctor(report) {
     const suffix = check.value === undefined || check.value === null ? '' : ` — ${typeof check.value === 'object' ? JSON.stringify(check.value) : check.value}`;
     process.stdout.write(`[${symbol[check.status]}] ${check.label}${check.code ? ` (${check.code})` : ''}${suffix}\n`);
   }
-  for (const issue of report.issues) process.stdout.write(`${issue.code} ${issue.severity.toUpperCase()}: ${issue.title}\n  ${issue.remedy}\n`);
+  for (const issue of report.issues) process.stdout.write(`${issueText(issue)}\n`);
   process.stdout.write(`Ready: native=${report.ready.native} web=${report.ready.viewer} oa=${report.ready.oa} stream=${report.ready.stream} picker=${report.ready.graphicalPicker}\n`);
 }
 
@@ -1432,6 +1472,7 @@ function usage() {
     '  --klayout FILE --virtuoso FILE --cds-lib FILE --cadence-env FILE',
     '  --library PATH --license VALUE --enable-oa --no-oa',
     '  --native-python FILE --venv DIR --wheelhouse DIR --dry-run',
+    '  --data-dir DIR      Directory with the exported layouts (web, doctor; default: ~/.cache/vl3d/data)',
     '  --extension DIR     Mount a browser extension directory (web; repeatable; see docs/EXTENSION_API.md)',
     '  --plugins DIR       Use every plugin in DIR (web, plugins; repeatable; see docs/PLUGINS.md)',
     '',
@@ -1524,8 +1565,11 @@ async function main(argv = process.argv.slice(2)) {
       process.stdout.write('Starting VL3D native UI\n');
       return await launchNative(report, cli);
     }
-    const plan = buildStartPlan(report);
-    if (!report.ready.viewer) throw new CliError('Viewer preflight failed; run doctor and resolve the reported errors', 'E2020');
+    let plan = buildStartPlan(report);
+    if (!report.ready.viewer) {
+      const first = report.issues.find((issue) => issue.severity === 'error');
+      throw Object.assign(new CliError(preflightText(report), (first?.code || 'E2020').replace(/^VL3D-/, '')), { explained: true });
+    }
     if (report.internal.effective.enableOa && !report.ready.oa) throw new CliError('OA was requested but its preflight is incomplete', 'E3002');
     if (cli.dryRun) {
       const output = { command: 'start', dryRun: true, executable: plan.executable, args: plan.args, environment: plan.displayedEnvironment, url: plan.url };
@@ -1533,6 +1577,15 @@ async function main(argv = process.argv.slice(2)) {
       return 0;
     }
     if (cli.json) throw new CliError('Use --json together with --dry-run for start', 'E2015');
+    if (runsAsRoot() && report.internal.effective.enableOa) {
+      const refusal = new CliError('OA libraries are not opened in a viewer that runs as root', 'E3011');
+      if (report.internal.selected.enableOa.source !== 'automatic') throw refusal;
+      // Found, not asked for: everything else works as root.
+      report.internal.effective.enableOa = false;
+      plan = buildStartPlan(report);
+      const { error } = errorPayload(refusal, 'E3011');
+      process.stderr.write(`${error.code}: ${error.message}\n${error.remedy}\n`);
+    }
     if (cli.command === 'start') process.stdout.write('VL3D: `start` is deprecated; use `web`.\n');
     process.stdout.write(`Starting VL3D at ${plan.url}\n`);
     const child = spawn(plan.executable, plan.args, { cwd: report.internal.effective.root, env: plan.environment, stdio: 'inherit' });
@@ -1548,6 +1601,7 @@ async function main(argv = process.argv.slice(2)) {
   } catch (error) {
     const payload = errorPayload(error, error.code || 'E9001');
     if (cli?.json || requestedJson) process.stderr.write(`${JSON.stringify(payload)}\n`);
+    else if (error.explained) process.stderr.write(`${error.message}\n\`vl3d doctor\` shows all checks.\n`);
     else process.stderr.write(`${payload.error.code}: ${payload.error.message}\n${payload.error.remedy}\n`);
     return 2;
   }

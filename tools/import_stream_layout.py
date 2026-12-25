@@ -9,6 +9,7 @@ semantics: those are retained only when they already exist in schema-v2 JSON.
 from __future__ import print_function
 
 import argparse
+import gc
 import datetime
 import gzip
 import hashlib
@@ -27,6 +28,7 @@ _TOOLS_DIRECTORY = os.path.dirname(os.path.abspath(__file__))
 if _TOOLS_DIRECTORY not in sys.path:
     sys.path.insert(0, _TOOLS_DIRECTORY)
 from layout_units import validate_viewer_units
+from json_files import encode_json, gzip_data
 from pdk_profile import (classify_layer, conductor_stack_accuracy, load_registry, is_non_conductive_purpose,
                          is_non_conductive_layer_name, ELECTRICAL_PROPERTY_KEYS, profile_stack_metadata)
 
@@ -288,7 +290,7 @@ def assert_source_unchanged(path, expected):
         raise StreamImportError("E6008", "Source changed while it was being imported")
 
 
-def atomic_write(path, contents):
+def atomic_write(path, contents, durable=True):
     directory = os.path.dirname(path) or "."
     if not os.path.isdir(directory):
         os.makedirs(directory)
@@ -297,7 +299,8 @@ def atomic_write(path, contents):
         with open(temporary, "wb") as handle:
             handle.write(contents)
             handle.flush()
-            os.fsync(handle.fileno())
+            if durable:
+                os.fsync(handle.fileno())
         os.replace(temporary, path)
     finally:
         if os.path.exists(temporary):
@@ -305,13 +308,7 @@ def atomic_write(path, contents):
 
 
 def gzip_bytes(contents):
-    temporary = tempfile.SpooledTemporaryFile(max_size=8 * 1024 * 1024)
-    with gzip.GzipFile(fileobj=temporary, mode="wb", compresslevel=1, mtime=0) as compressed:
-        compressed.write(contents)
-    temporary.seek(0)
-    result = temporary.read()
-    temporary.close()
-    return result
+    return gzip_data(contents, level=4)
 
 
 def backup_file(path, stamp):
@@ -330,9 +327,10 @@ def write_layout_outputs(output_path, payload, force=False, backup=True):
     if backup:
         for path in existing:
             backup_file(path, stamp)
-    contents = (json.dumps(payload, separators=(",", ":"), sort_keys=False) + "\n").encode("utf-8")
-    atomic_write(output_path + ".gz", gzip_bytes(contents))
-    atomic_write(output_path, contents)
+    contents = encode_json(payload)
+    # A layout can be imported again: do not wait for the disk.
+    atomic_write(output_path + ".gz", gzip_bytes(contents), durable=False)
+    atomic_write(output_path, contents, durable=False)
 
 
 def manifest_entry(payload, output_path, prefix):
@@ -374,7 +372,7 @@ def update_manifest(path, payload, output_path, mode, prefix, backup=True):
     entry = manifest_entry(payload, output_path, prefix)
     cells = manifest.get("cells", []) if isinstance(manifest.get("cells", []), list) else []
     identity = (entry["library"], entry["cell"], entry["view"])
-    cells = [cell for cell in cells if (
+    cells = [cell for cell in cells if cell.get("variant") or (
         cell.get("library"), cell.get("cell"), cell.get("view")
     ) != identity]
     cells.append(entry)
@@ -1382,6 +1380,10 @@ def finalize_stream_payload(payload, resource_mode, max_depth, max_shapes):
                 "message": "VL3D-E4004: hierarchy expansion stopped at depth %d in %s resource mode; the displayed result is partial."
                            % (max_depth, resource_mode),
             })
+    if reasons:
+        status["message"] = "%s. Choose resource mode Large (Load, Advanced), a higher limit, or a smaller top cell." % " and ".join(
+            {"shape-limit": "Only the first %d shapes were imported" % max_shapes,
+             "hierarchy-depth-limit": "Cells below hierarchy level %d were left out" % max_depth}[reason] for reason in reasons)
     status["truncationReasons"] = reasons
     status["complete"] = not reasons
     status["warningCount"] = len(warnings)
@@ -1601,6 +1603,8 @@ def parser():
     result.add_argument("--resource-mode", choices=("low", "balanced", "large"), default="balanced")
     result.add_argument("--max-depth", type=int, help="Maximum expanded hierarchy depth (resource preset by default)")
     result.add_argument("--max-shapes", type=int, help="Positive shape cap (resource preset by default; unlimited is not allowed)")
+    result.add_argument("--raise-limits", default="", metavar="NAME,...",
+                        help="given limits (depth, shapes) that may still be raised when the layout needs it")
     result.add_argument("--max-input-bytes", type=int, default=DEFAULT_MAX_INPUT_BYTES)
     result.add_argument("--max-expanded-bytes", type=int, default=DEFAULT_MAX_EXPANDED_BYTES)
     result.add_argument("--manifest", help="Optional VL3D manifest.json to create or update")
@@ -1617,6 +1621,12 @@ def parser():
 def main():
     arguments = parser().parse_args()
     preset = RESOURCE_PRESETS[arguments.resource_mode]
+    # Limits nobody chose may be raised for a layout that needs more.
+    asked = [item for item in arguments.raise_limits.split(",") if item]
+    raisable = dict(
+        (name, RESOURCE_PRESETS["large"][key])
+        for name, key, label in (("max_depth", "maxDepth", "depth"), ("max_shapes", "maxShapes", "shapes"))
+        if label in asked or (arguments.resource_mode == "balanced" and getattr(arguments, name) is None))
     if arguments.max_depth is None:
         arguments.max_depth = preset["maxDepth"]
     if arguments.max_shapes is None:
@@ -1670,6 +1680,7 @@ def main():
             parser_path = decompress_input(
                 input_path, kind, arguments.max_expanded_bytes, temporary_directory,
             )
+        progress("Reading %s" % os.path.basename(input_path))
         if kind == "json":
             payload = read_json_input(input_path, compressed, arguments.max_expanded_bytes)
             if arguments.top and arguments.top != payload["cell"]:
@@ -1684,48 +1695,65 @@ def main():
             payload["source"] = public_source
             payload.setdefault("exportStatus", {})["parser"] = "vl3d-json"
         else:
-            selected_parser = arguments.parser
-            if selected_parser == "auto" and arguments.klayout:
-                selected_parser = "klayout"
-            failures = []
-            if selected_parser in ("auto", "gdstk"):
-                try:
-                    payload = import_with_gdstk(
-                        parser_path, input_path, kind, arguments, layer_map, technology, public_source,
-                    )
-                except StreamImportError as error:
-                    if error.code == "E6002" or selected_parser == "gdstk":
-                        raise
-                    failures.append({"parser": "gdstk", "message": str(error)})
+            raised = {}
+            while True:
+                selected_parser = arguments.parser
+                if selected_parser == "auto" and arguments.klayout:
+                    selected_parser = "klayout"
+                failures = []
+                if selected_parser in ("auto", "gdstk"):
+                    try:
+                        payload = import_with_gdstk(
+                            parser_path, input_path, kind, arguments, layer_map, technology, public_source,
+                        )
+                    except StreamImportError as error:
+                        if error.code == "E6002" or selected_parser == "gdstk":
+                            raise
+                        failures.append({"parser": "gdstk", "message": str(error)})
+                        payload = None
+                    except Exception as error:
+                        if selected_parser == "gdstk":
+                            raise StreamImportError("E6007", str(error), {"parser": "gdstk"})
+                        failures.append({"parser": "gdstk", "message": str(error)})
+                        payload = None
+                else:
                     payload = None
-                except Exception as error:
-                    if selected_parser == "gdstk":
-                        raise StreamImportError("E6007", str(error), {"parser": "gdstk"})
-                    failures.append({"parser": "gdstk", "message": str(error)})
-                    payload = None
-            else:
-                payload = None
-            if payload is None and selected_parser in ("auto", "klayout"):
-                try:
-                    payload = import_with_klayout(
-                        parser_path, input_path, arguments, technology, layer_map, temporary_directory,
-                    )
-                except StreamImportError as error:
-                    if error.code == "E6002":
-                        raise
-                    failures.append({"parser": "klayout", "message": str(error)})
-                    if all(failure["message"].lower().find("unavailable") >= 0 or
-                           failure["message"].lower().find("not found") >= 0
-                           for failure in failures):
-                        raise StreamImportError("E6007", "No usable stream parser is available", {"parsers": failures})
-                    raise StreamImportError("E6004", "All available stream parsers failed", {"parsers": failures})
+                if payload is None and selected_parser in ("auto", "klayout"):
+                    try:
+                        payload = import_with_klayout(
+                            parser_path, input_path, arguments, technology, layer_map, temporary_directory,
+                        )
+                    except StreamImportError as error:
+                        if error.code == "E6002":
+                            raise
+                        failures.append({"parser": "klayout", "message": str(error)})
+                        if all(failure["message"].lower().find("unavailable") >= 0 or
+                               failure["message"].lower().find("not found") >= 0
+                               for failure in failures):
+                            raise StreamImportError("E6007", "No usable stream parser is available", {"parsers": failures})
+                        raise StreamImportError("E6004", "All available stream parsers failed", {"parsers": failures})
+                status = payload.get("exportStatus") or {}
+                needed = [name for name, limited in (("max_depth", "depthLimited"), ("max_shapes", "truncated"))
+                          if status.get(limited) and name in raisable]
+                if not needed:
+                    break
+                for name in needed:
+                    raised[name] = [getattr(arguments, name), raisable.pop(name)]
+                    setattr(arguments, name, raised[name][1])
+                progress("This layout needs higher limits; importing again")
             payload = finalize_stream_payload(
                 payload, arguments.resource_mode, arguments.max_depth, arguments.max_shapes,
             )
+            if raised:
+                payload["exportStatus"]["limitsRaised"] = raised
+                payload["exportStatus"]["note"] = "This layout needs more than the selected limits; they were raised for it: %s." % ", ".join(
+                    "%s %d instead of %d" % ("depth" if name == "max_depth" else "shapes", after, before)
+                    for name, (before, after) in sorted(raised.items()))
             payload["source"] = public_source
             payload["sourceFile"] = os.path.basename(input_path)
 
         assert_source_unchanged(input_path, initial_source)
+        progress("Writing %d shapes" % len(payload.get("shapes", ())))
         write_layout_outputs(output_path, payload, arguments.force, not arguments.no_backup)
         if manifest_path:
             update_manifest(
@@ -1752,7 +1780,14 @@ def main():
         shutil.rmtree(temporary_directory, ignore_errors=True)
 
 
+def progress(message):
+    """Shown by the viewer while the import runs."""
+    print("VL3D_IMPORT_PROGRESS %s" % json.dumps({"phase": "import", "message": message}), flush=True)
+
+
 if __name__ == "__main__":
+    # Millions of small records without reference cycles: the cycle collector only costs time here.
+    gc.disable()
     try:
         main()
     except StreamImportError as error:

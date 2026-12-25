@@ -8,12 +8,14 @@
 //   oa      an OpenAccess export: additionally the exported OA views.
 // Files are looked at only when a viewer asks (no watcher threads or timers in the server), and a
 // change counts as settled once size and time stayed the same for a moment: half-written files are
-// never offered.
+// never offered. The moment is short when the JSON has its end and the sidecar belongs to it, which is so
+// for every file put in place by a rename (the viewer's own exports).
 import { createHash } from 'node:crypto';
-import { readFileSync, renameSync, statSync, writeFileSync } from 'node:fs';
+import { closeSync, openSync, readFileSync, readSync, renameSync, statSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 
 export const SETTLE_MS = 600;
+export const SETTLE_COMPLETE_MS = 120;
 const MAX_RECORDS = 64;
 const MAX_BODY_BYTES = 64 * 1024;
 
@@ -30,6 +32,31 @@ export function fileState(paths) {
   }
   return { signature: hash.digest('hex').slice(0, 24), newestMs, missing };
 }
+
+function lastBytes(path, count) {
+  const descriptor = openSync(path, 'r');
+  try {
+    const { size } = statSync(path);
+    const buffer = Buffer.alloc(Math.min(count, size));
+    readSync(descriptor, buffer, 0, buffer.length, size - buffer.length);
+    return { size, buffer };
+  } finally { closeSync(descriptor); }
+}
+
+/** The JSON ends like one and a newer gzip sidecar says it holds as many bytes. */
+export function looksComplete(path) {
+  try {
+    const json = lastBytes(path, 16);
+    if (!json.buffer.toString('latin1').trimEnd().endsWith('}')) return false;
+    let sidecar;
+    try { sidecar = statSync(`${path}.gz`); } catch { return true; }
+    if (sidecar.mtimeMs < statSync(path).mtimeMs) return true; // not served
+    return lastBytes(`${path}.gz`, 4).buffer.readUInt32LE(0) === json.size % 2 ** 32;
+  } catch { return false; }
+}
+
+const sorted = (value) => (value && typeof value === 'object' && !Array.isArray(value)
+  ? Object.fromEntries(Object.keys(value).sort().map((key) => [key, sorted(value[key])])) : value);
 
 export class LayoutWatch {
   /**
@@ -48,16 +75,25 @@ export class LayoutWatch {
   }
 
   /** Remember how `key` was imported: request body, input files and their state when they were read. */
-  remember(key, body, files, signature) {
+  remember(key, body, files, signature, importer = '') {
     this.imports.delete(key);
     if (JSON.stringify(body).length > MAX_BODY_BYTES) return;
-    this.imports.set(key, { body, files, signature });
+    this.imports.set(key, { body, files, signature, importer });
     while (this.imports.size > MAX_RECORDS) this.imports.delete(this.imports.keys().next().value);
     const temporary = `${this.stateFile}.${process.pid}.tmp`;
     try {
       writeFileSync(temporary, JSON.stringify({ schema: 'vl3d.stream-imports.v1', imports: Object.fromEntries(this.imports) }), { mode: 0o600 });
       renameSync(temporary, this.stateFile);
     } catch { /* state directory not writable: works until the server stops */ }
+  }
+
+  /** Key of an import made by the same request from files that are all as they were then; '' when there is none. */
+  unchangedImport(body, importer) {
+    const wanted = JSON.stringify(sorted(body));
+    for (const [key, record] of this.imports) {
+      if (record.importer === importer && JSON.stringify(sorted(record.body)) === wanted && fileState(record.files).signature === record.signature) return key;
+    }
+    return '';
   }
 
   importOf(key) { return this.imports.get(key) || null; }
@@ -102,7 +138,9 @@ export class LayoutWatch {
     const before = this.seen.get(key);
     // First look: trust the file times. Afterwards: the state must have been seen unchanged for a while.
     if (!before || before.signature !== signature) this.seen.set(key, { signature, since: before ? now : Math.min(now, newestMs) });
-    const stable = readable && !(sources?.missing) && now - this.seen.get(key).since >= SETTLE_MS;
+    const waited = now - this.seen.get(key).since;
+    const stable = readable && !(sources?.missing)
+      && (waited >= SETTLE_MS || (!sourceChanged && waited >= SETTLE_COMPLETE_MS && looksComplete(served)));
     return { key, kind, revision: servedState.signature, sourceRevision: sources?.signature || '', sourceChanged, stable, reloadable: readable };
   }
 }

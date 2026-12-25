@@ -105,6 +105,7 @@ export function resolveOaExportPolicy(config = {}, environment = process.env, ov
     ? config.oaExportPolicy
     : {};
   const policy = {};
+  const raisable = [];
   for (const [name, [minimum, maximum]] of Object.entries(OA_POLICY_LIMITS)) {
     const raw = overrides[name] ?? environment[OA_POLICY_ENV[name]] ?? configured[name]
       ?? preset[name];
@@ -113,8 +114,11 @@ export function resolveOaExportPolicy(config = {}, environment = process.env, ov
       throw new Error(`${name} must be an integer from ${minimum} through ${maximum}`);
     }
     policy[name] = value;
+    // Not chosen by name: may be raised for a layout that needs more ("low" is kept as it is).
+    if (resourceMode !== 'low' && (overrides[name] ?? environment[OA_POLICY_ENV[name]] ?? configured[name]) == null) raisable.push(name);
   }
   Object.defineProperty(policy, 'resourceMode', { value: resourceMode, enumerable: true });
+  Object.defineProperty(policy, 'raisable', { value: Object.freeze(raisable) });
   return Object.freeze(policy);
 }
 
@@ -137,6 +141,12 @@ function readJson(path, fallback = null) {
 
 export function layoutKey(library, cell, view = 'layout') {
   return `${library}/${cell}/${view}`;
+}
+
+/** Key of a manifest entry. Two files with the same library, cell and view differ in `variant`. */
+export function entryKey(entry) {
+  const key = layoutKey(entry?.library || '', entry?.cell || '', entry?.view || 'layout');
+  return entry?.variant ? `${key}#${entry.variant}` : key;
 }
 
 export function validOaName(value) {
@@ -704,10 +714,7 @@ export function buildCatalog(root, overrides = {}, options = {}) {
   const libraries = parseCdsLibraries(cdsLib, { environment });
   const discovered = discoverOaLayouts(libraries, effectiveConfig);
   const manifest = readManifest(root, options.dataRoot);
-  const cachedByKey = new Map((manifest.cells || []).map((entry) => [
-    layoutKey(entry.library, entry.cell, entry.view),
-    entry,
-  ]));
+  const cachedByKey = new Map((manifest.cells || []).map((entry) => [entryKey(entry), entry]));
   const catalogByKey = new Map();
   for (const layout of discovered) {
     const cached = cachedByKey.get(layout.key) || null;
@@ -729,6 +736,7 @@ export function buildCatalog(root, overrides = {}, options = {}) {
       library: entry.library,
       cell: entry.cell,
       view: entry.view,
+      ...(entry.variant ? { variant: entry.variant } : {}),
       isBackup: isTimestampBackupCell(entry.cell),
       cacheState: cacheState(
         root, entry, libraries, false, options.dataRoot, exportPolicy, pdkProfiles,

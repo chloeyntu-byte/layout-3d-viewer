@@ -11,7 +11,7 @@ import {
   OA_EXPORT_POLICY,
   cacheState,
   discoverOaLayoutsForLibrary,
-  layoutKey,
+  entryKey,
   loadProjectConfig,
   parseCdsLibraryDetails,
   readManifest,
@@ -424,7 +424,7 @@ export class LibrarySessionStore {
     if (discovered.length > MAX_DIRECTORY_ENTRIES) throw httpError(413, 'Library contains too many layout views', null, 'E4004');
     const manifest = readManifest(this.root, this.dataRoot);
     const cachedByKey = new Map((manifest.cells || []).map((entry) => [
-      layoutKey(entry.library, entry.cell, entry.view), entry,
+      entryKey(entry), entry,
     ]));
     return {
       config: { views: session.views },

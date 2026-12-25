@@ -47,7 +47,23 @@ from the profile or layer map, else `approximate`, with the layers in
 `technology.approximateConductorLayers`. The viewer's *Approximate PDK stack* notice follows the
 second field and names those layers. Both are optional; the browser derives them for older files.
 
+## Fields of a shape
+
+`type`, `layer`, `purpose`, `points`, `bbox`, `width`, `net`, `label`, `hierPath` and `ownerCell` are on every exported shape.
+`pathStyle`, `beginStyle`, `endStyle`, `beginExt`, `endExt`, `sourceType` and `sourceWidth` are there only for shapes that
+were drawn as a path; readers treat them as absent otherwise.
+
+## What an export left out
+
+`exportStatus` of a layout: `truncated` (a size limit), `depthLimited` (a hierarchy depth limit), `levels` (how many the
+design has) and, when something is missing, `omitted: { reason, fromLevel, toLevel, shapes, instances }` with the same in
+words in `message`, which the status line shows. Limits that were not set explicitly are raised for a layout
+that needs more, up to those of the `large` resource mode; `limitsRaised` and `note` say so.
+
 ## OA technology evidence
+
+Schema-5 TSV (written by `tools/oa_dump.il` since 1.3) describes every master cell once, see the head of that file; the
+evidence records are those of schema 4.
 
 Schema-4 TSV may include `TECHLAYER <name> <material> <technologyLibrary>`
 (tab-separated). Older schema-4 exports remain readable without these records.

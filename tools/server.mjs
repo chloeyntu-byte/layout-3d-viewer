@@ -29,6 +29,8 @@ import {
 } from 'node:fs';
 import { tmpdir } from 'node:os';
 import {
+  basename,
+  delimiter,
   extname,
   isAbsolute,
   join,
@@ -36,15 +38,17 @@ import {
   resolve,
   sep,
 } from 'node:path';
-import { gunzipSync, gzipSync } from 'node:zlib';
+import { gunzipSync } from 'node:zlib';
 import {
   buildCatalog,
   configuredPdkProfiles,
   configuredViews,
   decorateOaCacheEntry,
   expandPath,
+  entryKey,
   layoutKey,
   loadProjectConfig,
+  OA_RESOURCE_PRESETS,
   parseCdsLibraries,
   resolveCadenceEnvironment,
   resolveOaExportPolicy,
@@ -66,6 +70,7 @@ import { TraceService, TRACE_REQUEST_MAX_BYTES } from './trace_service.mjs';
 import { createExtensionRegistry } from './plugins.mjs';
 import { USER_DATA_MAX_BYTES, UserDataStore } from './user_data.mjs';
 import { LayoutWatch, fileState, importStateFile } from './layout_watch.mjs';
+import { parseJsonBuffer, regularFileBuffer, runStageTask } from './layout_stage.mjs';
 
 const RAW_MAX_BYTES = 256 * 1024 * 1024;
 const JSON_MAX_BYTES = 384 * 1024 * 1024;
@@ -166,7 +171,9 @@ if (!opts.nativePrivate && (opts.authFd != null || opts.parentFd != null)) {
   throw new Error('--auth-fd and --parent-fd require --native-private');
 }
 if (opts.enableOa && typeof process.getuid === 'function' && process.getuid() === 0) {
-  throw new Error('Refusing to enable OA loading as root; run the server as the layout owner');
+  const { error } = errorPayload(codedError(500, 'E3011', 'OA loading cannot be enabled in a viewer that runs as root'), 'E3011');
+  process.stderr.write(`${error.code}: ${error.message}\n${error.remedy}\n`);
+  process.exit(2);
 }
 
 const root = realpathSync(resolve(opts.root));
@@ -808,13 +815,14 @@ function runBuffered(command, commandArgs, options = {}, timeoutMs = EXPORT_TIME
     let progressBuffer = '';
     const append = (chunk) => {
       output = `${output}${chunk}`.slice(-1024 * 1024);
-      if (operation?.type === 'physical-trace') {
+      if (operation) {
         progressBuffer = `${progressBuffer}${chunk}`.slice(-8192);
         const lines = progressBuffer.split(/\r?\n/);
         progressBuffer = lines.pop();
         for (const line of lines) {
-          if (!line.startsWith('VL3D_TRACE_PROGRESS ')) continue;
-          try { operation.progress = JSON.parse(line.slice('VL3D_TRACE_PROGRESS '.length)); }
+          const progress = line.match(/^VL3D_(?:TRACE|IMPORT)_PROGRESS (.*)$/);
+          if (!progress) continue;
+          try { operation.progress = JSON.parse(progress[1]); }
           catch { /* Partial diagnostic output does not affect the result file. */ }
         }
       }
@@ -959,19 +967,6 @@ async function withManifestLock(operation) {
   }
 }
 
-function regularFileBuffer(path, maximumBytes, label) {
-  const metadata = lstatSync(path);
-  if (metadata.isSymbolicLink() || !metadata.isFile() || metadata.nlink !== 1) {
-    throw new Error(`${label} must be one regular, non-linked file`);
-  }
-  if (metadata.size <= 0 || metadata.size > maximumBytes) {
-    throw new Error(`${label} has an invalid size: ${metadata.size}`);
-  }
-  const buffer = readFileSync(path);
-  if (buffer.length !== metadata.size) throw new Error(`${label} changed while being read`);
-  return buffer;
-}
-
 function validateRawDirectory(rawDirectory, expectedName) {
   const metadata = lstatSync(rawDirectory);
   if (metadata.isSymbolicLink() || !metadata.isDirectory()) {
@@ -984,14 +979,6 @@ function validateRawDirectory(rawDirectory, expectedName) {
   regularFileBuffer(join(rawDirectory, expectedName), RAW_MAX_BYTES, 'OA TSV');
 }
 
-function parseJsonBuffer(buffer, label) {
-  try {
-    return JSON.parse(buffer.toString('utf8'));
-  } catch {
-    throw new Error(`${label} is not valid JSON`);
-  }
-}
-
 function exactIdentity(value, expected) {
   return value?.library === expected.library
     && value?.cell === expected.cell
@@ -1002,7 +989,9 @@ function layoutFileName(identity, extension = '.json') {
   return `${identity.library}@${identity.cell}@${identity.view}${extension}`;
 }
 
-function validateStage(stageDirectory, expected) {
+const discardStage = (stage) => { for (const [temporary] of stage?.files || []) { try { unlinkSync(temporary); } catch { /* published or gone */ } } };
+
+async function validateStage(stageDirectory, expected, limits) {
   const stageMetadata = lstatSync(stageDirectory);
   if (stageMetadata.isSymbolicLink() || !stageMetadata.isDirectory()) {
     throw new Error('Converter staging is not a real directory');
@@ -1013,36 +1002,41 @@ function validateStage(stageDirectory, expected) {
   if (JSON.stringify(actualNames) !== JSON.stringify(expectedNames)) {
     throw new Error(`Converter staging contains unexpected files: ${actualNames.join(', ')}`);
   }
-  const jsonBuffer = regularFileBuffer(join(stageDirectory, safeName), JSON_MAX_BYTES, 'layout JSON');
-  const gzipBuffer = regularFileBuffer(join(stageDirectory, `${safeName}.gz`), GZIP_MAX_BYTES, 'layout gzip');
   const manifestBuffer = regularFileBuffer(join(stageDirectory, 'manifest.json'), MANIFEST_MAX_BYTES, 'staged manifest');
   const manifestGzipBuffer = regularFileBuffer(
     join(stageDirectory, 'manifest.json.gz'), MANIFEST_MAX_BYTES, 'staged manifest gzip',
   );
-  const expandedJson = gunzipSync(gzipBuffer, { maxOutputLength: JSON_MAX_BYTES });
-  const expandedManifest = gunzipSync(manifestGzipBuffer, { maxOutputLength: MANIFEST_MAX_BYTES });
-  if (!expandedJson.equals(jsonBuffer) || !expandedManifest.equals(manifestBuffer)) {
+  if (!gunzipSync(manifestGzipBuffer, { maxOutputLength: MANIFEST_MAX_BYTES }).equals(manifestBuffer)) {
     throw new Error('Staged gzip sidecar does not match its JSON file');
   }
-  const layout = parseJsonBuffer(jsonBuffer, 'layout JSON');
   const manifest = parseJsonBuffer(manifestBuffer, 'staged manifest');
+  const { layout, files } = await runStageTask('check', {
+    json: join(stageDirectory, safeName), gzip: join(stageDirectory, `${safeName}.gz`),
+    maxJsonBytes: JSON_MAX_BYTES, maxGzipBytes: GZIP_MAX_BYTES, directory: dataRoot,
+  });
+  try {
+    return { entry: checkedStageEntry(layout, manifest, expected, safeName, limits), safeName, files };
+  } catch (error) {
+    discardStage({ files });
+    throw error;
+  }
+}
+
+function checkedStageEntry(layout, manifest, expected, safeName, limits) {
   if (!exactIdentity(layout, expected)) throw new Error('Layout JSON identity mismatch');
   if (layout.sourceTsv !== layoutFileName(expected, '.tsv')) {
     throw new Error('Layout JSON source TSV mismatch');
   }
-  for (const field of ['shapes', 'instances', 'pins', 'connections', 'sourceViews', 'layers']) {
-    if (!Array.isArray(layout[field])) throw new Error(`Layout JSON ${field} must be an array`);
-  }
+  if (!Array.isArray(layout.sourceViews)) throw new Error('Layout JSON sourceViews must be an array');
+  const highest = (name) => (limits.raisable?.includes(name) ? Math.max(limits[name], OA_RESOURCE_PRESETS.large[name]) : limits[name]);
   const countChecks = [
-    ['shapeCount', 'shapes', exportPolicy.shapeLimit],
-    ['instanceCount', 'instances', exportPolicy.instanceLimit],
-    ['pinCount', 'pins', exportPolicy.pinLimit],
-    ['connectionCount', 'connections', exportPolicy.connectionLimit],
+    ['shapeCount', highest('shapeLimit')],
+    ['instanceCount', highest('instanceLimit')],
+    ['pinCount', highest('pinLimit')],
+    ['connectionCount', highest('connectionLimit')],
   ];
-  for (const [countName, arrayName, limit] of countChecks) {
-    if (layout[countName] !== layout[arrayName].length || layout[countName] > limit) {
-      throw new Error(`Layout JSON ${countName} is invalid`);
-    }
+  for (const [countName, limit] of countChecks) {
+    if (layout[countName] > limit) throw new Error(`Layout JSON ${countName} is invalid`);
   }
   if (!layout.sourceViews.length || !layout.sourceViews.every((source) => (
     source && [source.library, source.cell, source.view].every(validOaName)
@@ -1061,44 +1055,12 @@ function validateStage(stageDirectory, expected) {
   for (const [countName] of countChecks) {
     if (entry[countName] !== layout[countName]) throw new Error(`Manifest ${countName} mismatch`);
   }
-  return { entry, safeName, jsonBuffer, gzipBuffer };
+  return entry;
 }
 
-function createExclusiveTemporary(destination, buffer) {
-  const temporary = `${destination}.tmp-${randomBytes(12).toString('hex')}`;
-  let descriptor;
-  try {
-    descriptor = openSync(temporary, constants.O_CREAT | constants.O_EXCL | constants.O_WRONLY, 0o600);
-    let offset = 0;
-    while (offset < buffer.length) {
-      offset += writeSync(descriptor, buffer, offset, buffer.length - offset);
-    }
-    fsyncSync(descriptor);
-    closeSync(descriptor);
-    descriptor = undefined;
-    return temporary;
-  } catch (error) {
-    if (descriptor !== undefined) closeSync(descriptor);
-    try { unlinkSync(temporary); } catch { /* Nothing to clean. */ }
-    throw error;
-  }
-}
-
-function publishLayoutPair(safeName, jsonBuffer, gzipBuffer) {
-  const destination = join(dataRoot, safeName);
-  const gzipDestination = `${destination}.gz`;
-  const temporary = createExclusiveTemporary(destination, jsonBuffer);
-  const temporaryGzip = createExclusiveTemporary(gzipDestination, gzipBuffer);
-  try {
-    renameSync(temporaryGzip, gzipDestination);
-    renameSync(temporary, destination);
-    const directory = openSync(dataRoot, constants.O_RDONLY);
-    try { fsyncSync(directory); } finally { closeSync(directory); }
-  } finally {
-    for (const candidate of [temporary, temporaryGzip]) {
-      try { unlinkSync(candidate); } catch { /* A rename removes the temporary name. */ }
-    }
-  }
+// Puts the checked files of a stage in place; the JSON last, so a reader never sees a new JSON with an old sidecar.
+function publishLayoutPair(safeName, stage) {
+  for (const [temporary, suffix] of stage.files) renameSync(temporary, join(dataRoot, `${safeName}${suffix}`));
 }
 
 function strictPublicManifest() {
@@ -1132,16 +1094,11 @@ function mergeAndPublish(catalog, expected, stage) {
   );
   const manifest = strictPublicManifest();
   const key = layoutKey(expected.library, expected.cell, expected.view);
-  manifest.cells = manifest.cells.filter((candidate) => (
-    layoutKey(candidate.library, candidate.cell, candidate.view) !== key
-  ));
+  manifest.cells = manifest.cells.filter((candidate) => entryKey(candidate) !== key);
   manifest.cells.push(entry);
-  manifest.cells.sort((first, second) => (
-    layoutKey(first.library, first.cell, first.view)
-      .localeCompare(layoutKey(second.library, second.cell, second.view))
-  ));
+  manifest.cells.sort((first, second) => entryKey(first).localeCompare(entryKey(second)));
   manifest.generatedAt = new Date().toISOString();
-  publishLayoutPair(stage.safeName, stage.jsonBuffer, stage.gzipBuffer);
+  publishLayoutPair(stage.safeName, stage);
   writeManifest(root, manifest, dataRoot);
   return entry;
 }
@@ -1401,50 +1358,51 @@ function classifyStreamImporterError(error) {
   return codedError(status, code, message, marker?.details || { phase: 'stream-import' });
 }
 
-function safeStreamFileName(identity) {
+function safeStreamFileName(identity, variant = '') {
   const safe = (value) => String(value).replace(/[^A-Za-z0-9_.-]+/g, '_').slice(0, 72) || 'unnamed';
   const digest = createHash('sha256')
-    .update(`${identity.library}\0${identity.cell}\0${identity.view}`)
+    .update(`${identity.library}\0${identity.cell}\0${identity.view}${variant ? `\0${variant}` : ''}`)
     .digest('hex').slice(0, 12);
   return `${safe(identity.library)}@${safe(identity.cell)}@${safe(identity.view)}-${digest}.json`;
 }
 
-function validateStreamStage(stageDirectory) {
-  const jsonPath = join(stageDirectory, 'layout.json');
-  const gzipPath = `${jsonPath}.gz`;
-  const jsonBuffer = regularFileBuffer(jsonPath, JSON_MAX_BYTES, 'stream layout JSON');
-  const gzipBuffer = regularFileBuffer(gzipPath, GZIP_MAX_BYTES, 'stream layout gzip');
-  const expanded = gunzipSync(gzipBuffer, { maxOutputLength: JSON_MAX_BYTES });
-  if (!expanded.equals(jsonBuffer)) throw new Error('Stream JSON and gzip outputs differ');
-  const payload = parseJsonBuffer(jsonBuffer, 'stream layout JSON');
-  if (!payload || payload.schemaVersion !== 2) throw new Error('Stream output is not schema v2');
-  for (const name of ['layers', 'shapes', 'instances', 'pins', 'connections']) {
-    if (!Array.isArray(payload[name])) throw new Error(`Stream output ${name} must be an array`);
+async function validateStreamStage(stageDirectory) {
+  const json = join(stageDirectory, 'layout.json');
+  const { layout: payload, files } = await runStageTask('check', {
+    json, gzip: `${json}.gz`, maxJsonBytes: JSON_MAX_BYTES, maxGzipBytes: GZIP_MAX_BYTES, directory: dataRoot,
+  });
+  try {
+    if (payload.schemaVersion !== 2) throw new Error('Stream output is not schema v2');
+    if (!/^[a-f0-9]{64}$/.test(String(payload.source?.sha256 || ''))) throw new Error('Stream output source fingerprint is missing');
+    const identity = {
+      library: genericIdentity(payload.library, 'library'),
+      cell: genericIdentity(payload.cell, 'cell'),
+      view: genericIdentity(payload.view, 'view', 'layout'),
+    };
+    return { payload, identity, files };
+  } catch (error) {
+    discardStage({ files });
+    throw error;
   }
-  const identity = {
-    library: genericIdentity(payload.library, 'library'),
-    cell: genericIdentity(payload.cell, 'cell'),
-    view: genericIdentity(payload.view, 'view', 'layout'),
-  };
-  const countChecks = [
-    ['shapeCount', payload.shapes.length],
-    ['instanceCount', payload.instances.length],
-    ['pinCount', payload.pins.length],
-    ['connectionCount', payload.connections.length],
-  ];
-  for (const [name, expected] of countChecks) {
-    if (payload[name] !== expected) throw new Error(`Stream output ${name} does not match its array`);
-  }
-  if (!/^[a-f0-9]{64}$/.test(String(payload.source?.sha256 || ''))) {
-    throw new Error('Stream output source fingerprint is missing');
-  }
-  return {
-    payload,
-    identity,
-    safeName: safeStreamFileName(identity),
-    jsonBuffer,
-    gzipBuffer,
-  };
+}
+
+const pathDigest = (path) => createHash('sha256').update(path).digest('hex').slice(0, 16);
+
+// Two different files can hold the same library/cell/view: a second export, an edited copy, a GDS of an OA
+// cell. Importing one must not take the place of the other (a viewer that has it open would then follow the
+// wrong file), so the later one becomes a variant named after its file. The same file again replaces itself.
+function streamVariant(cells, identity, source) {
+  const same = cells.filter((entry) => entry.library === identity.library && entry.cell === identity.cell && (entry.view || 'layout') === identity.view);
+  const own = same.find((entry) => entry.origin === pathDigest(source.path))
+    // Imports of earlier versions did not record where they came from.
+    || same.find((entry) => !entry.origin && ['stream', 'vl3d-json'].includes(entry.source?.type) && entry.source.file === basename(source.path));
+  if (own) return own.variant || '';
+  if (!same.some((entry) => !entry.variant)) return '';
+  const name = basename(source.path).replace(/[^A-Za-z0-9_.-]+/g, '_').slice(0, 48);
+  const taken = new Set(same.map((entry) => entry.variant));
+  let variant = name;
+  for (let number = 2; taken.has(variant); number += 1) variant = `${name}~${number}`;
+  return variant;
 }
 
 function streamManifestEntry(stage) {
@@ -1469,26 +1427,24 @@ function streamManifestEntry(stage) {
     technology: payload.technology || {},
     warnings: payload.warnings || [],
     source: payload.source,
+    origin: stage.origin,
+    ...(stage.variant ? { variant: stage.variant } : {}),
     ...(payload.pinAnnotations ? { pinAnnotations: payload.pinAnnotations } : {}),
   };
 }
 
-function publishStreamStage(stage) {
-  const entry = streamManifestEntry(stage);
+function publishStreamStage(stage, source) {
   const manifest = strictPublicManifest();
-  const identity = stage.identity;
-  manifest.cells = manifest.cells.filter((candidate) => !(
-    candidate.library === identity.library
-    && candidate.cell === identity.cell
-    && candidate.view === identity.view
-  ));
+  stage.origin = pathDigest(source.path);
+  stage.variant = streamVariant(manifest.cells, stage.identity, source);
+  stage.safeName = safeStreamFileName(stage.identity, stage.variant);
+  const entry = streamManifestEntry(stage);
+  const key = entryKey(entry);
+  manifest.cells = manifest.cells.filter((candidate) => entryKey(candidate) !== key);
   manifest.cells.push(entry);
-  manifest.cells.sort((first, second) => (
-    layoutKey(first.library, first.cell, first.view)
-      .localeCompare(layoutKey(second.library, second.cell, second.view))
-  ));
+  manifest.cells.sort((first, second) => entryKey(first).localeCompare(entryKey(second)));
   manifest.generatedAt = new Date().toISOString();
-  publishLayoutPair(stage.safeName, stage.jsonBuffer, stage.gzipBuffer);
+  publishLayoutPair(stage.safeName, stage);
   writeManifest(root, manifest, dataRoot);
   return entry;
 }
@@ -1525,15 +1481,6 @@ function assertAnnotationSource(record) {
   }
 }
 
-function writeAnnotationStage(path, bytes) {
-  const descriptor = openSync(path, constants.O_CREAT | constants.O_EXCL | constants.O_WRONLY, 0o600);
-  try {
-    let offset = 0;
-    while (offset < bytes.length) offset += writeSync(descriptor, bytes, offset, bytes.length - offset);
-    fsyncSync(descriptor);
-  } finally { closeSync(descriptor); }
-}
-
 async function applyPinAnnotations(source, stagedSidecar, outputPath, temporaryRoot, owner, operation) {
   const annotatedPath = join(temporaryRoot, 'pin-annotated.json');
   try {
@@ -1555,32 +1502,53 @@ async function applyPinAnnotations(source, stagedSidecar, outputPath, temporaryR
   }
   assertAnnotationSource(source);
   if (typeof process.getuid === 'function' && process.getuid() === 0) sealTemporaryRoot(temporaryRoot);
-  const payload = parseJsonBuffer(regularFileBuffer(annotatedPath, JSON_MAX_BYTES, 'annotated layout JSON'), 'annotated layout JSON');
-  payload.pinAnnotations = { ...payload.pinAnnotations, sha256: source.sha256,
-    mtimeMs: source.metadata.mtimeMs, sizeBytes: source.metadata.size };
-  delete payload.pinAnnotations.mtimeNs; // Staging file time is not the user's sidecar time.
-  const bytes = Buffer.from(`${JSON.stringify(payload)}\n`);
-  const publishJson = join(temporaryRoot, 'pin-publish.json');
-  const publishGzip = join(temporaryRoot, 'pin-publish.json.gz');
-  writeAnnotationStage(publishJson, bytes);
-  writeAnnotationStage(publishGzip, gzipSync(bytes));
-  renameSync(publishJson, outputPath);
-  renameSync(publishGzip, `${outputPath}.gz`);
+  const { files } = await runStageTask('annotate', {
+    json: annotatedPath, maxJsonBytes: JSON_MAX_BYTES, output: outputPath,
+    pinAnnotations: { sha256: source.sha256, mtimeMs: source.metadata.mtimeMs, sizeBytes: source.metadata.size },
+  });
+  for (const [temporary, suffix] of files) renameSync(temporary, `${outputPath}${suffix}`);
 }
 
 // A profile picked from the profile directories is an input file too, known only after the import.
 function rememberStreamImport(entry, body, files, signature, fromDirectories) {
   const profile = fromDirectories ? profileSourceFile(String(entry.technology?.profile || '')) : null;
   const inputs = profile ? [...files, profile] : files;
-  layoutWatch.remember(layoutKey(entry.library, entry.cell, entry.view || 'layout'), body, inputs, profile ? fileState(inputs).signature : signature);
+  layoutWatch.remember(entryKey(entry), body, inputs, profile ? fileState(inputs).signature : signature, importerDigest);
+}
+
+// Changes when the importer does: what an older one made is then not reused.
+const importerDigest = (() => {
+  const digest = createHash('sha256');
+  for (const name of ['import_stream_layout.py', 'pdk_profile.py', 'annotate_pins.py']) digest.update(readFileSync(join(root, 'tools', name)));
+  return digest.digest('hex').slice(0, 16);
+})();
+
+// The entry a request would only make again: the file is one the viewer already serves (the .json or the
+// .json.gz of an exported cell), or nothing it is made from has changed since the same request was served.
+function existingImport(body, source) {
+  if (body.force === true) return null;
+  const cells = strictPublicManifest().cells;
+  const plain = !body.top && !body.library && !body.pinAnnotationsPath;
+  if (source.kind === 'json' && plain && isWithin(dataRoot, source.path)) {
+    const served = source.path.replace(/\.gz$/i, '');
+    const entry = cells.find((candidate) => layoutSourceFile(entryKey(candidate)) === served);
+    if (entry) return entry;
+  }
+  const key = layoutWatch.unchangedImport(body, importerDigest);
+  const entry = key ? cells.find((candidate) => entryKey(candidate) === key) : null;
+  return entry && layoutSourceFile(key) ? entry : null;
 }
 
 async function importStreamLayout(body, operation = null) {
   if (!pythonExecutable) throw codedError(503, 'E6007', 'Python 3 is required for stream import');
+  const source = streamSourceRecord(body.path);
+  const existing = existingImport(body, source);
+  if (existing) return { cached: true, entry: existing, elapsedMs: 0, parser: existing.exportStatus?.parser || 'unknown' };
   if (activeStreamImport) {
     throw codedError(409, 'E7004', `Another stream import is active: ${activeStreamImport}`);
   }
-  const source = streamSourceRecord(body.path);
+  const say = (phase, message) => { if (operation) { operation.progress = { phase, message }; operation.updatedAt = Date.now(); } };
+  say('import', `Reading ${basename(source.path)}`);
   const annotationSource = body.pinAnnotationsPath ? annotationSourceRecord(body.pinAnnotationsPath) : null;
   const library = body.library == null || body.library === ''
     ? null : genericIdentity(body.library, 'library');
@@ -1598,6 +1566,9 @@ async function importStreamLayout(body, operation = null) {
   const maxShapes = optionalInteger(
     body.maxShapes, 'maxShapes', resourcePreset.maxShapes, 1, 20_000_000,
   );
+  // Limits the user did not set may be raised for a layout that needs more.
+  const raisable = resourceMode !== 'balanced' ? [] : [['maxDepth', 'depth'], ['maxShapes', 'shapes']]
+    .filter(([name]) => body[name] == null || body[name] === '').map(([, name]) => name);
   const temporaryRoot = mkdtempSync(join(tmpdir(), 'vl3d-stream-import-'));
   const owner = streamChildOwner(source);
   if (typeof process.getuid === 'function' && process.getuid() === 0 && owner.uid > 0) {
@@ -1653,6 +1624,7 @@ async function importStreamLayout(body, operation = null) {
       '--max-shapes', String(maxShapes),
       '--no-backup',
     ];
+    if (raisable.length) importerArgs.push('--raise-limits', raisable.join(','));
     if (library) importerArgs.push('--library', library);
     if (top) importerArgs.push('--top', top);
     if (layerMapPath) importerArgs.push('--layer-map', layerMapPath);
@@ -1682,25 +1654,29 @@ async function importStreamLayout(body, operation = null) {
     }
     assertStreamSourceSnapshot(source);
     if (annotationSource) await applyPinAnnotations(annotationSource, stagedAnnotations, outputPath, temporaryRoot, owner, operation);
+    say('check', 'Checking the imported layout');
     let stage;
     try {
       if (typeof process.getuid === 'function' && process.getuid() === 0) {
         sealTemporaryRoot(temporaryRoot);
       }
-      stage = validateStreamStage(temporaryRoot);
+      stage = await validateStreamStage(temporaryRoot);
     } catch (error) {
       throw codedError(500, 'E4002', error.message, { phase: 'stream-validation' });
     }
-    if (operation?.cancelRequested) {
-      const cancelled = new Error('Operation was cancelled before publish');
-      cancelled.cancelled = true;
-      throw cancelled;
-    }
-    const entry = await withManifestLock(async () => {
-      assertStreamSourceSnapshot(source);
-      assertAnnotationSource(annotationSource);
-      return publishStreamStage(stage);
-    });
+    let entry;
+    try {
+      if (operation?.cancelRequested) {
+        const cancelled = new Error('Operation was cancelled before publish');
+        cancelled.cancelled = true;
+        throw cancelled;
+      }
+      entry = await withManifestLock(async () => {
+        assertStreamSourceSnapshot(source);
+        assertAnnotationSource(annotationSource);
+        return publishStreamStage(stage, source);
+      });
+    } finally { discardStage(stage); }
     rememberStreamImport(entry, body, inputFiles, inputState, pdkProfileDirectories.length > 0);
     return {
       cached: false,
@@ -1937,6 +1913,25 @@ function validateSessionLayoutSource(catalog, layout) {
   }
 }
 
+const RAISE_NAMES = Object.freeze({ maxDepth: 'depth', shapeLimit: 'shapes', instanceLimit: 'instances', pinLimit: 'pins', connectionLimit: 'connections' });
+
+// A profile that cannot be used is found before Virtuoso is started, not after.
+async function checkPdkProfiles(pdkProfiles, account, identityOptions) {
+  if (!pdkProfiles?.profile && !pdkProfiles?.directories?.length) return;
+  try {
+    await runBuffered(pythonExecutable, [join(root, 'tools', 'pdk_profile.py'), '--check'], {
+      cwd: root, ...identityOptions,
+      env: {
+        ...cleanEnvironment(account, false),
+        ...(pdkProfiles.profile ? { VL3D_PDK_PROFILE: pdkProfiles.profile } : {}),
+        VL3D_PDK_PROFILE_DIRS: (pdkProfiles.directories || []).join(delimiter),
+      },
+    }, CONVERTER_TIMEOUT_MS);
+  } catch (error) {
+    throw codedError(400, embeddedErrorCode(error) || 'E5005', String(error.message || error).replace(/^Child process failed \([^)]*\): (VL3D-E\d{4}: )?/, ''), { phase: 'layer-profile' });
+  }
+}
+
 async function exportOaLayout(catalog, layout) {
   validateSessionLayoutSource(catalog, layout);
   const owner = selectExportOwner(catalog, layout);
@@ -1958,6 +1953,7 @@ async function exportOaLayout(catalog, layout) {
   const tsvName = layoutFileName(layout, '.tsv');
   const identityOptions = childIdentity(owner);
   try {
+    await checkPdkProfiles(catalog.pdkProfiles, account, identityOptions);
     const effectiveCdsLib = createSessionCdsLib(temporaryRoot, catalog, owner);
     const environmentDump = catalog.sessionScoped ? createEnvironmentDump(temporaryRoot, owner) : null;
     const exporterArgs = [
@@ -2024,6 +2020,8 @@ async function exportOaLayout(catalog, layout) {
       '--max-instances', String(catalog.exportPolicy.instanceLimit),
       '--max-pins', String(catalog.exportPolicy.pinLimit),
       '--max-connections', String(catalog.exportPolicy.connectionLimit),
+      '--max-depth', String(catalog.exportPolicy.maxDepth),
+      '--raise-limits', (catalog.exportPolicy.raisable || []).map((name) => RAISE_NAMES[name]).filter(Boolean).join(','),
     ];
     if (catalog.pdkProfiles?.profile) {
       converterArgs.push('--pdk-profile', catalog.pdkProfiles.profile);
@@ -2044,7 +2042,7 @@ async function exportOaLayout(catalog, layout) {
     try {
       sealTemporaryRoot(temporaryRoot);
       sealRootStage(stageDirectory);
-      stage = validateStage(stageDirectory, identity);
+      stage = await validateStage(stageDirectory, identity, catalog.exportPolicy);
     } catch (error) {
       throw codedError(500, 'E4002', error.message, { phase: 'conversion-validation' });
     }
@@ -2053,7 +2051,7 @@ async function exportOaLayout(catalog, layout) {
     } catch (error) {
       const code = error?.code === 'ENOSPC' ? 'E7005' : 'E4005';
       throw codedError(500, code, error.message, { phase: 'cache-publish' });
-    }
+    } finally { discardStage(stage); }
   } finally {
     rmSync(temporaryRoot, { recursive: true, force: true });
   }
@@ -2074,9 +2072,7 @@ function layoutSourceFile(key) {
   const bundled = key.startsWith('example/') ? BUNDLED_EXAMPLES.find((example) => `example/${example.id}` === key) : null;
   if (bundled) candidates.push(join(root, 'examples', bundled.file));
   else {
-    const entry = strictPublicManifest().cells.find((candidate) => (
-      layoutKey(candidate.library || '', candidate.cell || '', candidate.view || 'layout') === key
-    ));
+    const entry = strictPublicManifest().cells.find((candidate) => entryKey(candidate) === key);
     const entryPath = String(entry?.path || '').replace(/^\.?\/+/, '');
     if (!entryPath || entryPath.includes('\0')) return null;
     candidates.push(entryPath.startsWith('data/') ? resolve(dataRoot, entryPath.slice(5)) : resolve(publicRoot, entryPath));
@@ -2142,7 +2138,7 @@ async function handlePluginManager(req, res) {
 
 const layoutWatch = new LayoutWatch({
   servedFile: layoutSourceFile,
-  entryOf: (key) => strictPublicManifest().cells.find((entry) => layoutKey(entry.library || '', entry.cell || '', entry.view || 'layout') === key) || null,
+  entryOf: (key) => strictPublicManifest().cells.find((entry) => entryKey(entry) === key) || null,
   oaFiles: async (entry, sessionId) => {
     const libraries = sessionId ? new Map(librarySessions.get(sessionId).libraries) : opts.enableOa ? (await currentCatalog()).libraries : new Map();
     const views = Array.isArray(entry.sourceViews) ? entry.sourceViews : [{ library: entry.library, cell: entry.cell, view: entry.view }];
@@ -2219,6 +2215,10 @@ async function handleExtensionApi(req, res, pathname, search) {
   }
   return true;
 }
+
+const oaDisabled = () => (process.getuid?.() === 0
+  ? codedError(503, 'E3011', 'OA libraries are not opened in a viewer that runs as root')
+  : new Error('OA loading is disabled; start the server with --enable-oa'));
 
 async function handleApi(req, res, pathname, search = '') {
   if (!pathname.startsWith('/api/')) return false;
@@ -2376,7 +2376,7 @@ async function handleApi(req, res, pathname, search = '') {
   }
   if (pathname === '/api/libraries/pick' && req.method === 'POST') {
     if (!opts.enableOa) {
-      sendApiError(res, 503, new Error('OA loading is disabled; start the server with --enable-oa'), 'E3001');
+      sendApiError(res, 503, oaDisabled(), 'E3001');
       return true;
     }
     try {
@@ -2393,17 +2393,19 @@ async function handleApi(req, res, pathname, search = '') {
   }
   if (pathname === '/api/library-sessions' && req.method === 'POST') {
     if (!opts.enableOa) {
-      sendApiError(res, 503, new Error('OA loading is disabled; start the server with --enable-oa'), 'E3001');
+      sendApiError(res, 503, oaDisabled(), 'E3001');
       return true;
     }
     try {
       const body = await readJsonBody(req, 16 * 1024);
       const cadenceEnv = resolveSessionCadenceEnvironment(root, body);
       const environment = await captureCadenceEnvironment(cadenceEnv);
-      const pdkProfiles = configuredPdkProfiles(root, startupConfig, environment, body.overrides);
+      // The site script has the last word, but does not hide the settings the server was started with.
+      const settings = { ...Object.fromEntries(Object.entries(process.env).filter(([name]) => name.startsWith('VL3D_'))), ...environment };
+      const pdkProfiles = configuredPdkProfiles(root, startupConfig, settings, body.overrides);
       let sessionExportPolicy;
       try {
-        sessionExportPolicy = resolveOaExportPolicy(startupConfig, environment, body.overrides);
+        sessionExportPolicy = resolveOaExportPolicy(startupConfig, settings, body.overrides);
       } catch (error) {
         throw codedError(400, 'E2015', error.message);
       }
@@ -2442,7 +2444,7 @@ async function handleApi(req, res, pathname, search = '') {
   }
   if (pathname === '/api/layouts/prepare' && req.method === 'POST') {
     if (!opts.enableOa) {
-      sendApiError(res, 503, new Error('OA loading is disabled; start the server with --enable-oa'), 'E3001');
+      sendApiError(res, 503, oaDisabled(), 'E3001');
       return true;
     }
     try {

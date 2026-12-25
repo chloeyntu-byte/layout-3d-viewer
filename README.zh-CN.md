@@ -106,7 +106,7 @@ OA 加载是可选功能，需要你自己的环境。可在 *Load setup* / *Adv
 - 你的 license 设置（`CDS_LIC_FILE` / `LM_LICENSE_FILE`，原样透传）；
 - 如上所述的你自己的工艺 profile。
 
-OA 库只读打开，结果缓存在 `$XDG_CACHE_HOME/vl3d`。OA 模式拒绝以 root 运行。可用 `--no-oa` 关闭 OA 启动。
+OA 库只读打开，结果缓存在 `$XDG_CACHE_HOME/vl3d`。Virtuoso 不会以 root 身份启动（见 [docs/USAGE.md](docs/USAGE.md) 的 “OA layouts as root”）。可用 `--no-oa` 关闭 OA 启动。
 
 ## 命令行（供 agent 使用）
 

@@ -184,6 +184,7 @@ class LayoutHierarchy(unittest.TestCase):
         self.assertEqual(nested["exportStatus"]["maxDepthReached"], 2)
         self.assertFalse(nested["exportStatus"]["truncated"] or nested["exportStatus"]["depthLimited"])
         self.assertNotIn("message", nested["exportStatus"])
+        self.assertNotIn("warnings", nested)
 
     def test_depth_limit_says_what_is_missing(self):
         flat = self.convert(lambda path, cells: write_v4(path, cells, 1))
@@ -196,6 +197,7 @@ class LayoutHierarchy(unittest.TestCase):
         self.assertEqual(status["levels"], 3)
         self.assertIn("32 shapes on hierarchy level 2 are not in this export (depth limit 1). Export again with --max-depth 2", status["message"])
         self.assertEqual(self.manifest["cells"][0]["exportStatus"]["message"], status["message"])
+        self.assertEqual(nested["warnings"][0]["message"], "VL3D-E4004: " + status["message"])
         self.convert(write_v5, "--max-depth", "0")
         self.assertIn("in 16 cells on hierarchy levels 1 to 2", self.output)
 

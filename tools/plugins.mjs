@@ -173,7 +173,7 @@ export async function runPluginsCommand(registry, { action = 'list', target: id 
     else {
       const mark = { ok: 'OK', warning: 'WARN', error: 'FAIL' };
       for (const check of checks) {
-        line(`[${mark[check.level]}] ${check.id ? `${check.id}: ` : ''}${check.message}`);
+        line(`[${check.optional ? '--' : mark[check.level]}] ${check.id ? `${check.id}: ` : ''}${check.message}`);
         if (check.hint && check.level !== 'ok') line(`       ${check.hint}`);
         if (check.output) line(check.output.split('\n').map((text) => `       | ${text}`).join('\n'));
       }

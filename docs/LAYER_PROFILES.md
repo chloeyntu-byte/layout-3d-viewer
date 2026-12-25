@@ -43,6 +43,22 @@ name the layer in your profile (put your own layer names in the lists):
   (`--layer-map`, the *Layer map JSON* field, or `streamLayerMap` in the config file).
   Numeric layer numbers are not portable between technologies, so unmapped layers stay hidden.
 
+**One profile for both sources.** `streamLayers` describes the layers of a process once: a GDSII/OASIS import finds
+them by layer/datatype number, an OA export by their `name` (and `purpose`; an entry without one means drawing).
+Everything in the entry counts for both, heights included. A rule that matches the layer has the last word, and
+when it gives any height, the heights of the entry are not mixed in. Conductor layers the profile describes under a
+name the technology does not have are listed after the export and in `technology.diagnostics`: usually the name in
+the profile is not the OA name.
+
+**Check a profile** without exporting anything:
+
+```
+python3 tools/pdk_profile.py --check my-process.json
+```
+
+It lists all unknown fields with the allowed ones and a likely spelling. `tools/export_layouts.sh` and the viewer do the
+same before they start Virtuoso.
+
 An explicitly selected profile always wins over automatic matching. A profile may match a
 technology library name (`match.technologyLibraries`), aliases, design libraries or layer-name
 signatures; ambiguous matches fall back to `generic` and report a diagnostic.
@@ -68,7 +84,7 @@ signatures; ambiguous matches fall back to `generic` and report a diagnostic.
 
 See `profiles/example-process.json` for a complete file. Properties accepted for layers and rules:
 `kind`, `semantic`, `routing`, `defaultVisible`, `metal`, `lowerMetal`, `upperMetal`, `lowerLayer`,
-`upperLayer`, `lowerLayers`, `stackIndex`, `thicknessUm`, `thicknessSource`, `zBottomUm`, `zTopUm`,
+`upperLayer`, `lowerLayers`, `upperLayers`, `stackIndex`, `thicknessUm`, `thicknessSource`, `zBottomUm`, `zTopUm`,
 `approximate`. Units are micrometres.
 
 ### Optional electrical data
