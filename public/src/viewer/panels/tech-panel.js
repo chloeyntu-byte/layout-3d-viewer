@@ -72,6 +72,7 @@ function createPanel(tech, subscribe) {
   const returnFocus = document.activeElement;
   const history = [];        // edits before each change, for Undo
   let signature = '';        // the layers the tables were built for
+  let technology = '';       // technology the history belongs to
   let tabs = null;
   let view = 'metal';
   const tables = new Map();  // view id -> kit table
@@ -161,7 +162,8 @@ function createPanel(tech, subscribe) {
       onActivate: (row) => { chosen[id] = row.name; showEditor(); (form.querySelector('.is-limit input') || form.querySelector('input'))?.focus(); },
     });
     tables.set(id, table);
-    chosen[id] = rowsOf(id)[0]?.name;
+    const names = rowsOf(id).map((row) => row.name);
+    if (!names.includes(chosen[id])) [chosen[id]] = names;
     table.locate(chosen[id]);
     return table;
   }
@@ -228,7 +230,11 @@ function createPanel(tech, subscribe) {
           const equal = same(values);
           if (field.options) { control.value = equal ? values[0] ?? '' : ''; control.options[0].hidden = equal; }
           else {
-            control.set(equal && values[0] != null ? rounded(values[0] / field.scale) : null);
+            // A number being typed stays when something else refreshes the window (a reloaded layout file).
+            const next = equal && values[0] != null ? rounded(values[0] / field.scale) : null;
+            const typing = document.activeElement === control.input && control.input.value !== box.dataset.shown;
+            if (!typing || next !== control.value) control.set(next);
+            if (!typing) box.dataset.shown = control.input.value;
             control.input.placeholder = equal ? 'none' : 'mixed';
           }
           const sources = [...new Set(now.map((layer) => layer.sources[field.key]).filter(Boolean))];
@@ -276,6 +282,9 @@ function createPanel(tech, subscribe) {
         : { icon: 'cube', title: 'No layout', text: 'Open a layout to see its layers.' });
       return;
     }
+    // Undo reaches back within one technology, also across cells and reloads of the layout file.
+    if (technology && technology !== table.technologyId) { history.length = 0; undo.disabled = true; }
+    technology = table.technologyId;
     const [kind, ...rest] = table.technologyId.split(':');
     identity.textContent = `${kind === 'profile' ? 'Layer profile' : 'No layer profile, library'} ${rest.join(':')}`;
     thresholdInput.set(table.thickThresholdUm);
@@ -339,7 +348,7 @@ function createPanel(tech, subscribe) {
     event.stopPropagation(); // viewer shortcuts stay out of the table
   });
 
-  const listeners = [subscribe('tech:changed', refresh), subscribe('layout:loaded', () => { history.length = 0; refresh(); })];
+  const listeners = [subscribe('tech:changed', refresh), subscribe('layout:loaded', refresh)];
 
   function close() {
     listeners.forEach((off) => off());

@@ -151,7 +151,7 @@ export function bindPassivesPanel() {
   }
 
   function showDetail(passive) {
-    parts.selected = passive?.id ?? null;
+    if (passive) parts.selected = passive.id; // kept while a reloaded layout is searched again
     parts.detail.replaceChildren();
     if (!passive) { parts.table.clearSelection(); return; }
     parts.detail.append(el('strong', '', passive.label), el('p', '', describe(passive)));

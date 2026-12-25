@@ -255,6 +255,34 @@ try {
   await page.evaluate(() => window.VL3D.tech.reset());
   await panel.getByRole('button', { name: 'Close' }).click();
 
+  // ---- the same layout loaded again with both open: marks, edits, choice, Undo and typed text stay --------------
+  await openLayout('EXAMPLE_LIB', 'RX_DEMO');
+  await page.locator('#passivesPanel > summary').click();
+  await page.evaluate((path) => { window.VL3D.passives.add(path, 'transformer'); }, other);
+  await page.waitForFunction(() => document.querySelectorAll('.passives-table .vl3d-kit-tr').length === 2);
+  await rows.filter({ hasText: other.split('/').pop() }).click();
+  await page.evaluate(() => { window.VL3D.tech.reset(); });
+  await page.locator('#technologyBtn').click();
+  await row('M5').click();
+  await field('jAvgMaPerUm2').locator('input').fill('7');
+  await page.keyboard.press('Enter');
+  await field('jPeakMaPerUm2').locator('input').fill('12');  // typed, not entered
+  await page.evaluate(() => { window.__loadedAgain = false; window.VL3D.on('layout:loaded', () => { window.__loadedAgain = true; }); document.querySelector('#openCellBtn').click(); });
+  await page.waitForFunction(() => window.__loadedAgain && window.__VL3D_STATE.idleRender, null, { timeout: 120000 });
+  assert.ok(await panel.isVisible());
+  assert.equal(await panel.locator('.tech-editor h3').textContent(), 'M5');
+  assert.equal((await limitOf('M5')).limits.jAvgMaPerUm2, 7);
+  assert.equal(await field('jPeakMaPerUm2').locator('input').inputValue(), '12', 'typed text survives');
+  assert.equal((await limitOf('M5')).limits.jPeakMaPerUm2, 100);
+  await page.keyboard.press('Escape');
+  await panel.locator('.tech-foot').getByRole('button', { name: 'Undo' }).click();
+  assert.equal((await limitOf('M5')).limits.jAvgMaPerUm2, 9, 'Undo still reaches the edit');
+  await page.waitForFunction(() => document.querySelectorAll('.passives-table .vl3d-kit-tr').length === 2);
+  assert.match(await page.locator('.passives-detail strong').textContent(), new RegExp(other.split('/').pop()));
+  await page.evaluate((path) => window.VL3D.passives.remove(path), other);
+  await panel.getByRole('button', { name: 'Close' }).click();
+  await openLayout('EXAMPLE_LIB', 'OCT_IND');
+
   // ---- excitation v2 ---------------------------------------------------------------------------------------------------
   await page.locator('#vl3dExcitationButton').click();
   await page.locator('#vl3dExcitationFile').setInputFiles(join(root, 'examples/excitation-statistics.json'));
