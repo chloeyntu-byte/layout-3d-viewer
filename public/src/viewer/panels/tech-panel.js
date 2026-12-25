@@ -15,10 +15,10 @@ const ORIGIN = {
   derived: ['derived', 'neutral', 'Computed from other values of the layer'],
   layout: ['drawn', 'neutral', 'Measured on the drawn cuts'],
 };
-const limit = (key, title, unit, help) => ({ key, title, unit, help, limit: true, scale: 1, width: title === 'Average' ? 126 : 114 });
-const MATERIAL = { key: 'material', title: 'Material', width: 96, options: [['Cu', 'Copper'], ['Al', 'Aluminium'], ['Au', 'Gold'], ['W', 'Tungsten']] };
-const SHEET = { key: 'sheetResistanceOhmSq', title: 'Sheet R', unit: 'mΩ/□', scale: 1e-3, width: 124 };
-const THICKNESS = { key: 'thicknessUm', title: 'Thickness', short: 't', unit: 'µm', scale: 1, width: 134, thickness: true, help: 'thickness; sets sheet resistance, skin depth share and current density' };
+const limit = (key, title, unit, help) => ({ key, title, unit, help, limit: true, scale: 1, width: 114 });
+const MATERIAL = { key: 'material', title: 'Material', width: 112, options: [['Cu', 'Copper'], ['Al', 'Aluminium'], ['Au', 'Gold'], ['W', 'Tungsten']] };
+const SHEET = { key: 'sheetResistanceOhmSq', title: 'Sheet R', unit: 'mΩ/□', scale: 1e-3, width: 112 };
+const THICKNESS = { key: 'thicknessUm', title: 'Thickness', short: 't', unit: 'µm', scale: 1, width: 128, thickness: true, help: 'thickness; sets sheet resistance, skin depth share and current density' };
 // A thickness nobody measured: the drawing's placeholder height.
 const PLACEHOLDER = ['placeholder', 'warn', 'The layout has no real layer data: a drawing height, not your process'];
 const VIEWS = {

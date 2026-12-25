@@ -77,6 +77,8 @@ try {
   await button.click();
   const groups = await page.locator('#vl3dModeMenu [role="group"]').evaluateAll((nodes) => nodes.map((node) => [node.querySelector('.vl3d-modes-group').textContent, [...node.querySelectorAll('.vl3d-modes-title')].map((title) => title.textContent)]));
   assert.deepEqual(groups, [['Parasitics tool', ['Parasitics', 'Coupling']], ['Current tool', ['Current density & reliability of every net']]], 'grouped, short, without the repeated plugin name, without the incompatible plugin');
+  const menuBox = await page.locator('#vl3dModeMenu').boundingBox();
+  assert.ok(menuBox.x >= 0 && menuBox.x + menuBox.width <= 1280, 'the menu stays in the window');
   await shot(page, 'toolbar-1280-menu');
   await page.keyboard.press('Escape');
   await page.evaluate(() => window.VL3D.plugins.open());
@@ -164,6 +166,8 @@ try {
   await page.evaluate(() => window.VL3D.tech.openPanel({ layer: 'M6' }));
   const panel = page.locator('#techPanel');
   assert.match(await panel.locator('.tech-heights').textContent(), /All metal thicknesses are placeholders.*not the heights drawn in 3D/s);
+  const windowBox = await panel.boundingBox();
+  assert.ok(windowBox.x >= 0 && windowBox.x + windowBox.width <= 1280);
   await shot(page, 'technology-placeholder');
   const drawn = await page.evaluate(() => window.VL3D.stack.layers().find((layer) => layer.name === 'M6'));
   const input = panel.locator('.tech-editor [data-field="thicknessUm"] input');
@@ -174,7 +178,7 @@ try {
   assert.deepEqual([edited.layer.thicknessUm, edited.layer.sources.thicknessUm, edited.layer.thickClass, edited.events], [3.4, 'user', 'thick', ['user']]);
   assert.ok(Math.abs(edited.layer.zTopUm - edited.layer.zBottomUm - 3.4) < 1e-6);
   assert.deepEqual(edited.stack, drawn, 'the drawn stack does not change');
-  assert.match(await panel.locator('.tech-heights').textContent(), /1? of 2 metal thicknesses are placeholders|1 of \d/);
+  assert.match(await panel.locator('.tech-heights').textContent(), /^2 of 3 metal thicknesses are placeholders/);
   await shot(page, 'technology-thickness');
   await pause(700); // saved on the server
   const files = await page.evaluate(async () => (await (await fetch('/api/user-data', { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ entries: [{ kind: 'tech', key: window.VL3D.tech.get().technologyId }] }) })).json()).entries[0].value);
@@ -198,8 +202,8 @@ try {
   // A layer profile as the source.
   await third.evaluate(() => window.VL3D.tech.reset());
   await third.evaluate(() => window.VL3D.tech.openPanel());
-  await third.locator('#techImportFile').setInputFiles({ name: 'process.json', mimeType: 'application/json', buffer: Buffer.from(JSON.stringify({ schemaVersion: 1, id: 'fictional', streamLayers: { '1/0': { name: 'M5', thicknessUm: 0.9, electrical: { material: 'Cu' } }, '2/0': { name: 'M6', thicknessUm: 3 }, '3/0': { name: 'M9', thicknessUm: 1 } } })) });
-  await third.locator('.tech-status', { hasText: 'process.json: 2 of its 3 layers are in this layout' }).waitFor();
+  await third.locator('#techImportFile').setInputFiles({ name: 'process.json', mimeType: 'application/json', buffer: Buffer.from(JSON.stringify({ schemaVersion: 1, id: 'fictional', streamLayers: { '1/0': { name: 'M5', thicknessUm: 0.9, electrical: { material: 'Cu' } }, '2/0': { name: 'M6', thicknessUm: 3 }, '3/0': { name: 'M9', thicknessUm: 1 }, '4/0': { name: 'M1', thicknessUm: 0.2 } } })) });
+  await third.locator('.tech-status', { hasText: 'process.json: 3 of its 4 layers are in this layout' }).waitFor();
   assert.equal(await third.locator('.tech-heights').isVisible(), false, 'nothing is a placeholder any more');
 
   // ---- no plugins: what to do -----------------------------------------------------------------------------------------------

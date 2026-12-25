@@ -149,7 +149,7 @@ try {
   await page.keyboard.press('Enter');
   await page.waitForFunction(() => window.VL3D.modes.active() === 'hello-nets');
   assert.ok(modeModuleRequests.some((url) => url.endsWith('/ext/hello-mode/mode.js')), 'first activation imports the lazy module');
-  assert.match(await switcherButton.textContent(), /Net table \(example\)/);
+  assert.match(await switcherButton.textContent(), /^Hello analysis mode$/);
   const dock = page.locator('.vl3d-dock[data-mode="hello-nets"]');
   await dock.waitFor({ state: 'visible' });
   await page.waitForFunction((before) => document.querySelector('#viewport').clientHeight < before - 100, viewportBefore.height);

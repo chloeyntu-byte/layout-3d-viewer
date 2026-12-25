@@ -543,7 +543,7 @@ export function createTable(container, options = {}) {
         if (remote && column.extra) restart(true); else { layoutHead(); render(); }
       });
       item.append(box, el('span', '', column.title));
-      if (noRoom || column.help) item.append(el('small', '', [noRoom ? 'No room here; the table scrolls sideways when it is shown.' : '', column.help || ''].filter(Boolean).join(' ')));
+      if (noRoom || column.help) item.append(el('small', '', noRoom ? 'No room at this width' : column.help));
       popover.append(item);
     }
     if (Object.keys(widths).length || keep.size || columns.some((column) => Boolean(column.hidden) !== hidden.has(column.key))) {

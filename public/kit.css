@@ -91,6 +91,7 @@ body.light-theme .vl3d-kit-badge.is-warn { color: color-mix(in srgb, var(--warn)
 .vl3d-dock-body > .vl3d-kit-table:only-child { height: 100%; }
 
 @container (max-width: 900px) { .vl3d-kit-table-bar .vl3d-kit-btn.is-menu { min-width: 28px; padding: 0 6px; } .vl3d-kit-table-bar .is-menu > span:last-child { display: none; } .vl3d-kit-find { flex-basis: 200px; } }
+@container (max-width: 400px) { .vl3d-kit-table-bar { gap: 4px; } .vl3d-kit-find { flex: 1 1 96px; min-width: 96px; } .vl3d-kit-table-bar .vl3d-kit-spring { display: none; } }
 
 /* ---- form ---- */
 .vl3d-kit-form { container-type: inline-size; display: grid; gap: 7px; }

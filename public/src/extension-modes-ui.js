@@ -62,6 +62,10 @@ export function createModeSwitcher({ toolbar, onSelect, onExcitation, onManage }
   const outside = (event) => { if (!cluster.contains(event.target)) close(); };
   const open = () => {
     menu.hidden = false;
+    // The button may stand near the right edge: the menu then opens towards the left.
+    menu.style.left = '0';
+    const over = menu.getBoundingClientRect().right - (window.innerWidth - 8);
+    if (over > 0) menu.style.left = `${-Math.ceil(over)}px`;
     button.setAttribute('aria-expanded', 'true');
     document.addEventListener('pointerdown', outside, true);
     (items.find((item) => item.getAttribute('aria-checked') === 'true' && !item.disabled) || items.find((item) => !item.disabled))?.focus();
