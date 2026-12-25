@@ -1,11 +1,13 @@
 // Extension mounts for tools/server.mjs: discovery, static files, reverse proxy and lazily started backends.
-// Only directories the user mounts explicitly (--extension, VL3D_EXTENSIONS, config `extensions`) are
-// served; backend commands come only from those manifests and only ever listen on loopback.
+// Only directories the user mounts (--extension, VL3D_EXTENSIONS, config `extensions`) or keeps in a plugin
+// directory (tools/plugins.mjs) are served; backend commands come only from those manifests and only ever
+// listen on loopback. Plugins that name the same `backend.service` share one process.
 import { spawn } from 'node:child_process';
 import { lstatSync, readFileSync, realpathSync, statSync, createReadStream } from 'node:fs';
 import { request as httpRequest } from 'node:http';
 import { createServer as createNetServer, connect as netConnect } from 'node:net';
 import { delimiter, extname, isAbsolute, join, relative, resolve, sep } from 'node:path';
+import { findExecutable } from './runtime_paths.mjs';
 
 export const EXTENSION_MANIFEST = 'vl3d-extension.json';
 export const EXTENSION_API_VERSION = 1;
@@ -13,6 +15,7 @@ export const PROXY_BODY_LIMIT_BYTES = 256 * 1024 * 1024;
 const MANIFEST_MAX_BYTES = 64 * 1024;
 const BACKEND_START_TIMEOUT_MS = 30 * 1000;
 const PROXY_TIMEOUT_MS = 15 * 60 * 1000;
+const BACKEND_STOP_GRACE_MS = 3000;
 const ID_PATTERN = /^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$/;
 const LOOPBACK_HOSTS = new Set(['127.0.0.1', 'localhost', '[::1]', '::1']);
 const HOP_BY_HOP = new Set([
@@ -114,12 +117,15 @@ function validBackendUrl(value) {
 function normalizeBackend(backend, directory) {
   if (backend == null) return null;
   if (typeof backend !== 'object' || Array.isArray(backend)) throw new ExtensionError(400, 'E2024', 'backend must be an object');
-  const healthPath = backend.healthPath == null ? '' : String(backend.healthPath);
+  // A shared service: every plugin naming the same id is served by one process (docs/PLUGINS.md).
+  const service = backend.service == null ? '' : String(backend.service);
+  if (backend.service != null && !ID_PATTERN.test(service)) throw new ExtensionError(400, 'E2024', 'backend.service must be 1-64 characters [A-Za-z0-9._-], starting with a letter or digit');
+  const healthPath = backend.healthPath == null ? (service ? '/health' : '') : String(backend.healthPath);
   if (healthPath && !healthPath.startsWith('/')) throw new ExtensionError(400, 'E2024', 'backend.healthPath must start with /');
   if (backend.url != null) {
     const url = validBackendUrl(backend.url);
     if (!url) throw new ExtensionError(400, 'E2024', 'backend.url must be an http:// URL on 127.0.0.1, localhost or [::1]');
-    return { kind: 'url', url: url.href.replace(/\/$/, ''), healthPath };
+    return { kind: 'url', url: url.href.replace(/\/$/, ''), healthPath, service };
   }
   if (!Array.isArray(backend.command) || !backend.command.length || backend.command.some((part) => typeof part !== 'string' || !part || part.includes('\0'))) {
     throw new ExtensionError(400, 'E2024', 'backend needs either url or a non-empty command array of strings');
@@ -128,10 +134,13 @@ function normalizeBackend(backend, directory) {
   const cwdText = backend.cwd == null ? '.' : String(backend.cwd);
   const expandedCwd = cwdText.replace(/^\{extensionDir\}(?=\/|$)/, '.').replace(/^\.\/?$/, '.');
   if (/\{(?:python|port)\}/.test(expandedCwd)) throw new ExtensionError(400, 'E2024', 'backend.cwd may only use the {extensionDir} placeholder');
-  const cwd = expandedCwd === '.' ? directory : join(directory, relativeInside(expandedCwd.replace(/^\.\//, ''), 'backend.cwd'));
+  // Several plugins of one repository share a service that lives above them ("{extensionDir}/../.."), so a
+  // service may start in a parent directory; a private backend stays inside its own extension.
+  const cwd = expandedCwd === '.' ? directory : service && !isAbsolute(expandedCwd) ? resolve(directory, expandedCwd)
+    : join(directory, relativeInside(expandedCwd.replace(/^\.\//, ''), 'backend.cwd'));
   let realCwd;
   try { realCwd = realpathSync(cwd); } catch { throw new ExtensionError(400, 'E2024', 'backend.cwd does not exist'); }
-  if (!within(directory, realCwd) || !statSync(realCwd).isDirectory()) throw new ExtensionError(400, 'E2024', 'backend.cwd must be a directory inside the extension');
+  if (!statSync(realCwd).isDirectory() || (!service && !within(directory, realCwd))) throw new ExtensionError(400, 'E2024', `backend.cwd must be a directory${service ? '' : ' inside the extension'}`);
   const env = {};
   if (backend.env != null) {
     if (typeof backend.env !== 'object' || Array.isArray(backend.env)) throw new ExtensionError(400, 'E2024', 'backend.env must be an object of strings');
@@ -140,7 +149,7 @@ function normalizeBackend(backend, directory) {
       env[key] = value;
     }
   }
-  return { kind: 'command', command: [...backend.command], cwd: realCwd, env, healthPath };
+  return { kind: 'command', command: [...backend.command], cwd: realCwd, env, healthPath, service };
 }
 
 const MODE_ID_PATTERN = /^[a-z0-9][a-z0-9-]{0,63}$/;
@@ -204,6 +213,8 @@ export function loadExtensionManifest(path) {
   return {
     id,
     name: String(manifest.name || id).slice(0, 120),
+    description: String(manifest.description || '').slice(0, 300),
+    settings: manifest.settings === true,
     version: String(manifest.version || '0.0.0').slice(0, 40),
     apiVersion,
     entry,
@@ -225,17 +236,17 @@ function freeLoopbackPort() {
   });
 }
 
-function probe(port, healthPath, timeoutMs = 1000) {
+function probe(port, healthPath, timeoutMs = 1000, host = '127.0.0.1') {
   return new Promise((resolveProbe) => {
     if (!healthPath) {
-      const socket = netConnect({ host: '127.0.0.1', port });
+      const socket = netConnect({ host, port });
       const done = (ok) => { socket.destroy(); resolveProbe(ok); };
       socket.setTimeout(timeoutMs, () => done(false));
       socket.once('connect', () => done(true));
       socket.once('error', () => done(false));
       return;
     }
-    const req = httpRequest({ host: '127.0.0.1', port, path: healthPath, method: 'GET', timeout: timeoutMs }, (res) => {
+    const req = httpRequest({ host, port, path: healthPath, method: 'GET', timeout: timeoutMs }, (res) => {
       res.resume();
       resolveProbe(res.statusCode >= 200 && res.statusCode < 300);
     });
@@ -254,29 +265,51 @@ function filteredHeaders(headers, extra = {}) {
   return { ...result, ...extra };
 }
 
+// Where a request for this extension goes: its own process, or the service it shares.
+function backendKey(extension) {
+  return extension.backend?.service ? `service:${extension.backend.service}` : `extension:${extension.id}`;
+}
+
 export class ExtensionRegistry {
+  // options.plugins: { scan(), disabled(), setDisabled(id, value), directories() } from tools/plugins.mjs (optional).
   constructor(requests = [], options = {}) {
     // `{python}` in backend commands: VL3D_PYTHON, then the configured native/tools Python, then python3.
     this.python = options.python || 'python3';
     this.extensions = new Map();
     this.rejected = [];
+    this.shadowed = [];
     this.backends = new Map();
+    this.failures = new Map(); // backend key -> { code, message, output, at }: why it is not running
     this.log = options.log || ((message) => process.stderr.write(`${message}\n`));
     this.environment = options.environment || process.env;
+    this.contacted = new Set(); // `backend.url` programs that answered (the server does not start or watch them)
     this.serverUrl = options.serverUrl || (() => '');
-    for (const request of requests) {
-      if (request.error) { this.reject(request, new ExtensionError(400, 'E2024', request.error)); continue; }
-      try {
-        const extension = loadExtensionManifest(request.path);
-        const clash = extension.modes.find((mode) => [...this.extensions.values()].some((other) => other.modes.some((entry) => entry.id === mode.id)));
-        if (clash) throw new ExtensionError(409, 'E2024', `Mode id ${clash.id} is already declared by another mounted extension`);
-        if (this.extensions.has(extension.id)) {
-          throw new ExtensionError(409, 'E2024', `Extension id ${extension.id} is already mounted from ${this.extensions.get(extension.id).directory}`);
-        }
-        this.extensions.set(extension.id, { ...extension, source: request.source });
-      } catch (error) {
-        this.reject(request, error);
+    this.plugins = options.plugins || null;
+    this.mountRequests = [...requests];
+    this.stopping = false;
+    for (const request of requests) this.mount(request);
+    this.scanPlugins();
+  }
+
+  mount(request) {
+    if (request.error) { this.reject(request, new ExtensionError(400, 'E2024', request.error)); return null; }
+    try {
+      const extension = loadExtensionManifest(request.path);
+      const sameId = this.extensions.get(extension.id);
+      if (sameId && request.plugin) {
+        // An explicit mount (a development copy) wins over the installed plugin of the same id.
+        if (sameId.directory !== extension.directory) this.shadowed.push({ id: extension.id, path: extension.directory, by: sameId.directory, source: request.source });
+        return null;
       }
+      const clash = extension.modes.find((mode) => [...this.extensions.values()].some((other) => other.modes.some((entry) => entry.id === mode.id)));
+      if (clash) throw new ExtensionError(409, 'E2024', `Mode id ${clash.id} is already declared by another mounted extension`);
+      if (sameId) throw new ExtensionError(409, 'E2024', `Extension id ${extension.id} is already mounted from ${sameId.directory}`);
+      const record = { ...extension, source: request.source, plugin: request.plugin === true, enabled: !(request.plugin && this.plugins?.disabled().has(extension.id)) };
+      this.extensions.set(extension.id, record);
+      return record;
+    } catch (error) {
+      this.reject(request, error);
+      return null;
     }
   }
 
@@ -286,7 +319,84 @@ export class ExtensionRegistry {
     this.log(`VL3D extension mount rejected (${entry.code}): ${entry.path || entry.source}: ${entry.message}`);
   }
 
+  scanPlugins() {
+    if (!this.plugins) return;
+    for (const request of this.plugins.scan()) this.mount(request);
+  }
+
+  // Looks again at every mount and plugin directory: new, removed and edited manifests take effect. A
+  // backend keeps running unless its command changed or nobody uses it any more.
+  async rescan() {
+    const previous = this.extensions;
+    this.extensions = new Map();
+    this.rejected = [];
+    this.shadowed = [];
+    for (const request of this.mountRequests) this.mount(request);
+    this.scanPlugins();
+    for (const [id, extension] of this.extensions) if (!extension.plugin && previous.has(id)) extension.enabled = previous.get(id).enabled;
+    for (const [key, record] of [...this.backends]) {
+      const user = this.usersOf(key)[0];
+      if (!user || JSON.stringify(user.backend) !== JSON.stringify(record.backend)) await this.stopBackend(key);
+    }
+  }
+
+  // The state file may have been changed by `vl3d plugins enable|disable` while this server runs.
+  async syncEnabled() {
+    const disabled = this.plugins?.disabled();
+    if (!disabled) return;
+    for (const extension of this.extensions.values()) {
+      if (extension.plugin && extension.enabled === disabled.has(extension.id)) {
+        extension.enabled = !extension.enabled;
+        if (!extension.enabled) await this.reclaim(extension);
+      }
+    }
+  }
+
   get size() { return this.extensions.size; }
+
+  // A mounted and enabled extension, or an ExtensionError (404).
+  require(id) {
+    const extension = this.extensions.get(id);
+    if (!extension) throw new ExtensionError(404, 'E2024', `No extension ${id} is mounted`);
+    if (!extension.enabled) throw new ExtensionError(404, 'E2024', `Extension ${id} is disabled`);
+    return extension;
+  }
+
+  usersOf(key) {
+    return [...this.extensions.values()].filter((extension) => extension.enabled && extension.backend && backendKey(extension) === key);
+  }
+
+  // Plugins keep the choice across restarts; an explicit mount is switched for this server run only.
+  async setEnabled(id, enabled) {
+    const extension = this.extensions.get(id);
+    if (!extension) throw new ExtensionError(404, 'E2024', `No extension ${id} is mounted`);
+    if (extension.plugin) this.plugins?.setDisabled(id, !enabled);
+    extension.enabled = Boolean(enabled);
+    if (!extension.enabled) await this.reclaim(extension);
+    return extension;
+  }
+
+  // Stops the backend of a disabled extension once no enabled one uses it.
+  async reclaim(extension) {
+    if (!extension.backend || this.usersOf(backendKey(extension)).length) return;
+    await this.stopBackend(backendKey(extension));
+    this.failures.delete(backendKey(extension));
+  }
+
+  // { service, state: 'stopped'|'starting'|'ready'|'error', detail?, external? } or null without a backend.
+  backendState(extension) {
+    if (!extension.backend) return null;
+    const key = backendKey(extension);
+    const record = this.backends.get(key);
+    const failure = this.failures.get(key);
+    const state = record?.ready || (this.contacted.has(key) && !failure) ? 'ready' : record?.starting ? 'starting' : failure ? 'error' : 'stopped';
+    return {
+      service: extension.backend.service || null,
+      state,
+      ...(extension.backend.kind === 'url' ? { external: true } : {}),
+      ...(state === 'error' ? { detail: failure.message } : {}),
+    };
+  }
 
   publicList() {
     return {
@@ -294,6 +404,7 @@ export class ExtensionRegistry {
       extensions: [...this.extensions.values()].map((extension) => ({
         id: extension.id,
         name: extension.name,
+        description: extension.description,
         version: extension.version,
         apiVersion: extension.apiVersion,
         entry: `/ext/${encodeURIComponent(extension.id)}/${extension.entry.split('/').map(encodeURIComponent).join('/')}`,
@@ -301,15 +412,72 @@ export class ExtensionRegistry {
         activation: extension.activation,
         modes: extension.modes,
         provides: extension.provides,
+        settings: extension.settings,
+        enabled: extension.enabled,
+        plugin: extension.plugin,
+        backend: this.backendState(extension),
       })),
       rejected: this.rejected.map(({ code, message, source }) => ({ code, message, source })),
     };
   }
 
+  // The plugin manager's view (loopback only): the public list plus where things are and why they failed.
+  managerList() {
+    const list = this.publicList();
+    return {
+      ...list,
+      extensions: list.extensions.map((entry) => {
+        const extension = this.extensions.get(entry.id);
+        const failure = extension.backend ? this.failures.get(backendKey(extension)) : null;
+        return { ...entry, directory: extension.directory, source: extension.source,
+          ...(entry.backend?.state === 'error' && failure?.output ? { backend: { ...entry.backend, output: failure.output } } : {}) };
+      }),
+      rejected: this.rejected.map(({ path, code, message, source }) => ({ path, code, message, source })),
+      shadowed: this.shadowed,
+      directories: this.plugins?.directories() || [],
+    };
+  }
+
+  // Static checks, no process started: [{ id, level: 'ok'|'warning'|'error', message, hint? }].
+  doctor() {
+    const checks = [];
+    const add = (id, level, message, hint) => checks.push({ id, level, message, ...(hint ? { hint } : {}) });
+    for (const directory of this.plugins?.directories() || []) {
+      if (!directory.exists) add('', directory.default ? 'ok' : 'warning', `Plugin directory ${directory.path} does not exist`, directory.default ? 'Create it to install plugins there.' : `Named by ${directory.source}.`);
+    }
+    for (const entry of this.rejected) add('', 'error', `${entry.path || entry.source}: ${entry.message}`, 'Fix the manifest field or path, then rescan.');
+    for (const entry of this.shadowed) add(entry.id, 'warning', `${entry.path} is not used: ${entry.by} has the same id and comes first`);
+    const services = new Map();
+    for (const extension of this.extensions.values()) {
+      const { backend } = extension;
+      if (!extension.enabled) { add(extension.id, 'ok', 'Disabled'); continue; }
+      if (!backend) { add(extension.id, 'ok', 'Ready (no backend)'); continue; }
+      const state = this.backendState(extension);
+      if (state.state === 'error') { add(extension.id, 'error', state.detail, 'Restart the backend after fixing the cause.'); continue; }
+      if (backend.kind === 'command') {
+        const program = this.expandValues(extension, 0)(backend.command[0]);
+        if (!findExecutable(program, { ...this.environment, ...backend.env })) {
+          add(extension.id, 'error', `Backend program ${program} was not found`, backend.command[0].includes('{python}') ? 'Set VL3D_PYTHON or tools.python to a Python 3 executable.' : 'Check backend.command in its manifest.');
+          continue;
+        }
+      }
+      if (backend.service) {
+        const first = services.get(backend.service);
+        const signature = JSON.stringify([backend.kind, backend.url, backend.command, backend.cwd, backend.env]);
+        if (!first) services.set(backend.service, { id: extension.id, signature });
+        else if (first.signature !== signature) {
+          add(extension.id, 'warning', `Declares service ${backend.service} differently from ${first.id}; whichever is used first decides how it starts`, 'Use the same backend block in both manifests.');
+          continue;
+        }
+      }
+      add(extension.id, 'ok', state.state === 'ready' ? 'Backend is running' : 'Ready (backend starts on first use)');
+    }
+    return checks;
+  }
+
   // Resolves a static file of a mounted extension; throws ExtensionError (403/404) otherwise.
   staticFile(id, relativePath) {
-    const extension = this.extensions.get(id);
-    if (!extension) throw new ExtensionError(404, 'E2024', `No extension ${id} is mounted`);
+    const extension = this.require(id);
     const text = String(relativePath || '');
     const parts = text.split('/');
     if (!text || text.includes('\0') || text.includes('\\') || parts.some((part) => part === '..' || part === '' || part.startsWith('.'))) {
@@ -339,30 +507,44 @@ export class ExtensionRegistry {
     stream.pipe(res);
   }
 
+  expandValues(extension, port) {
+    const values = { port: String(port), python: this.python, extensionDir: extension.directory };
+    return (text) => String(text).replace(/\{(port|python|extensionDir)\}/g, (_, name) => values[name]);
+  }
+
+  fail(key, error) {
+    this.failures.set(key, { code: `VL3D-${String(error.code || 'E8010').replace(/^VL3D-/, '')}`, message: error.message, output: error.details?.output || '', at: Date.now() });
+  }
+
   async ensureBackend(extension) {
-    const backend = extension.backend;
+    const { backend } = extension;
     if (!backend) throw new ExtensionError(404, 'E8010', `Extension ${extension.id} declares no backend`);
+    const key = backendKey(extension);
     if (backend.kind === 'url') {
       const url = new URL(backend.url);
       return { host: url.hostname.replace(/^\[|\]$/g, ''), port: Number(url.port || 80), basePath: url.pathname.replace(/\/$/, '') };
     }
-    const running = this.backends.get(extension.id);
+    const running = this.backends.get(key);
     if (running?.ready && running.child.exitCode == null && running.child.signalCode == null) return running.target;
     if (running?.starting) return running.starting;
-    const record = { child: null, ready: false, target: null, starting: null };
+    if (this.stopping) throw new ExtensionError(503, 'E8010', 'The server is stopping');
+    const label = backend.service ? `Service ${backend.service}` : `Extension ${extension.id} backend`;
+    const record = { child: null, ready: false, target: null, starting: null, cancelled: false, backend };
+    this.failures.delete(key);
     record.starting = (async () => {
       const port = await freeLoopbackPort();
-      const values = { port: String(port), python: this.python, extensionDir: extension.directory };
-      const expand = (text) => String(text).replace(/\{(port|python|extensionDir)\}/g, (_, name) => values[name]);
-      const argv = backend.command.map(expand);
+      if (record.cancelled) throw new ExtensionError(503, 'E8010', `${label} was stopped while starting`);
+      const expandText = this.expandValues(extension, port);
+      const argv = backend.command.map(expandText);
       const environment = {
         ...this.environment,
-        ...Object.fromEntries(Object.entries(backend.env).map(([key, value]) => [key, expand(value)])),
-        VL3D_EXTENSION_ID: extension.id,
+        ...Object.fromEntries(Object.entries(backend.env).map(([name, value]) => [name, expandText(value)])),
+        ...(backend.service ? { VL3D_SERVICE_ID: backend.service } : { VL3D_EXTENSION_ID: extension.id }),
         VL3D_EXTENSION_PORT: String(port),
         VL3D_SERVER_URL: this.serverUrl(),
       };
       delete environment.VL3D_EXTENSIONS;
+      delete environment.VL3D_PLUGINS;
       const child = spawn(argv[0], argv.slice(1), { cwd: backend.cwd, env: environment, stdio: ['ignore', 'pipe', 'pipe'], detached: true });
       record.child = child;
       let output = '';
@@ -373,41 +555,80 @@ export class ExtensionRegistry {
         child.once('exit', (code, signal) => resolveExit({ code, signal }));
         child.once('error', (error) => resolveExit({ error }));
       });
-      child.once('exit', () => { if (this.backends.get(extension.id) === record) this.backends.delete(extension.id); });
+      child.once('exit', (code, signal) => {
+        if (this.backends.get(key) !== record || !record.ready) return;
+        this.backends.delete(key);
+        record.ready = false;
+        this.fail(key, new ExtensionError(502, 'E8010', `${label} exited (code ${code ?? signal}); it starts again on the next request`, { output: output.trim().slice(-1200) }));
+      });
       const deadline = Date.now() + BACKEND_START_TIMEOUT_MS;
       while (Date.now() < deadline) {
         const outcome = await Promise.race([exited, new Promise((resolveWait) => setTimeout(() => resolveWait(null), 150))]);
+        if (record.cancelled) throw new ExtensionError(503, 'E8010', `${label} was stopped while starting`);
         if (outcome) {
-          throw new ExtensionError(502, 'E8010', `Extension ${extension.id} backend exited during startup (${outcome.error?.message || `code ${outcome.code ?? outcome.signal}`})`, { output: output.trim().slice(-1200) });
+          throw new ExtensionError(502, 'E8010', `${label} exited during startup (${outcome.error?.message || `code ${outcome.code ?? outcome.signal}`})`, { output: output.trim().slice(-1200) });
         }
-        if (await probe(port, backend.healthPath)) {
+        if (await probe(port, backend.healthPath) && !record.cancelled) {
           record.ready = true;
           record.target = { host: '127.0.0.1', port, basePath: '' };
           return record.target;
         }
       }
       this.stopRecord(record);
-      throw new ExtensionError(504, 'E8010', `Extension ${extension.id} backend did not become ready within ${BACKEND_START_TIMEOUT_MS / 1000} s`, { output: output.trim().slice(-1200) });
+      throw new ExtensionError(504, 'E8010', `${label} did not become ready within ${BACKEND_START_TIMEOUT_MS / 1000} s`, { output: output.trim().slice(-1200) });
     })();
-    this.backends.set(extension.id, record);
+    this.backends.set(key, record);
     try {
       return await record.starting;
     } catch (error) {
-      if (this.backends.get(extension.id) === record) this.backends.delete(extension.id);
+      if (this.backends.get(key) === record) this.backends.delete(key);
+      if (!record.cancelled) this.fail(key, error);
       throw error;
     } finally {
       record.starting = null;
     }
   }
 
+  // Restart entry of the plugin manager: stops the process (all plugins of a shared service) and starts it.
+  async restartBackend(id) {
+    const extension = this.require(id);
+    if (!extension.backend) throw new ExtensionError(404, 'E8010', `Extension ${id} declares no backend`);
+    const key = backendKey(extension);
+    await this.stopBackend(key);
+    this.failures.delete(key);
+    const target = await this.ensureBackend(extension);
+    if (extension.backend.kind === 'url' && !(await probe(target.port, extension.backend.healthPath && `${target.basePath}${extension.backend.healthPath}`, 2000, target.host))) {
+      const error = new ExtensionError(502, 'E8010', `${extension.backend.url} does not answer`);
+      this.fail(key, error);
+      throw error;
+    }
+    if (extension.backend.kind === 'url') this.contacted.add(key);
+    return target;
+  }
+
   async proxy(req, res, id, rest, search, headers = {}) {
-    const extension = this.extensions.get(id);
-    if (!extension) throw new ExtensionError(404, 'E2024', `No extension ${id} is mounted`);
+    const extension = this.require(id);
+    // On a shared service every plugin has its own path prefix (its id), so features cannot collide.
+    await this.forward(req, res, extension, extension.backend?.service ? `${id}/${rest || ''}` : rest, search, headers, `/api/ext/${id}`, id);
+  }
+
+  // The root of a shared service (/health, /session, /jobs, …), for any enabled plugin that uses it.
+  async proxyService(req, res, service, rest, search, headers = {}) {
+    const extension = this.usersOf(`service:${service}`)[0];
+    if (!extension) throw new ExtensionError(404, 'E2024', `No enabled plugin uses a service ${service}`);
+    await this.forward(req, res, extension, rest, search, headers, `/api/services/${service}`, '');
+  }
+
+  async forward(req, res, extension, rest, search, headers, prefix, id) {
     const declared = Number(req.headers['content-length'] || 0);
     if (Number.isFinite(declared) && declared > PROXY_BODY_LIMIT_BYTES) throw new ExtensionError(413, 'E4004', 'Extension request body is too large');
+    const label = extension.backend?.service ? `Service ${extension.backend.service}` : `Extension ${extension.id} backend`;
+    const segments = String(rest || '').split('/');
+    if (extension.backend?.service && segments.some((part) => part === '..' || part === '.')) throw new ExtensionError(403, 'E2022', 'Service path is not allowed');
     const target = await this.ensureBackend(extension);
-    const path = `${target.basePath}/${String(rest || '').split('/').map(encodeURIComponent).join('/')}${search || ''}`;
+    const path = `${target.basePath}/${segments.map(encodeURIComponent).join('/')}${search || ''}`;
     await new Promise((resolveProxy, rejectProxy) => {
+      const external = extension.backend.kind === 'url' ? backendKey(extension) : '';
       const upstream = httpRequest({
         host: target.host,
         port: target.port,
@@ -415,11 +636,12 @@ export class ExtensionRegistry {
         path,
         headers: filteredHeaders(req.headers, {
           host: `${target.host.includes(':') ? `[${target.host}]` : target.host}:${target.port}`,
-          'x-forwarded-prefix': `/api/ext/${id}`,
-          'x-vl3d-extension': id,
+          'x-forwarded-prefix': prefix,
+          ...(id ? { 'x-vl3d-extension': id } : {}),
         }),
         timeout: PROXY_TIMEOUT_MS,
       }, (response) => {
+        if (external) { this.contacted.add(external); this.failures.delete(external); }
         res.writeHead(response.statusCode || 502, {
           ...headers,
           'cache-control': 'no-store',
@@ -429,9 +651,12 @@ export class ExtensionRegistry {
         response.once('end', resolveProxy);
         response.once('error', rejectProxy);
       });
-      upstream.once('timeout', () => upstream.destroy(new ExtensionError(504, 'E8010', `Extension ${id} backend timed out`)));
-      upstream.once('error', (error) => rejectProxy(error instanceof ExtensionError ? error
-        : new ExtensionError(502, 'E8010', `Extension ${id} backend is unavailable: ${error.message}`)));
+      upstream.once('timeout', () => upstream.destroy(new ExtensionError(504, 'E8010', `${label} timed out`)));
+      upstream.once('error', (error) => {
+        const reported = error instanceof ExtensionError ? error : new ExtensionError(502, 'E8010', `${label} is unavailable: ${error.message}`);
+        if (external) this.fail(external, reported);
+        rejectProxy(reported);
+      });
       let size = 0;
       req.on('data', (chunk) => {
         size += chunk.length;
@@ -451,7 +676,24 @@ export class ExtensionRegistry {
     try { process.kill(-child.pid, signal); } catch { try { child.kill(signal); } catch { /* already gone */ } }
   }
 
+  // Ends one backend and waits until its process is gone.
+  async stopBackend(key) {
+    const record = this.backends.get(key);
+    if (!record) return;
+    record.cancelled = true;
+    record.ready = false;
+    this.backends.delete(key);
+    const { child } = record;
+    if (!child?.pid || child.exitCode != null || child.signalCode != null) return;
+    const gone = new Promise((resolveExit) => child.once('exit', resolveExit));
+    this.stopRecord(record);
+    const timer = setTimeout(() => this.stopRecord(record, 'SIGKILL'), BACKEND_STOP_GRACE_MS);
+    await gone;
+    clearTimeout(timer);
+  }
+
   stopAll(signal = 'SIGTERM') {
+    this.stopping = true;
     for (const record of this.backends.values()) this.stopRecord(record, signal);
   }
 }

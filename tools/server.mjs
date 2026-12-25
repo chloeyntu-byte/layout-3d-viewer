@@ -63,7 +63,7 @@ import {
 } from './runtime_paths.mjs';
 import { errorPayload, getErrorDefinition } from './error_catalog.mjs';
 import { TraceService, TRACE_REQUEST_MAX_BYTES } from './trace_service.mjs';
-import { ExtensionRegistry, extensionMountRequests, resolveExtensionPython } from './extensions.mjs';
+import { createExtensionRegistry } from './plugins.mjs';
 
 const RAW_MAX_BYTES = 256 * 1024 * 1024;
 const JSON_MAX_BYTES = 384 * 1024 * 1024;
@@ -120,6 +120,7 @@ const opts = {
   authFd: null,
   parentFd: null,
   extensions: [],
+  plugins: [],
 };
 for (let index = 0; index < args.length; index += 1) {
   const arg = args[index];
@@ -136,6 +137,7 @@ for (let index = 0; index < args.length; index += 1) {
   else if (arg === '--auth-fd') opts.authFd = Number(optionValue(args, index++, arg));
   else if (arg === '--parent-fd') opts.parentFd = Number(optionValue(args, index++, arg));
   else if (arg === '--extension') opts.extensions.push(optionValue(args, index++, arg));
+  else if (arg === '--plugins') opts.plugins.push(optionValue(args, index++, arg));
   else throw new Error(`Unknown option: ${arg}`);
 }
 if (!Number.isInteger(opts.port) || opts.port < 0 || opts.port > 65535) {
@@ -206,12 +208,12 @@ const librarySessions = new LibrarySessionStore(root, {
   pdkProfiles: startupPdkProfiles,
   strictSymlinks,
 });
-// Extension mounts: --extension (repeatable) > VL3D_EXTENSIONS > config `extensions`; see docs/EXTENSION_API.md.
-const extensionRegistry = new ExtensionRegistry(extensionMountRequests({
-  cli: opts.extensions, environment: process.env, config: startupConfig, cwd: process.cwd(), root,
-}), {
+// Extension mounts: --extension (repeatable) > VL3D_EXTENSIONS > config `extensions` (docs/EXTENSION_API.md), then
+// plugin directories: --plugins (repeatable) > VL3D_PLUGINS > config `plugins` > <data dir>/plugins (docs/PLUGINS.md).
+const extensionRegistry = createExtensionRegistry({
+  extensions: opts.extensions, plugins: opts.plugins, config: startupConfig, root, dataRoot,
+  configDirectory: runtimePaths.configDirectory,
   serverUrl: () => (listeningPort ? `http://127.0.0.1:${listeningPort}` : ''),
-  python: resolveExtensionPython(process.env, startupConfig),
 });
 const acceptedHosts = new Set();
 const types = new Map([
@@ -2102,6 +2104,26 @@ function profileSourceFile(id) {
   return null;
 }
 
+// Plugin manager: GET lists plugins, directories and backend states; POST { action, id } changes them.
+async function handlePluginManager(req, res) {
+  if (req.method === 'GET') {
+    await extensionRegistry.syncEnabled();
+    sendJson(res, 200, extensionRegistry.managerList());
+    return;
+  }
+  if (req.method !== 'POST') { sendApiError(res, 405, new Error('Use GET or POST'), 'E9003'); return; }
+  try {
+    const { action, id } = await readJsonBody(req);
+    if (action === 'enable' || action === 'disable') await extensionRegistry.setEnabled(String(id ?? ''), action === 'enable');
+    else if (action === 'restart') await extensionRegistry.restartBackend(String(id ?? ''));
+    else if (action === 'rescan') await extensionRegistry.rescan();
+    else throw codedError(400, 'E9003', 'action must be enable, disable, restart or rescan');
+    sendJson(res, 200, extensionRegistry.managerList());
+  } catch (error) {
+    sendApiError(res, error.status || 500, error, 'E9001');
+  }
+}
+
 async function handleExtensionApi(req, res, pathname, search) {
   if (pathname === '/api/profiles/source' && req.method === 'GET') {
     const id = new URLSearchParams(search || '').get('id') || '';
@@ -2111,7 +2133,13 @@ async function handleExtensionApi(req, res, pathname, search) {
     return true;
   }
   if (pathname === '/api/extensions' && (req.method === 'GET' || req.method === 'HEAD')) {
+    await extensionRegistry.syncEnabled();
     sendJson(res, 200, extensionRegistry.publicList());
+    return true;
+  }
+  if (pathname === '/api/plugins') { await handlePluginManager(req, res); return true; }
+  if (pathname === '/api/plugins/doctor' && req.method === 'GET') {
+    sendJson(res, 200, { checks: extensionRegistry.doctor() });
     return true;
   }
   if (pathname === '/api/layouts/source' && req.method === 'GET') {
@@ -2122,10 +2150,11 @@ async function handleExtensionApi(req, res, pathname, search) {
     else sendJson(res, 200, { key, path });
     return true;
   }
-  const match = pathname.match(/^\/api\/ext\/([^/]+)(?:\/(.*))?$/);
+  const match = pathname.match(/^\/api\/(ext|services)\/([^/]+)(?:\/(.*))?$/);
   if (!match) return false;
   try {
-    await extensionRegistry.proxy(req, res, match[1], match[2] || '', search, securityHeaders());
+    if (match[1] === 'services') await extensionRegistry.proxyService(req, res, match[2], match[3] || '', search, securityHeaders());
+    else await extensionRegistry.proxy(req, res, match[2], match[3] || '', search, securityHeaders());
   } catch (error) {
     if (res.headersSent) res.destroy(error);
     else sendApiError(res, error.status || 502, error, 'E8010');
@@ -2468,7 +2497,8 @@ async function handleStatic(req, res, pathname, search) {
       metadata = statSync(filePath);
     }
     filePath = realpathSync(filePath);
-    if (!isWithin(boundary, filePath) || !isAllowedPublicFile(filePath)) {
+    // Installed plugins live under the data directory but are served only through /ext/<id>/.
+    if (!isWithin(boundary, filePath) || !isAllowedPublicFile(filePath) || (dataRoute && isWithin(join(dataRoot, 'plugins'), filePath))) {
       send(res, 403, 'Forbidden');
       return;
     }

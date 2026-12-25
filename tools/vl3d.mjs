@@ -8,6 +8,8 @@ import { basename, dirname, isAbsolute, join, relative, resolve, sep } from 'nod
 import { fileURLToPath, pathToFileURL } from 'node:url';
 import { gunzipSync } from 'node:zlib';
 import { diagnosticIssue, errorPayload, getErrorDefinition } from './error_catalog.mjs';
+import { createExtensionRegistry, runPluginsCommand } from './plugins.mjs';
+import { loadProjectConfig } from './layout_catalog.mjs';
 import { ensurePrivateDirectory, findExecutable, resolveRuntimePaths } from './runtime_paths.mjs';
 
 export const CONFIG_SCHEMA_VERSION = 1;
@@ -202,7 +204,15 @@ export function parseCli(argv = process.argv.slice(2)) {
     cli.command = argv[0];
     index = 1;
   }
-  if (!['doctor', 'setup', 'gui', 'web', 'start'].includes(cli.command)) throw new CliError(`Unknown command: ${cli.command}`);
+  if (cli.command === 'plugins') {
+    cli.action = argv[index] && !argv[index].startsWith('-') ? argv[index++] : 'list';
+    if (!['list', 'enable', 'disable', 'doctor'].includes(cli.action)) throw new CliError(`Unknown plugins command: ${cli.action} (use list, enable, disable or doctor)`);
+    if (['enable', 'disable'].includes(cli.action)) {
+      cli.pluginId = argv[index] && !argv[index].startsWith('-') ? argv[index++] : '';
+      if (!cli.pluginId && !argv.includes('--help') && !argv.includes('-h')) throw new CliError(`vl3d plugins ${cli.action} needs a plugin id`);
+    }
+  }
+  if (!['doctor', 'setup', 'gui', 'web', 'start', 'plugins'].includes(cli.command)) throw new CliError(`Unknown command: ${cli.command}`);
   const valueOptions = new Map([
     ['--root', 'root'], ['--host', 'host'], ['--port', 'port'], ['--config', 'config'],
     ['--python', 'python'], ['--browser', 'browser'], ['--picker', 'picker'], ['--xprop', 'xprop'],
@@ -220,6 +230,7 @@ export function parseCli(argv = process.argv.slice(2)) {
     else if (arg === '--native') cli.native = true;
     else if (arg === '--enable-oa') cli.values.enableOa = true;
     else if (arg === '--extension') (cli.values.extensions ||= []).push(optionValue(argv, index++, arg));
+    else if (arg === '--plugins') (cli.values.plugins ||= []).push(optionValue(argv, index++, arg));
     else if (arg === '--no-oa') cli.values.enableOa = false;
     else if (arg === '--help' || arg === '-h') cli.help = true;
     else throw new CliError(`Unknown option: ${arg}`);
@@ -228,7 +239,8 @@ export function parseCli(argv = process.argv.slice(2)) {
   if (cli.install && cli.command !== 'setup') throw new CliError('--install is only valid with setup');
   if (cli.native && !['doctor', 'setup'].includes(cli.command)) throw new CliError('--native is only valid with doctor or setup');
   if (cli.dryRun && !['gui', 'web', 'start'].includes(cli.command)) throw new CliError('--dry-run is only valid with gui, web, or start');
-  if (cli.values.extensions && !['web', 'start', 'doctor'].includes(cli.command)) throw new CliError('--extension is only valid with web, start, or doctor');
+  if (cli.values.extensions && !['web', 'start', 'doctor', 'plugins'].includes(cli.command)) throw new CliError('--extension is only valid with web, start, doctor, or plugins');
+  if (cli.values.plugins && !['web', 'start', 'doctor', 'plugins'].includes(cli.command)) throw new CliError('--plugins is only valid with web, start, doctor, or plugins');
   return cli;
 }
 
@@ -939,6 +951,8 @@ export async function resolveConfiguration(cli, options = {}) {
   effective.tools.browser = tools.browser.path || tools.browser.selected;
   // Browser extensions mounted on the command line; VL3D_EXTENSIONS and config `extensions` are read by the server.
   effective.extensions = (cli.values.extensions || []).map((value) => absolutePath(value, invocationCwd, home));
+  // Likewise plugin directories; VL3D_PLUGINS, config `plugins` and <data dir>/plugins are read by the server.
+  effective.plugins = (cli.values.plugins || []).map((value) => absolutePath(value, invocationCwd, home));
   return {
     env,
     home,
@@ -1195,6 +1209,7 @@ export function buildStartPlan(report) {
   const args = [serverPath, '--root', effective.root, '--host', effective.host, '--port', String(effective.port)];
   if (effective.enableOa) args.push('--enable-oa');
   for (const directory of effective.extensions || []) args.push('--extension', directory);
+  for (const directory of effective.plugins || []) args.push('--plugins', directory);
   const environment = { ...report.internal.env };
   const assignments = {};
   const add = (name, value) => {
@@ -1397,13 +1412,16 @@ function printDoctor(report) {
 
 function usage() {
   return [
-    'Usage: vl3d [gui|web|doctor|setup] [options]',
+    'Usage: vl3d [gui|web|doctor|setup|plugins] [options]',
     '',
     'Commands:',
     '  gui                 Start the native Tk/OpenGL application (default)',
     '  web                 Start the browser compatibility UI',
     '  start               Deprecated alias for web',
     '  doctor              Detect dependencies, paths, permissions, and port readiness',
+    '  plugins [list]      Show installed plugins, their state and the plugin directories',
+    '  plugins enable|disable ID   Switch a plugin on or off (kept across restarts)',
+    '  plugins doctor      Check every plugin and start its backend once',
     '  setup [--write]      Propose or save configuration',
     '  setup --native --install  Create the private native Python environment and save it',
     '',
@@ -1414,9 +1432,24 @@ function usage() {
     '  --library PATH --license VALUE --enable-oa --no-oa',
     '  --native-python FILE --venv DIR --wheelhouse DIR --dry-run',
     '  --extension DIR     Mount a browser extension directory (web; repeatable; see docs/EXTENSION_API.md)',
+    '  --plugins DIR       Use every plugin in DIR (web, plugins; repeatable; see docs/PLUGINS.md)',
     '',
     'Priority: command line > VL3D environment > user XDG config > project config > auto-detection.',
   ].join('\n');
+}
+
+// `vl3d plugins ...`: the same mounts and directories as `vl3d web`, without the full environment check.
+async function pluginsCommand(cli) {
+  const env = { ...process.env };
+  if (cli.values.config) env.VL3D_CONFIG = absolutePath(cli.values.config, process.cwd(), env.HOME || homedir());
+  if (cli.values.python) env.VL3D_PYTHON = absolutePath(cli.values.python, process.cwd(), env.HOME || homedir());
+  const root = absolutePath(cli.values.root || env.VL3D_ROOT || INSTALL_ROOT, process.cwd(), env.HOME || homedir());
+  const paths = resolveRuntimePaths(root, env);
+  const registry = createExtensionRegistry({
+    extensions: cli.values.extensions, plugins: cli.values.plugins, environment: env, config: loadProjectConfig(root, env).config,
+    root, dataRoot: paths.dataRoot, configDirectory: paths.configDirectory, log: () => {},
+  });
+  return runPluginsCommand(registry, { action: cli.action, id: cli.pluginId, json: cli.json });
 }
 
 async function main(argv = process.argv.slice(2)) {
@@ -1428,6 +1461,7 @@ async function main(argv = process.argv.slice(2)) {
       process.stdout.write(`${usage()}\n`);
       return 0;
     }
+    if (cli.command === 'plugins') return await pluginsCommand(cli);
     let report = await runDoctor(cli);
     if (cli.command === 'doctor') {
       if (cli.json) process.stdout.write(`${JSON.stringify(withoutInternal(report), null, 2)}\n`);
