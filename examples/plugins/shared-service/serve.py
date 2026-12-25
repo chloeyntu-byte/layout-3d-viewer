@@ -29,7 +29,7 @@ def rows(body):
 def loop(body):
     """Biot-Savart sum over 48 straight segments; coordinates in um, field in tesla for 1 A."""
     cx, cy, cz = body["center"]
-    radius, steps = body["radiusUm"], int(body.get("steps", 11))
+    radius, steps, dz = body["radiusUm"], int(body.get("steps", 11)), body["zStepUm"]
     segments = []
     for index in range(48):
         a, b = 2 * math.pi * index / 48, 2 * math.pi * (index + 1) / 48
@@ -39,7 +39,7 @@ def loop(body):
     for iz in range(-2, 3):
         for iy in range(steps):
             for ix in range(steps):
-                x, y, z = (radius * 1.5 * (2 * ix / (steps - 1) - 1), radius * 1.5 * (2 * iy / (steps - 1) - 1), radius * 0.3 * iz)
+                x, y, z = (radius * 1.5 * (2 * ix / (steps - 1) - 1), radius * 1.5 * (2 * iy / (steps - 1) - 1), dz * iz)
                 bx = by = bz = 0.0
                 for sx, sy, dx, dy in segments:
                     rx, ry = x - sx, y - sy

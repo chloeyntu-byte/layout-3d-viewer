@@ -3,10 +3,10 @@
 // directory (tools/plugins.mjs) are served; backend commands come only from those manifests and only ever
 // listen on loopback. Plugins that name the same `backend.service` share one process.
 import { spawn } from 'node:child_process';
-import { lstatSync, readFileSync, realpathSync, statSync, createReadStream } from 'node:fs';
+import { existsSync, lstatSync, readFileSync, realpathSync, statSync, createReadStream } from 'node:fs';
 import { request as httpRequest } from 'node:http';
 import { createServer as createNetServer, connect as netConnect } from 'node:net';
-import { delimiter, extname, isAbsolute, join, relative, resolve, sep } from 'node:path';
+import { delimiter, dirname, extname, isAbsolute, join, relative, resolve, sep } from 'node:path';
 import { findExecutable } from './runtime_paths.mjs';
 
 export const EXTENSION_MANIFEST = 'vl3d-extension.json';
@@ -114,7 +114,20 @@ function validBackendUrl(value) {
   return parsed;
 }
 
-function normalizeBackend(backend, directory) {
+// How far up a service of this plugin may start: its repository (the nearest directory above it with a .git, or
+// else with a project file) or the directory the user named, whichever holds it.
+const PROJECT_FILES = ['pyproject.toml', 'setup.py', 'package.json'];
+function serviceBoundaries(directory, mountRoot) {
+  const above = [];
+  for (let parent = dirname(directory); parent !== dirname(parent); parent = dirname(parent)) above.push(parent);
+  const repository = above.find((parent) => existsSync(join(parent, '.git')))
+    || above.find((parent) => PROJECT_FILES.some((name) => existsSync(join(parent, name))));
+  let mounted = null;
+  try { mounted = mountRoot ? realpathSync(mountRoot) : null; } catch { /* the mount itself is reported elsewhere */ }
+  return [directory, repository, mounted].filter(Boolean);
+}
+
+function normalizeBackend(backend, directory, mountRoot) {
   if (backend == null) return null;
   if (typeof backend !== 'object' || Array.isArray(backend)) throw new ExtensionError(400, 'E2024', 'backend must be an object');
   // A shared service: every plugin naming the same id is served by one process (docs/PLUGINS.md).
@@ -135,12 +148,13 @@ function normalizeBackend(backend, directory) {
   const expandedCwd = cwdText.replace(/^\{extensionDir\}(?=\/|$)/, '.').replace(/^\.\/?$/, '.');
   if (/\{(?:python|port)\}/.test(expandedCwd)) throw new ExtensionError(400, 'E2024', 'backend.cwd may only use the {extensionDir} placeholder');
   // Several plugins of one repository share a service that lives above them ("{extensionDir}/../.."), so a
-  // service may start in a parent directory; a private backend stays inside its own extension.
+  // service may start in a parent directory of the same repository; a private backend stays inside its extension.
   const cwd = expandedCwd === '.' ? directory : service && !isAbsolute(expandedCwd) ? resolve(directory, expandedCwd)
     : join(directory, relativeInside(expandedCwd.replace(/^\.\//, ''), 'backend.cwd'));
   let realCwd;
   try { realCwd = realpathSync(cwd); } catch { throw new ExtensionError(400, 'E2024', 'backend.cwd does not exist'); }
-  if (!statSync(realCwd).isDirectory() || (!service && !within(directory, realCwd))) throw new ExtensionError(400, 'E2024', `backend.cwd must be a directory${service ? '' : ' inside the extension'}`);
+  const allowed = service ? serviceBoundaries(directory, mountRoot) : [directory];
+  if (!statSync(realCwd).isDirectory() || !allowed.some((base) => within(base, realCwd))) throw new ExtensionError(400, 'E2024', `backend.cwd must be a directory inside the ${service ? 'plugin\'s repository or the mounted directory' : 'extension'}`);
   const env = {};
   if (backend.env != null) {
     if (typeof backend.env !== 'object' || Array.isArray(backend.env)) throw new ExtensionError(400, 'E2024', 'backend.env must be an object of strings');
@@ -186,7 +200,7 @@ function normalizeModesDeclaration(manifest, id) {
   return { activation, modes, provides };
 }
 
-export function loadExtensionManifest(path) {
+export function loadExtensionManifest(path, { mountRoot = null } = {}) {
   let directory;
   try { directory = realpathSync(path); } catch { throw new ExtensionError(400, 'E2024', `Extension directory does not exist: ${path}`); }
   if (!statSync(directory).isDirectory()) throw new ExtensionError(400, 'E2024', `Extension path is not a directory: ${path}`);
@@ -219,7 +233,8 @@ export function loadExtensionManifest(path) {
     apiVersion,
     entry,
     directory,
-    backend: normalizeBackend(manifest.backend, directory),
+    backend: normalizeBackend(manifest.backend, directory, mountRoot),
+    backendText: JSON.stringify(manifest.backend ?? null), // as written: plugins of one service must agree on it
     ...normalizeModesDeclaration(manifest, id),
   };
 }
@@ -247,8 +262,11 @@ function probe(port, healthPath, timeoutMs = 1000, host = '127.0.0.1') {
       return;
     }
     const req = httpRequest({ host, port, path: healthPath, method: 'GET', timeout: timeoutMs }, (res) => {
-      res.resume();
-      resolveProbe(res.statusCode >= 200 && res.statusCode < 300);
+      const ok = res.statusCode >= 200 && res.statusCode < 300;
+      let text = '';
+      res.on('data', (chunk) => { if (text.length < MANIFEST_MAX_BYTES) text += chunk; });
+      res.on('end', () => { let report = null; try { report = JSON.parse(text); } catch { /* a plain "ok" is fine */ } resolveProbe(ok && (report && typeof report === 'object' ? report : true)); });
+      res.on('error', () => resolveProbe(false));
     });
     req.once('timeout', () => { req.destroy(); resolveProbe(false); });
     req.once('error', () => resolveProbe(false));
@@ -294,7 +312,7 @@ export class ExtensionRegistry {
   mount(request) {
     if (request.error) { this.reject(request, new ExtensionError(400, 'E2024', request.error)); return null; }
     try {
-      const extension = loadExtensionManifest(request.path);
+      const extension = loadExtensionManifest(request.path, { mountRoot: request.root });
       const sameId = this.extensions.get(extension.id);
       if (sameId && request.plugin) {
         // An explicit mount (a development copy) wins over the installed plugin of the same id.
@@ -336,7 +354,7 @@ export class ExtensionRegistry {
     for (const [id, extension] of this.extensions) if (!extension.plugin && previous.has(id)) extension.enabled = previous.get(id).enabled;
     for (const [key, record] of [...this.backends]) {
       const user = this.usersOf(key)[0];
-      if (!user || JSON.stringify(user.backend) !== JSON.stringify(record.backend)) await this.stopBackend(key);
+      if (!user || user.backendText !== record.backendText) await this.stopBackend(key);
     }
   }
 
@@ -389,6 +407,8 @@ export class ExtensionRegistry {
     const key = backendKey(extension);
     const record = this.backends.get(key);
     const failure = this.failures.get(key);
+    const pack = record?.ready ? record.packs?.[extension.id] : null;
+    if (pack?.state === 'unavailable') return { service: extension.backend.service || null, state: 'error', detail: `The backend runs, but cannot serve this plugin: ${pack.reason || 'no reason given'}` };
     const state = record?.ready || (this.contacted.has(key) && !failure) ? 'ready' : record?.starting ? 'starting' : failure ? 'error' : 'stopped';
     return {
       service: extension.backend.service || null,
@@ -463,9 +483,8 @@ export class ExtensionRegistry {
       }
       if (backend.service) {
         const first = services.get(backend.service);
-        const signature = JSON.stringify([backend.kind, backend.url, backend.command, backend.cwd, backend.env]);
-        if (!first) services.set(backend.service, { id: extension.id, signature });
-        else if (first.signature !== signature) {
+        if (!first) services.set(backend.service, extension);
+        else if (first.backendText !== extension.backendText) {
           add(extension.id, 'warning', `Declares service ${backend.service} differently from ${first.id}; whichever is used first decides how it starts`, 'Use the same backend block in both manifests.');
           continue;
         }
@@ -529,7 +548,7 @@ export class ExtensionRegistry {
     if (running?.starting) return running.starting;
     if (this.stopping) throw new ExtensionError(503, 'E8010', 'The server is stopping');
     const label = backend.service ? `Service ${backend.service}` : `Extension ${extension.id} backend`;
-    const record = { child: null, ready: false, target: null, starting: null, cancelled: false, backend };
+    const record = { child: null, ready: false, target: null, starting: null, cancelled: false, backendText: extension.backendText };
     this.failures.delete(key);
     record.starting = (async () => {
       const port = await freeLoopbackPort();
@@ -543,6 +562,8 @@ export class ExtensionRegistry {
         VL3D_EXTENSION_PORT: String(port),
         VL3D_SERVER_URL: this.serverUrl(),
       };
+      // The user's own module path stays usable: the manifest's comes first, it does not replace it.
+      if (backend.env.PYTHONPATH && this.environment.PYTHONPATH) environment.PYTHONPATH = [environment.PYTHONPATH, this.environment.PYTHONPATH].join(delimiter);
       delete environment.VL3D_EXTENSIONS;
       delete environment.VL3D_PLUGINS;
       const child = spawn(argv[0], argv.slice(1), { cwd: backend.cwd, env: environment, stdio: ['ignore', 'pipe', 'pipe'], detached: true });
@@ -568,7 +589,9 @@ export class ExtensionRegistry {
         if (outcome) {
           throw new ExtensionError(502, 'E8010', `${label} exited during startup (${outcome.error?.message || `code ${outcome.code ?? outcome.signal}`})`, { output: output.trim().slice(-1200) });
         }
-        if (await probe(port, backend.healthPath) && !record.cancelled) {
+        const health = await probe(port, backend.healthPath);
+        if (health && !record.cancelled) {
+          record.packs = health.packs || null; // a service may say which plugins it cannot serve
           record.ready = true;
           record.target = { host: '127.0.0.1', port, basePath: '' };
           return record.target;

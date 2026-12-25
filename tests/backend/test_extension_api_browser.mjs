@@ -159,7 +159,7 @@ try {
     const camera = window.VL3D.camera.object();
     return { height: viewport.clientHeight, aspect: camera.aspect, expected: viewport.clientWidth / viewport.clientHeight,
       dockTop: document.querySelector('.vl3d-dock').getBoundingClientRect().top, viewportBottom: viewport.getBoundingClientRect().bottom,
-      rows: document.querySelectorAll('.vl3d-dock tbody tr').length };
+      rows: document.querySelectorAll('.vl3d-dock .vl3d-kit-tr[data-key]').length };
   });
   assert.ok(Math.abs(docked.aspect - docked.expected) < 0.01, `renderer follows the smaller viewport (${docked.aspect} vs ${docked.expected})`);
   assert.ok(Math.abs(docked.dockTop - docked.viewportBottom) < 2, 'dock sits under the viewport');
@@ -170,7 +170,7 @@ try {
   await page.mouse.move(handleBox.x + handleBox.width / 2, handleBox.y - 60, { steps: 4 });
   await page.mouse.up();
   await page.waitForFunction((height) => document.querySelector('#viewport').clientHeight < height - 40, docked.height);
-  await page.locator('.vl3d-dock tbody tr').first().click();
+  await page.locator('.vl3d-dock .vl3d-kit-tr[data-key]').first().click();
   await page.waitForFunction(() => window.VL3D.overlay.shapeLayer()?.owner === 'hello-mode');
   assert.equal(await page.locator('.vl3d-ext-legend[data-extension="hello-mode"]').count(), 1);
   await page.waitForFunction(() => window.__VL3D_STATE.idleRender);

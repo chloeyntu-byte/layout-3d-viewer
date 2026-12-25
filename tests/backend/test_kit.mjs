@@ -110,6 +110,8 @@ assert.ok(matrixOf(placed, 1).determinant() > 0, 'not mirrored');
 const tail = arrowMatrices([1, 0, 0], [0, 9, 0], { lengthUm: 2, widthUm: 0.5, anchor: 'tail' }, identity);
 assert.deepEqual(new THREE.Vector3(1, 0, 0).applyMatrix4(matrixOf(tail, 0)).toArray().map(Math.round), [1, 0, -2]);
 assert.ok(Math.abs(new THREE.Vector3().setFromMatrixColumn(matrixOf(tail, 0), 1).length() - 0.5) < 1e-6);
+const steep = arrowMatrices([0, 0, 0], [1, 0, 1], { lengthUm: 2, anchor: 'tail' }, (x, y, z, target) => target.set(x, z * 10, -y));
+assert.ok(Math.abs(new THREE.Vector3().setFromMatrixColumn(matrixOf(steep, 0), 0).length() - 2) < 1e-6, 'a fixed length is not stretched by the Z scale');
 const lut = new Float32Array(768).map((_, index) => index / 768);
 const painted = arrowColors([0, 1, Number.NaN], scalarRange([0, 1]), lut);
 assert.ok(Math.abs(painted[3] - lut[765]) < 1e-6 && Math.abs(painted[6] - 0.12) < 1e-6);

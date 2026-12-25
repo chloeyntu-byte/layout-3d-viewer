@@ -32,7 +32,7 @@ function isDirectory(path) {
 // Mount requests of one plugin directory, by name. A directory that is itself a plugin counts as that one.
 export function scanPluginDirectory({ path, source }) {
   if (!isDirectory(path)) return [];
-  if (existsSync(join(path, EXTENSION_MANIFEST))) return [{ path, source, plugin: true }];
+  if (existsSync(join(path, EXTENSION_MANIFEST))) return [{ path, source, plugin: true, root: path }];
   let names = [];
   try { names = readdirSync(path).filter((name) => !name.startsWith('.')).sort(); } catch (error) {
     return [{ path, source, plugin: true, error: `Plugin directory cannot be read: ${error.message}` }];
@@ -40,7 +40,7 @@ export function scanPluginDirectory({ path, source }) {
   return names.map((name) => join(path, name))
     .filter((directory) => isDirectory(directory) && existsSync(join(directory, EXTENSION_MANIFEST)))
     .slice(0, MAX_PLUGINS_PER_DIRECTORY)
-    .map((directory) => ({ path: directory, source, plugin: true }));
+    .map((directory) => ({ path: directory, source, plugin: true, root: path }));
 }
 
 // The registry's plugin source. New plugins are enabled; only the ids the user switched off are stored.

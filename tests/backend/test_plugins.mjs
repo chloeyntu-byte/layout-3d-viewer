@@ -26,10 +26,10 @@ createServer((req, res) => {
   req.on('data', (chunk) => chunks.push(chunk));
   req.on('end', () => {
     res.setHeader('content-type', 'application/json');
-    if (req.url === '/health') { setTimeout(() => res.end('{"ok":true}'), 60); return; }
+    if (req.url === '/health') { setTimeout(() => res.end('{"ok":true,"packs":{"alpha":{"state":"ready"},"twin":{"state":"unavailable","reason":"numpy is missing"}}}'), 60); return; }
     if (req.url === '/crash') { res.end('{}', () => process.exit(7)); return; }
     res.end(JSON.stringify({ url: req.url, method: req.method, body: Buffer.concat(chunks).toString(), pid: process.pid, cwd: process.cwd(),
-      prefix: req.headers['x-forwarded-prefix'] || null, plugin: req.headers['x-vl3d-extension'] || null, service: process.env.VL3D_SERVICE_ID || null }));
+      prefix: req.headers['x-forwarded-prefix'] || null, plugin: req.headers['x-vl3d-extension'] || null, service: process.env.VL3D_SERVICE_ID || null, pythonPath: process.env.PYTHONPATH }));
   });
 }).listen(port, '127.0.0.1');
 `;
@@ -45,7 +45,7 @@ function plugin(base, name, manifest = {}) {
 }
 const starts = join(directory, 'starts.log');
 const failFlag = join(directory, 'fail');
-const backend = { service: 'fake-core', command: [process.execPath, 'service.mjs', '--port', '{port}'], cwd: '{extensionDir}/..', env: { STARTS: starts, FAIL_FLAG: failFlag } };
+const backend = { service: 'fake-core', command: [process.execPath, 'service.mjs', '--port', '{port}'], cwd: '{extensionDir}/..', env: { STARTS: starts, FAIL_FLAG: failFlag, PYTHONPATH: '{extensionDir}/..' } };
 const alpha = plugin(suite, 'alpha', { backend, activation: 'lazy', modes: [{ id: 'alpha-mode', title: 'Alpha' }], settings: true, description: 'First' });
 plugin(suite, 'beta', { backend });
 plugin(suite, 'gamma');
@@ -54,16 +54,22 @@ plugin(suite, '.hidden-plugin');
 const startCount = () => (existsSync(starts) ? readFileSync(starts, 'utf8').trim().split('\n').length : 0);
 
 // ---- directories and manifests -----------------------------------------------------------------------
-assert.deepEqual(pluginDirectories({ cli: ['suite'], environment: { VL3D_PLUGINS: ['/env/a', suite, ''].join(delimiter), HOME: '/home/user' }, config: { plugins: ['~/mine', 'rel'] }, cwd: directory, root: '/project', dataRoot: '/data' })
+assert.deepEqual(pluginDirectories({ cli: ['suite'], environment: { VL3D_PLUGINS: ['/env/a', suite, ''].join(delimiter), HOME: '/users/me' }, config: { plugins: ['~/mine', 'rel'] }, cwd: directory, root: '/project', dataRoot: '/data' })
   .map((entry) => [entry.path, entry.source]), [
-  [suite, '--plugins'], ['/env/a', 'VL3D_PLUGINS'], ['/home/user/mine', 'config'], ['/project/rel', 'config'], ['/data/plugins', 'default'],
+  [suite, '--plugins'], ['/env/a', 'VL3D_PLUGINS'], ['/users/me/mine', 'config'], ['/project/rel', 'config'], ['/data/plugins', 'default'],
 ], 'command line, environment, configuration, then the default; duplicates dropped');
 assert.deepEqual(scanPluginDirectory({ path: suite, source: 'x' }).map((entry) => entry.path.slice(suite.length + 1)), ['alpha', 'beta', 'gamma'], 'sub-directories with a manifest, by name');
 assert.deepEqual(scanPluginDirectory({ path: alpha, source: 'x' }).map((entry) => entry.path), [alpha], 'a plugin given directly');
 assert.deepEqual(scanPluginDirectory({ path: join(directory, 'missing'), source: 'x' }), []);
-const loaded = loadExtensionManifest(alpha);
+const loaded = loadExtensionManifest(alpha, { mountRoot: suite });
 assert.equal(loaded.backend.service, 'fake-core');
 assert.equal(loaded.backend.cwd, suite, 'a service may start above its plugin');
+assert.throws(() => loadExtensionManifest(alpha), /repository or the mounted directory/, 'but not anywhere: neither a repository nor a named directory');
+writeFileSync(join(suite, 'pyproject.toml'), '');
+assert.equal(loadExtensionManifest(alpha).backend.cwd, suite, 'a project file above the plugin marks its repository');
+rmSync(join(suite, 'pyproject.toml'));
+assert.throws(() => loadExtensionManifest(plugin(suite, 'too-far', { backend: { ...backend, cwd: '{extensionDir}/../..' } }), { mountRoot: suite }), /repository/);
+rmSync(join(suite, 'too-far'), { recursive: true });
 assert.equal(loaded.backend.healthPath, '/health', 'services default to /health');
 assert.throws(() => loadExtensionManifest(plugin(directory, 'badservice', { backend: { ...backend, service: 'a b' } })), /backend\.service/);
 assert.throws(() => loadExtensionManifest(plugin(directory, 'legacy-escape', { backend: { ...backend, service: undefined } })), /inside the extension/, 'without a service, cwd stays inside');
@@ -127,6 +133,10 @@ rmSync(join(suite, 'broken'), { recursive: true });
 const twin = plugin(suite, 'twin', { backend: { ...backend, env: { STARTS: starts, OTHER: '1' } } });
 await registry.rescan();
 assert.match(registry.doctor().find((entry) => entry.id === 'twin').message, /differently from alpha/);
+await registry.ensureBackend(registry.require('alpha'));
+const states = Object.fromEntries(registry.publicList().extensions.map((entry) => [entry.id, entry.backend]));
+assert.deepEqual([states.alpha.state, states.twin.state], ['ready', 'error'], 'one service may serve some plugins and not others');
+assert.match(states.twin.detail, /numpy is missing/);
 rmSync(twin, { recursive: true });
 registry.stopAll();
 
@@ -135,7 +145,7 @@ rmSync(starts, { force: true });
 const dataDirectory = join(directory, 'data');
 mkdirSync(join(dataDirectory, 'plugins'), { recursive: true });
 symlinkSync(join(root, 'examples/plugins/net-table'), join(dataDirectory, 'plugins/net-table'));
-const environment = { ...process.env, VL3D_EXTENSIONS: '', VL3D_PLUGINS: suite, VL3D_CONFIG_DIR: join(directory, 'config'), VL3D_CONFIG: join(directory, 'config/none.json') };
+const environment = { ...process.env, VL3D_EXTENSIONS: '', VL3D_PLUGINS: suite, PYTHONPATH: '/users/me/lib', VL3D_CONFIG_DIR: join(directory, 'config'), VL3D_CONFIG: join(directory, 'config/none.json') };
 const child = spawn(process.execPath, [join(root, 'tools/server.mjs'), '--root', root, '--port', '0', '--data-dir', dataDirectory, '--state-dir', join(directory, 'state')], { stdio: ['ignore', 'pipe', 'pipe'], env: environment });
 let output = '';
 child.stdout.on('data', (value) => { output += value; });
@@ -170,6 +180,7 @@ try {
   const [a, b, c] = await Promise.all([call('/api/ext/alpha/x/y?q=1', { method: 'POST', body: { n: 1 } }), call('/api/ext/beta'), call('/api/services/fake-core/session', { method: 'POST', body: { s: 1 } })]);
   assert.deepEqual([a.json.url, a.json.prefix, a.json.plugin, a.json.body, a.json.cwd, a.json.service], ['/alpha/x/y?q=1', '/api/ext/alpha', 'alpha', '{"n":1}', suite, 'fake-core']);
   assert.equal(b.json.url, '/beta/');
+  assert.match(a.json.pythonPath, /suite\/(alpha|beta)\/\.\.:\/users\/me\/lib$/, 'PYTHONPATH is extended, not replaced');
   assert.deepEqual([c.json.url, c.json.prefix, c.json.plugin], ['/session', '/api/services/fake-core', null]);
   assert.equal(new Set([a.json.pid, b.json.pid, c.json.pid]).size, 1);
   assert.equal(startCount(), 1, 'three simultaneous first requests start one process');

@@ -65,7 +65,7 @@ export function openPluginDialog({ kit, list, details, manage, doctor, available
     line.append(badge(text, { kind }), el('p', '', backend.service ? `Service ${backend.service}${sharing.length ? `, shared with ${sharing.join(' and ')}` : ''}` : backend.external ? 'External backend' : 'Own backend'));
     if (plugin.enabled && backend.state !== 'starting') {
       const label = backend.external ? 'Test' : backend.state === 'ready' ? 'Restart' : 'Start now';
-      const restart = button(label, { quiet: true, title: `${label} the backend${sharing.length ? ` (also used by ${sharing.join(' and ')})` : ''}`,
+      const restart = button(label, { title: `${label} the backend${sharing.length ? ` (also used by ${sharing.join(' and ')})` : ''}`,
         onClick: () => { restart.disabled = true; act({ action: 'restart', id: plugin.id }, `Starting the backend of ${plugin.name}…`, () => `The backend of ${plugin.name} is running`); } });
       restart.dataset.action = 'restart';
       line.append(restart);
@@ -88,7 +88,7 @@ export function openPluginDialog({ kit, list, details, manage, doctor, available
         act({ action: on ? 'enable' : 'disable', id: plugin.id }, `${on ? 'Enabling' : 'Disabling'} ${plugin.name}…`, () => `${plugin.name} is ${on ? 'enabled' : 'disabled'}`).then(() => body.querySelector(`[data-plugin="${CSS.escape(plugin.id)}"] .vl3d-switch`)?.focus());
       }));
     }
-    if (plugin.hasSettings && plugin.enabled) side.append(button('Settings', { icon: 'settings', quiet: true, onClick: () => showSettings(plugin) }));
+    if (plugin.hasSettings && plugin.enabled) side.append(button('Settings', { icon: 'settings', onClick: () => showSettings(plugin) }));
     const modes = plugin.modes.map((mode) => mode.title);
     row.append(heading, side);
     if (plugin.description) row.append(el('p', '', plugin.description));

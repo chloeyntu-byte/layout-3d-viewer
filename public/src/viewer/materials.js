@@ -84,11 +84,14 @@ function patchSurfaceShader(shader) {
     .replace('#include <common>', '#include <common>\nattribute float vl3dFlag;\nvarying float vVl3dFlag;')
     .replace('#include <begin_vertex>', '#include <begin_vertex>\n  vVl3dFlag = vl3dFlag;');
   shader.fragmentShader = shader.fragmentShader
-    .replace('#include <common>', '#include <common>\nuniform float vl3dCapStrength;\nuniform float vl3dMaskPass;\nvarying float vVl3dFlag;
+    .replace('#include <common>', `#include <common>
+uniform float vl3dCapStrength;
+uniform float vl3dMaskPass;
+varying float vVl3dFlag;
 float vl3dDither( vec2 pixel ) {
   vec2 a = floor( pixel ), b = floor( pixel * 0.5 );
   return fract( b.x * 0.5 + b.y * b.y * 0.75 ) * 0.25 + fract( a.x * 0.5 + a.y * a.y * 0.75 ) + 0.03125;
-}')
+}`)
     .replace('#include <color_fragment>', `#include <color_fragment>
 #if defined( USE_COLOR ) || defined( USE_INSTANCING_COLOR )
   if ( vColor.r < -1.0 ) discard;

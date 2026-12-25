@@ -19,6 +19,7 @@ Extension API (`docs/EXTENSION_API.md`)
 ### Changed
 
 - An extension module's `deactivate()` is called when its plugin is switched off.
+- A `PYTHONPATH` in a manifest's `backend.env` is put before the user's own instead of replacing it.
 
 ## 1.2.0 (2026-12-24)
 

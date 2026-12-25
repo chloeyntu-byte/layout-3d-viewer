@@ -65,7 +65,7 @@ export function createTable(container, options = {}) {
   count.setAttribute('role', 'status');
   const columnsButton = button('Columns', { quiet: true, icon: 'columns' });
   const exportButton = button('Export', { quiet: true, icon: 'download' });
-  for (const menuButton of [columnsButton, exportButton]) { menuButton.setAttribute('aria-haspopup', 'true'); menuButton.setAttribute('aria-expanded', 'false'); }
+  for (const menuButton of [columnsButton, exportButton]) { menuButton.classList.add('is-menu'); menuButton.title = menuButton.textContent; menuButton.setAttribute('aria-label', menuButton.textContent); menuButton.setAttribute('aria-haspopup', 'true'); menuButton.setAttribute('aria-expanded', 'false'); }
   const exports = options.exports === false ? [] : options.exports || (remote ? [] : [
     { label: 'CSV (spreadsheet)', run: ({ rows, columns: shown, name }) => download(`${name}.csv`, 'text/csv', toCsv(rows, shown)) },
     { label: 'JSON', run: ({ rows, name }) => download(`${name}.json`, 'application/json', `${JSON.stringify(rows, null, 2)}\n`) },
@@ -253,7 +253,7 @@ export function createTable(container, options = {}) {
     label.setAttribute('role', 'gridcell');
     const chevron = icon('chevron');
     chevron.classList.add('vl3d-kit-chevron');
-    label.append(chevron, el('span', 'vl3d-kit-group-name', group.key), el('span', 'vl3d-kit-group-count', String(group.count)));
+    label.append(chevron, el('span', 'vl3d-kit-group-name', group.key), el('span', 'vl3d-kit-group-count', group.count.toLocaleString('en-US')));
     label.title = `${group.key}: ${group.count} ${group.count === 1 ? noun : nouns}`;
     // The name spans the columns up to the first total.
     let span = shown.findIndex((column, position) => position > 0 && group.sums?.[column.key] != null);

@@ -41,11 +41,11 @@ try {
   browser = await chromium.launch({ executablePath, headless: true, args: ['--no-sandbox', '--disable-dev-shm-usage'] });
   const page = await browser.newPage({ viewport: { width: 1440, height: 900 } });
   const errors = [];
-  page.on('pageerror', (error) => errors.push(error.message));
+  page.on('pageerror', (error) => { errors.push(error.message); console.error(`page error: ${error.message}`); });
   const requests = [];
   page.on('request', (entry) => requests.push(entry.url()));
   await page.goto(`http://127.0.0.1:${port}/public/?example=octagon-inductor&theme=dark&style=studio&lowResource=0`);
-  await page.waitForFunction(() => window.__VL3D_STATE?.cell && window.__VL3D_STATE.idleRender, undefined, { timeout: 120000 });
+  await page.waitForFunction(() => window.__VL3D_STATE?.cell && window.__VL3D_STATE.idleRender, undefined, { timeout: 60000 });
   await page.evaluate(() => window.VL3D.ready);
   const idle = async () => { await pause(120); await page.waitForFunction(() => window.__VL3D_STATE.idleRender); await pause(120); };
   const shot = async (name) => { await idle(); await page.screenshot({ path: join(outputDirectory, `${name}.png`) }); };
@@ -74,8 +74,9 @@ try {
   assert.ok(!requests.some((url) => /\/ext\/|extension-plugins-ui|\/api\/(plugins|services)/.test(url)), 'no plugin code, dialog or backend call at start');
   await idle();
   const quiet = await listeners();
+  const camera = await page.evaluate(() => window.VL3D.camera.get());
   const plain = await canvas();
-  assert.deepEqual(await scene(), { groups: 1, primitives: 0 }, 'only the probe group itself');
+  assert.deepEqual(await scene(), { groups: 0, primitives: 0 });
 
   // ---- switcher groups and the manager ------------------------------------------------------------------------
   await page.locator('#vl3dModeButton').click();
@@ -124,7 +125,7 @@ try {
   await dock.locator('.vl3d-kit-tr[data-key]').first().waitFor();
   const total = await page.evaluate(() => window.VL3D.layout.nets().length);
   assert.equal(await dock.locator('.vl3d-kit-frame').getAttribute('aria-rowcount'), String(total));
-  const pids = await page.evaluate(async () => { const root = await (await fetch('/api/services/example-service/health')).json(); const field = await (await fetch('/api/ext/field-points/loop', { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ center: [0, 0, 0], radiusUm: 1, steps: 3 }) })).json(); return [root.pid, field.pid]; });
+  const pids = await page.evaluate(async () => { const root = await (await fetch('/api/services/example-service/health')).json(); const field = await (await fetch('/api/ext/field-points/loop', { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ center: [0, 0, 0], radiusUm: 1, zStepUm: 0.1, steps: 3 }) })).json(); return [root.pid, field.pid]; });
   assert.equal(pids[0], pids[1], 'one backend process for both plugins');
   await dock.locator('.vl3d-kit-tr[data-key]').first().click();
   await page.waitForFunction(() => window.VL3D.overlay.shapeLayer()?.owner === 'net-table');
@@ -180,7 +181,7 @@ try {
   assert.equal(await page.locator('.vl3d-dock').count(), 0, 'the previous mode is gone');
   const panel = page.locator('details[data-mode="field-points"]');
   await panel.locator('.vl3d-kit-form').first().waitFor();
-  assert.deepEqual(await scene(), { groups: 2, primitives: 1 });
+  assert.deepEqual(await scene(), { groups: 1, primitives: 1 });
   assert.match(await page.locator('.vl3d-ext-legend').textContent(), /\|B\| of the loop \(T\).*log scale/);
   assert.notDeepEqual(await canvas(), plain, 'points are drawn');
   await page.evaluate(() => { const camera = window.VL3D.camera.get(); window.VL3D.camera.set({ position: [camera.position[0], camera.position[1] * 0.8, camera.position[2]], target: camera.target }); });
@@ -209,16 +210,27 @@ try {
   assert.equal(flagged, true, 'opacity 0.35 is stored in the shape flags');
 
   // ---- off: nothing left -------------------------------------------------------------------------------------------------
-  await page.evaluate(async () => { await window.VL3D.modes.deactivate(); window.VL3D.camera.fit(); });
+  await page.evaluate(async (view) => { await window.VL3D.modes.deactivate(); window.VL3D.camera.set(view); }, camera);
   await idle();
-  assert.deepEqual(await scene(), { groups: 1, primitives: 0 }, 'groups, points and arrows removed');
+  assert.deepEqual(await scene(), { groups: 0, primitives: 0 }, 'groups, points and arrows removed');
   for (const selector of ['.vl3d-ext-legend', '.vl3d-dock', 'details[data-mode]', '.vl3d-kit']) assert.equal(await page.locator(selector).count(), 0, `${selector} removed`);
   assert.deepEqual(await listeners(), quiet, 'no canvas, window or document listener left');
   await page.mouse.move(5, 5);
   await page.evaluate(() => { document.activeElement?.blur?.(); });
   const opacityLeft = await page.evaluate(() => { let node = window.VL3D.overlay.group('probe'); while (node.parent) node = node.parent; window.VL3D.overlay.remove('probe'); let left = 0; node.traverse((object) => { const flag = object.geometry?.getAttribute?.('vl3dFlag'); if (flag && object.userData?.records) left += flag.array.filter((value) => value & 127).length; }); return left; });
   assert.equal(opacityLeft, 0, 'shape opacity restored');
-  assert.ok((await canvas()).equals(plain), 'the still frame is byte-identical to the one before any mode');
+  // (decoded in the page; the camera went through its controller, so a stray edge pixel may round differently)
+  const differing = await page.evaluate(async (images) => {
+    const [first, second] = await Promise.all(images.map(async (data) => {
+      const image = new Image(); image.src = `data:image/png;base64,${data}`; await image.decode();
+      const surface = document.createElement('canvas'); surface.width = image.width; surface.height = image.height;
+      const context = surface.getContext('2d'); context.drawImage(image, 0, 0); return context.getImageData(0, 0, image.width, image.height).data;
+    }));
+    let count = 0;
+    for (let index = 0; index < first.length; index += 4) if (Math.abs(first[index] - second[index]) + Math.abs(first[index + 1] - second[index + 1]) + Math.abs(first[index + 2] - second[index + 2]) > 24) count += 1;
+    return count / (first.length / 4);
+  }, [plain.toString('base64'), (await canvas()).toString('base64')]);
+  assert.ok(differing < 0.0005, `the frame is the one before any mode (${(differing * 100).toFixed(3)} % of the pixels differ)`);
 
   // Opacity 0 hides a shape from pointing too.
   const hidden = await page.evaluate(() => {

@@ -128,6 +128,8 @@ layout, one index and one cache, by naming the same `service`:
 
 * **One process per `service` id.** The first request of any enabled plugin starts it; simultaneous requests wait for the
   same start. It is ready when `healthPath` (default `/health` for a service) answers 2xx, within 30 seconds.
+  The answer may name plugins it cannot serve, `{ "packs": { "<plugin>": { "state": "unavailable", "reason": "…" } } }`; the
+  manager shows the reason for that plugin while the others keep working.
 * **Paths.** A plugin's requests arrive below its id, so plugins cannot collide:
 
   | In the browser | Server route | The service sees |
@@ -137,11 +139,13 @@ layout, one index and one cache, by naming the same `service`:
 
   Keep what all plugins share (`/health`, `/session`, `/jobs`) at the root.
 * **`cwd`** may point above the plugin directory (`{extensionDir}/../..`), so plugins of one repository can use the same
-  package. Links are resolved first: a linked plugin finds its repository, a copied one does not.
+  package. It must stay inside the plugin's repository (the nearest directory above the plugin with a `.git`, or else with a
+  `pyproject.toml`, `setup.py` or `package.json`) or inside the plugin directory you named with `--plugins`. Links are resolved
+  first: a linked plugin finds its repository, a copied one does not.
 * **Write the same `backend` block in every manifest.** The plugin that triggers the start decides how the process is
   started; `vl3d plugins doctor` warns when the blocks differ.
 * **Environment**: `VL3D_SERVICE_ID`, `VL3D_EXTENSION_PORT`, `VL3D_SERVER_URL`, plus `env`. `{python}`, `{port}` and
-  `{extensionDir}` are replaced in `command` and `env`.
+  `{extensionDir}` are replaced in `command` and `env`. A `PYTHONPATH` in `env` is put before the user's own, not instead of it.
 * **Request headers**: `X-Forwarded-Prefix` (the route's prefix above) and, for plugin requests, `X-VL3D-Extension: <plugin>`.
 * **Errors**: answer with a non-2xx status and `{ "error": { "code", "message" } }`; `api.backend.json` throws it.
 * **End of life.** Disabling the last plugin that uses a service stops it, as does the end of the server (SIGTERM, then

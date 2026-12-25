@@ -80,9 +80,12 @@ export function createModeSwitcher({ toolbar, onSelect, onExcitation, onManage }
           group = element('div');
           group.setAttribute('role', 'group');
           group.setAttribute('aria-label', mode.plugin || groupId);
-          const heading = element('div', 'vl3d-modes-group', mode.plugin || groupId);
-          heading.setAttribute('aria-hidden', 'true');
-          group.append(heading);
+          // A plugin with one mode of its own name needs no heading above it.
+          if (mode.plugin !== mode.title || modes.filter((entry) => entry.extension === groupId).length > 1) {
+            const heading = element('div', 'vl3d-modes-group', mode.plugin || groupId);
+            heading.setAttribute('aria-hidden', 'true');
+            group.append(heading);
+          }
           menu.append(group);
         }
         const item = element('button', 'vl3d-modes-item');

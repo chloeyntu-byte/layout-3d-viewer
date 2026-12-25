@@ -101,6 +101,7 @@ export function createPointCloud({ positions, values, options, texture, mapPoint
 // A low arrow along +x, length 1 and width 1 (16 triangles); faces are shaded once, so no lights are needed.
 const HEAD = 0.42;
 const SHAFT = 0.19;
+const DIRECTION_STEP_UM = 0.02;
 function arrowGeometry() {
   const positions = [];
   const colors = [];
@@ -137,11 +138,14 @@ export function arrowMatrices(at, dir, options, mapPoint, umToWorld = 1) {
     const o = index * 3;
     const norm = Math.hypot(dir[o], dir[o + 1], dir[o + 2]);
     if (!(norm > 0) || !Number.isFinite(norm)) continue;
-    const k = fixed ? fixed / norm : 1;
+    // A fixed length is a length on screen: the Z exaggeration tilts such an arrow but does not stretch it.
+    const k = fixed ? DIRECTION_STEP_UM / norm : 1;
     const vx = dir[o] * k, vy = dir[o + 1] * k, vz = dir[o + 2] * k;
-    mapPoint(at[o] + vx * shift, at[o + 1] + vy * shift, at[o + 2] + vz * shift, scratch);
-    mapPoint(at[o] + vx * (1 + shift), at[o + 1] + vy * (1 + shift), at[o + 2] + vz * (1 + shift), scratchTip);
+    const from = fixed ? 0 : shift;
+    mapPoint(at[o] + vx * from, at[o + 1] + vy * from, at[o + 2] + vz * from, scratch);
+    mapPoint(at[o] + vx * (1 + from), at[o + 1] + vy * (1 + from), at[o + 2] + vz * (1 + from), scratchTip);
     x.subVectors(scratchTip, scratch);
+    if (fixed) { x.setLength(fixed * umToWorld); scratch.addScaledVector(x, shift); }
     const length = x.length();
     if (!(length > 0)) continue;
     const width = Number(options.widthUm) > 0 ? Number(options.widthUm) * umToWorld : length * 0.34;
