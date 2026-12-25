@@ -193,6 +193,7 @@ is loaded. API objects are frozen; event handlers run inside `try/catch`.
 | Type | Payload | When |
 |---|---|---|
 | `layout:loaded` | `{ info }` | after a layout is built (see `layout.info()`) |
+| `layout:reloaded` | `{ info, changed: { cells: [], layers: [] } }` | the file of the opened layout changed and its new content is on screen, with camera, layers, selection and section as before. Follows `layout:cleared` and `layout:loaded`, after the active mode was activated again. `changed` names the master cells and layers with other shapes than before (moved, added, removed, other net); both lists are empty when no shape differs. Shape indices are new in any case. Added in 1.3.0 |
 | `layout:cleared` | `{}` | before the next layout replaces the current one; per-layout overlays are already gone |
 | `selection:changed` | `{ selection }` | nets, modules, pin or physical-trace result changed (same object as `selection.get()`) |
 | `pick` | `{ shapeIndex, layer, netKey, hierPath, point:{x,y,zUm}, button, shiftKey, altKey, ctrlKey, pin, clientX, clientY, pickMs }` | click without drag on the canvas (left or right button). Hit fields are `null` on empty space; `pin` is set when the click selected a pin marker; `clientX/clientY` are the pointer position (pass them to `camera.ray()` to hit your own 3D objects) |
@@ -249,6 +250,7 @@ is loaded. API objects are frozen; event handlers run inside `try/catch`.
 | `camera.get()` | `{ position:[x,y,z], target:[x,y,z] }` (world) |
 | `camera.set({ position, target }, { animate? })` | instant; remembered for *Back view* |
 | `camera.flyTo({ bbox?, zUm? }, { padding?, animate? })` | `padding` is the fraction of the box added in total (0.2 = 10 % each side); `animate` defaults to `true` |
+| | `zUm` (honoured since 1.3.0) is the height the view turns around; without it the middle of the stack |
 | `camera.fit()` | same as *Fit layout* |
 | `camera.ray(clientX, clientY)` | `{ origin:[x,y,z], direction:[x,y,z] }` in world space through a viewport pixel (pointer-event client coordinates; `direction` normalised), for probes and section planes |
 | `camera.object()` | the viewer's `THREE.PerspectiveCamera`. Read-only by contract: use `camera.set` / `flyTo` to move it |
@@ -286,6 +288,7 @@ Picks behind the section plane or inside a hidden module are skipped by the view
 | `shapeOpacity(name, { indices, opacity })` | opacity of existing shapes, 0–1, one number or one per index; `0` hides a shape and takes it out of picking. Independent of the shape colouring. Several names add up: the lowest opacity wins. In-between values are drawn as an ordered pixel pattern (127 steps), so there is no blending order to care about and overlays inside a faded shape stay visible. A merged via cluster is as opaque as its most opaque via. Returns `{ applied }` |
 | `points(name, { positions, values }, opts?)` | one point per `x, y, zUm` triple, coloured and sized by value, one draw call, hidden by metal in front of it. `opts`: `colormap`, `min`, `max`, `log`, `sizePx` (number or `[min, max]` from the lowest to the highest value), `opacity`, `threshold` (points below it are not drawn), `legend: { title, unit }`, `hideWhileMoving`. Returns `{ update(patch), remove(), pick(clientX, clientY, radiusPx?), count, range }`. `update` takes new `positions`, `values` or any option; options alone only change uniforms, so sliders are cheap. `pick` returns `{ index, value, at: { x, y, zUm }, distancePx }` of the nearest drawn point or `null` (metal in front is not considered) |
 | `arrows(name, { at, dir, values? }, opts?)` | one arrow per triple in `at`, one instanced draw call. `dir` is the arrow in µm; with `opts.lengthUm` only its direction counts and all arrows are equally long, whatever the Z scale. `opts`: `lengthUm`, `widthUm` (head width, default a third of the length), `anchor` (`'center'`, `'tail'`, `'tip'`), `color` or with `values` `colormap`, `min`, `max`, `log`, `legend`; `opacity`, `hideWhileMoving`. Returns `{ update(patch), remove(), count, range }`; new `values` only rewrite colours. Without a GPU every arrow costs about as much as a via: keep it to a few thousand |
+| `focus(name, { indices } \| null)` | declares the shapes that will change colour again and again (time scrub, metric switch, stepping through results). On a resting camera the viewer then keeps the rest of the layout as a finished picture and redraws only these shapes and the overlay groups, which without a GPU is 5–30 times faster on 100 000+ shapes. Returns `{ update({ indices }), remove() }`; several names add up. Purely a hint: without it the shapes of the current `shapeScalars`/`shapeColors` are used, so declare a focus when successive calls colour different subsets of a known set. Forgotten when the mode ends and on layout changes. Not useful for more than half of all shapes. Overlay materials should be `transparent: true` to stay fast in see-through layouts. Added in 1.3.0 |
 | `shapeLayer()` | `{ owner, name, count }` of the active shape colouring, or `null` |
 | `label(name, { at:{x,y,zUm}, text, kind?, anchor?, offsetPx? })` | screen-space HTML label that follows the 3D point; `text` may contain `\n` for several lines; `kind` `info`/`value`/`warn`, `anchor` `top` (above the point, with a pointer) or `center`; `offsetPx: [dx, dy]` shifts it on screen (pixels, +y down). One label per name; returns `{ update(patch), remove() }`. Labels are re-placed only when the camera, viewport or Z mapping changes |
 | `legend(name, { title, unit, min, max, colormap, log? } \| null)` | colour bar in the lower-right corner of the viewport; `null` removes it |
@@ -423,6 +426,7 @@ const handle = api.modes.register({
     api.overlay.shapeScalars('mine', …);                             // removed by the host when the mode ends
   },
   deactivate() { /* stop own timers or workers; the host removes the rest */ },
+  capture() { return { metric }; },   // optional: parameters as they are now, used after a reload
 });
 api.modes.list()        // [{ id, title, description, available, reason?, active, extension }]
 api.modes.active()      // id or null
@@ -450,6 +454,7 @@ handle.remove()
 * **Layout change.** The active mode is deactivated (signal aborted, everything removed, `mode:changed`
   with `id: null`) and, when the new layout is loaded and the requirements are still met, activated again
   with the same params.
+  With `capture()` (added in 1.3.0) the values it returns replace those of the last activation.
 * **Cost when Off.** No mode, no mode listener, timer, DOM or GL object. The host adds no canvas
   listener for modes; the per-frame hooks are unchanged.
 
@@ -530,7 +535,7 @@ Details worth knowing when you write an extension:
 5. `trace.physical` does not change the viewer's selection; it accepts `signal`; a `shapeIndex`
    seed uses the shape's own geometry as a synthetic pin figure; `diagnostics` is
    `{ reason, warnings, seedComponentCount }`.
-6. `camera.set(..., { animate })` is always instant; `camera.flyTo` ignores `zUm`, `padding` is
+6. `camera.set(..., { animate })` is always instant; in `camera.flyTo`, `padding` is
    a total fraction of the box and `animate` defaults to `true`.
 7. `overlay.label(name, …)` keeps one label per name (a second call replaces the first).
 8. `shapeScalars` / `shapeColors` return `{ applied, … }`; `clearShapes` only clears the
@@ -581,6 +586,7 @@ bridge object (getters and callbacks over its live state) and calls a few hooks,
 | `setShapeTransparency(levels, indices)` (bridge) | `viewer/colors.js` | per-shape opacity in the byte the selection outline's mask uses; the surface shader drops that share of the pixels |
 | `shapeColorOverride(record, base, target, fill)` | top of `styledRecordColor` | heat-map / explicit shape colours in the normal record colour pass |
 | `hooks.layoutCleared()` / `hooks.layoutLoaded()` | `activateLayout`, before `clearLayoutScene` / before returning | `layout:cleared` / `layout:loaded` |
+| `hooks.layoutReloaded({ changed })` | `viewer/reload.js`, after the view was restored | `layout:reloaded` |
 | `hooks.inspectorUpdated()` | `updateAllColors`, after `updateInspector` | `selection:changed`, extension selection actions |
 | `hooks.pick(event, pin)` | `SimpleOrbitControls.onPointerUp` (click without drag) | `pick` |
 | `hooks.layersChanged()` | `updateLayerVisibility`, Wires switch | `layers:changed` |

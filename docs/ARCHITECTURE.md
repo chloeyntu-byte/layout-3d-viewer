@@ -42,9 +42,11 @@ else lives in small modules with explicit imports and exports.
 | `picking.js`, `camera.js`, `pins.js` | Grid picking; framing, flights, presets; pin records and markers |
 | `selection.js`, `public-state.js` | Nets, instances, physical trace, net groups, find preview; `window.__VL3D_STATE` |
 | `labels.js`, `isolation.js`, `screen-overlays.js` | Text labels; layer solo / module isolation; the screen label layer |
+| `base-cache-state.js`, `focus-layer.js` | Cached still frame: its rules (a leaf, node-testable) and the meshes of the focused shapes |
 | `section.js`, `pointing.js`, `explode.js`, `bookmarks.js` | Cores of the section plane, pointing (hover/click/menu), explode, saved views |
 | `panels/*.js` | Layer, hierarchy, net and inspector panels; the generated View options panel |
 | `load-ui.js`, `loader.js`, `examples.js`, `find.js` | Load dialog and library sessions; loading pipeline; examples and key help; find box |
+| `reload-state.js`, `reload.js` | Reload when the file changes: its rules (a leaf, node-testable); looking, reading, keeping the view |
 | `ux-reset.js`, `appearance.js`, `events.js` | Per-layout reset; theme/palette/style; toolbar, keyboard and pointer bindings |
 | `options/*.js` | One module per view option (below) |
 | `host-bridge.js` | The `attachViewer({...})` bridge to `extension-host.js` |
@@ -97,3 +99,71 @@ shows, hides or transforms a batch keeps working on the originals. Records, pick
 
 Adding an option: create `viewer/options/<name>.js`, import it from `viewer/options/index.js` (the
 order there is the panel order), and make the core feature start from nothing in `enable()`.
+
+## How a frame is drawn
+
+```
+requestRender(scope)          scope: 'overlay' | 'colors' | none (= anything may have changed)
+      |
+  renderFrame ---- moving? --------------> motion preview   draft outlines of the top layers, 1x pixels
+      |
+      | still
+      v
+  mainPass.run  (options/base-cache.js; absent while the option is off)
+      |
+      |-- direct --> preHooks -> colour upload -> whole scene -> sceneHooks          the full frame
+      |
+      |-- base ----> layout without the focused shapes --> colour + depth target     about one full frame,
+      |                                                          |                    leaves the target behind
+      '-- cached ------------------------------------------------+
+                                                                 v
+                 target -> canvas (colour and depth), then the overlay pass on top, depth-tested:
+                 focused shapes, pin markers, section plane, extension overlay groups; sceneHooks repeat
+```
+
+### Cached still frame (`render.base-cache`)
+
+Without a GPU a full still frame of a large layout takes from a second up. While the camera rests, an analysis
+usually changes little: the colours of one conductor, a slider that filters a point cloud, a label. The
+option (auto = only with a software renderer) then redraws just that.
+
+* **Focus.** The shapes that will change colour: declared with `api.overlay.focus(name, { indices })`, or
+  simply the shapes of the current heat map. They are hidden in the batches while the base is drawn
+  (the colour that module isolation uses) and drawn by `focus-layer.js` from copies of their geometry. The
+  colour arrays of the batches stay the only source of truth, so `colors.js` knows nothing of this.
+  As the camera stands still, the index buffers hold only faces towards it, inside the view and, for
+  more than 400 records, only records with a visible pixel (one id pass against the stored depth).
+* **Same bytes.** The target has the canvas's sample count and is flagged like an XR target, for which
+  three.js uses the canvas's tone mapping and colour space: same shader programs, same values.
+* **When the target is reused.** Every caller of `requestRender()` that does not state a scope invalidates it.
+  With a scope, camera, drawing-buffer size, focus set, and a hash of all colours outside the focus
+  (plus the outline and transparency flags) must match.
+
+| State | Cached? |
+|---|---|
+| Heat map or colours of the focused shapes, overlay groups, labels, legends | yes |
+| Camera, layer visibility, theme, style, Z scale, layer gap, edges, quality, viewport size, via LOD | a new base with the next still frame |
+| Selection, find preview, module isolation, `dimOthers` switched | a new base (other colours outside the focus) |
+| `api.overlay.shapeOpacity` in effect | yes; changing it draws a new base |
+| Selection outline | yes; its mask is kept as long as the flags are unchanged |
+| Software-rendering geometry on or off, supersampling, section plane and cap | yes |
+| Opacity below 1, X-ray | overlay groups with only `transparent` materials: yes; recolouring: full frames |
+| Section ghost, wireframe, instance boxes, a scene hook without `cached` | full frames |
+| Focus above half of all records | full frames |
+| Moving, layout being swapped | motion preview / full frames |
+
+Compared with a full frame, pixels differ only along outlines: the stored depth has one sample per
+pixel, so where an unfocused shape covers a focused one, the outer half of its outline is drawn
+over. Where a focused and an unfocused shape of one layer overlap in the same plane, the focused one is
+on top. `window.__VL3D_PERF.frame` tells how the last frame was drawn and why.
+
+A module that adds a pass to `sceneHooks` may pass a `cached` function to `addHook()` that repeats its result
+without drawing the layout; otherwise every frame is a full one while the hook is registered.
+
+## Reload when the file changes
+
+`viewer/reload.js` asks `GET /api/layouts/watch?key=` every 1.5 s while the page is visible (0.4 s while a
+change settles). The server only looks at size, time and inode of the files behind the layout
+(`tools/layout_watch.mjs`), so nothing runs when no viewer asks. New data is read and compared beside
+the running scene and swapped in by `activateLayout()` in one step; view, selection and mode are restored
+before the first new frame.

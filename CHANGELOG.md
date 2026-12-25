@@ -16,10 +16,19 @@ Extension API (`docs/EXTENSION_API.md`)
 - `api.overlay.shapeOpacity`, `api.overlay.points` (point clouds, linear or log) and `api.overlay.arrows`.
 - `api.plugins`, `api.ui.settings`, `api.backend.service` and the `plugins:changed` event.
 
+Performance and reload (browser)
+- *Fast analysis updates* (view option `render.base-cache`, automatic without a GPU): on a resting camera, heat maps and overlay objects are redrawn over a stored picture of the layout instead of redrawing everything. `api.overlay.focus()` declares the shapes an analysis will recolour.
+- Reload when the file changes (view option `reload.auto`): layouts opened through the local server are read again when their file, or the stream file and profile they were imported from, changes. Camera, layers, selection, section and analysis mode stay; a file that cannot be read leaves the scene alone. Status-bar button, event `layout:reloaded`, optional `capture()` of analysis modes. Routes `GET /api/layouts/watch` and `POST /api/layouts/reimport`.
+- `tools/bench_viewer.mjs`: time of a focused recolour against a full frame.
+
 ### Changed
 
 - An extension module's `deactivate()` is called when its plugin is switched off.
 - A `PYTHONPATH` in a manifest's `backend.env` is put before the user's own instead of replacing it.
+
+### Fixed
+
+- `api.camera.flyTo({ zUm })` now looks at that height.
 
 ## 1.2.0 (2026-12-24)
 
