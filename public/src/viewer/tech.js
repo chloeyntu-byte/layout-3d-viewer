@@ -3,8 +3,8 @@
 // are stored per technology (the layer profile's id, or the layout library when there is no profile).
 // No DOM and no viewer imports; the panel (panels/tech-panel.js) is imported when it is first opened.
 import {
-  DEFAULT_CUT_OHM, DEFAULT_LIMITS, DEFAULT_POLY_OHM_SQ, DEFAULT_THICK_THRESHOLD_UM, MATERIALS, PLACEHOLDER_NOTE, THICK_RULE,
-  buildTechnology, editsFromDocument, mergeEdits,
+  DEFAULT_CUT_OHM, DEFAULT_POLY_OHM_SQ, DEFAULT_THICK_THRESHOLD_UM, ESTIMATE_NOTE, LIMIT_ASSUMPTIONS, MATERIALS, THICK_RULE,
+  buildTechnology, editsFromDocument, estimateLimits, mergeEdits,
 } from '../tech-model.js';
 
 const GENERIC_PROFILES = new Set(['', 'generic', 'synthetic', 'unknown', 'none']);
@@ -78,8 +78,9 @@ export function createTechService(host) {
     edits: () => JSON.parse(JSON.stringify(readEdits())),
     reset(layer) { needLayout(); return store(layer == null ? {} : mergeEdits(readEdits(), { layers: { [layer]: null } }), 'reset'); },
     import(document) { needLayout(); return store(editsFromDocument(document), 'import'); },
+    // limits({ material, thicknessUm, heightUm }): the estimate for a line, in mA/um2.
     defaults: () => ({
-      note: PLACEHOLDER_NOTE, thickThresholdUm: DEFAULT_THICK_THRESHOLD_UM, thickRule: THICK_RULE, limits: DEFAULT_LIMITS, materials: MATERIALS,
+      note: ESTIMATE_NOTE, thickThresholdUm: DEFAULT_THICK_THRESHOLD_UM, thickRule: THICK_RULE, assumptions: LIMIT_ASSUMPTIONS, limits: (line) => estimateLimits(line, get()?.assumptions), materials: MATERIALS,
       resistancePerCutOhm: DEFAULT_CUT_OHM, polySheetResistanceOhmSq: DEFAULT_POLY_OHM_SQ,
     }),
     // What a backend needs, as plain JSON: the resolved table plus the edits it came from.

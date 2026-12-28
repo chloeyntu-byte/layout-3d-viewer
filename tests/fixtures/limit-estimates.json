@@ -1,0 +1,56 @@
+{
+ "note": "A made-up stack and the default current limits it must get: mA/um2 for lines, mA per cut for vias and contacts. The viewer and the Iprobe backend test themselves against the same file.",
+ "substrate": { "zTopUm": 0.2 },
+ "layers": [
+  { "name": "PO", "kind": "poly", "zBottomUm": 0.35, "zTopUm": 0.5, "sheetResistanceOhmSq": 12 },
+  { "name": "CT", "kind": "contact", "zBottomUm": 0.5, "zTopUm": 0.9, "cutSizeUm": [ 0.1, 0.1 ], "upperLayer": "M1" },
+  { "name": "M1", "kind": "metal", "zBottomUm": 0.9, "zTopUm": 1.1, "material": "Cu" },
+  { "name": "V1", "kind": "via", "zBottomUm": 1.1, "zTopUm": 1.4, "cutSizeUm": [ 0.14, 0.14 ], "lowerLayer": "M1", "upperLayer": "M2" },
+  { "name": "M2", "kind": "metal", "zBottomUm": 1.4, "zTopUm": 1.65, "conductivitySPerM": 44000000 },
+  { "name": "V2", "kind": "via", "zBottomUm": 1.65, "zTopUm": 2.2, "cutSizeUm": [ 0.3, 0.4 ], "lowerLayer": "M2", "upperLayer": "M3", "material": "W" },
+  { "name": "M3", "kind": "metal", "zBottomUm": 2.2, "zTopUm": 3.1, "material": "Cu", "conductivitySPerM": 52000000 },
+  { "name": "V3", "kind": "via", "zBottomUm": 3.1, "zTopUm": 3.9, "cutSizeUm": [ 0.5, 0.5 ], "lowerLayer": "M3", "upperLayer": "M4" },
+  { "name": "M4", "kind": "metal", "zBottomUm": 3.9, "zTopUm": 5.4, "conductivitySPerM": 34000000 },
+  { "name": "V4", "kind": "via", "zBottomUm": 5.4, "zTopUm": 6.2, "cutSizeUm": [ 2, 2 ], "lowerLayer": "M4", "upperLayer": "RDL" },
+  { "name": "RDL", "kind": "metal", "zBottomUm": 6.2, "zTopUm": 9 },
+  { "name": "TOPAU", "kind": "metal", "zBottomUm": 11, "zTopUm": 15, "material": "Au" }
+ ],
+ "cases": [
+  {
+   "name": "defaults",
+   "assumptions": {},
+   "limits": {
+    "PO": { "material": "poly" },
+    "CT": { "material": "W", "iAvgMaPerCut": 0.1, "iRmsMaPerCut": 0.398, "iPeakMaPerCut": 0.398 },
+    "M1": { "material": "Cu", "jAvgMaPerUm2": 10, "jRmsMaPerUm2": 59.4, "jPeakMaPerUm2": 121 },
+    "V1": { "material": "Cu", "iAvgMaPerCut": 0.196, "iRmsMaPerCut": 0.97608, "iPeakMaPerCut": 1.36808 },
+    "M2": { "material": "Cu", "jAvgMaPerUm2": 10, "jRmsMaPerUm2": 41.4, "jPeakMaPerUm2": 121 },
+    "V2": { "material": "W", "iAvgMaPerCut": 1.2, "iRmsMaPerCut": 1.944, "iPeakMaPerCut": 3.924 },
+    "M3": { "material": "Cu", "jAvgMaPerUm2": 10, "jRmsMaPerUm2": 17.4, "jPeakMaPerUm2": 121 },
+    "V3": { "material": "W", "iAvgMaPerCut": 1.25, "iRmsMaPerCut": 2.5, "iPeakMaPerCut": 8.175 },
+    "M4": { "material": "Al", "jAvgMaPerUm2": 5, "jRmsMaPerUm2": 8.19, "jPeakMaPerUm2": 78.8 },
+    "V4": { "material": "W", "iAvgMaPerCut": 20, "iRmsMaPerCut": 32.2, "iPeakMaPerCut": 130.8 },
+    "RDL": { "material": "Al", "jAvgMaPerUm2": 5, "jRmsMaPerUm2": 5.05, "jPeakMaPerUm2": 78.8 },
+    "TOPAU": { "material": "Au", "jAvgMaPerUm2": 6, "jRmsMaPerUm2": 3.92, "jPeakMaPerUm2": 87.8 }
+   }
+  },
+  {
+   "name": "edited",
+   "assumptions": { "temperatureRiseK": 5, "operatingTemperatureC": 125, "dielectricWPerMK": 0.6, "referenceWidthUm": 4, "pulseNs": 20 },
+   "limits": {
+    "PO": { "material": "poly" },
+    "CT": { "material": "W", "iAvgMaPerCut": 0.1, "iRmsMaPerCut": 0.207, "iPeakMaPerCut": 0.506 },
+    "M1": { "material": "Cu", "jAvgMaPerUm2": 10, "jRmsMaPerUm2": 31.7, "jPeakMaPerUm2": 187 },
+    "V1": { "material": "Cu", "iAvgMaPerCut": 0.196, "iRmsMaPerCut": 0.52528, "iPeakMaPerCut": 2.1168 },
+    "M2": { "material": "Cu", "jAvgMaPerUm2": 10, "jRmsMaPerUm2": 22.7, "jPeakMaPerUm2": 187 },
+    "V2": { "material": "W", "iAvgMaPerCut": 1.2, "iRmsMaPerCut": 1.0704, "iPeakMaPerCut": 6.072 },
+    "M3": { "material": "Cu", "jAvgMaPerUm2": 10, "jRmsMaPerUm2": 9.87, "jPeakMaPerUm2": 187 },
+    "V3": { "material": "W", "iAvgMaPerCut": 1.25, "iRmsMaPerCut": 1.4575, "iPeakMaPerCut": 12.65 },
+    "M4": { "material": "Al", "jAvgMaPerUm2": 5, "jRmsMaPerUm2": 4.9, "jPeakMaPerUm2": 122 },
+    "V4": { "material": "W", "iAvgMaPerCut": 20, "iRmsMaPerCut": 19.92, "iPeakMaPerCut": 202.4 },
+    "RDL": { "material": "Al", "jAvgMaPerUm2": 5, "jRmsMaPerUm2": 3.19, "jPeakMaPerUm2": 122 },
+    "TOPAU": { "material": "Au", "jAvgMaPerUm2": 6, "jRmsMaPerUm2": 2.64, "jPeakMaPerUm2": 136 }
+   }
+  }
+ ]
+}

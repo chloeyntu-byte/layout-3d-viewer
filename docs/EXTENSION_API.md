@@ -622,7 +622,7 @@ const tech = api.tech.get();                       // read-only, cached; null wi
 const layer = tech.layers.find((entry) => entry.name === 'M6');
 if (layer.thickClass === 'thick') …
 const limit = layer.limits.jRmsMaPerUm2;           // undefined: no limit known
-if (layer.sources.jRmsMaPerUm2 === 'default') say('generic placeholder limit');
+if (layer.sources.jRmsMaPerUm2 === 'default') say('estimated limit, not a process rule');
 await api.backend.json('/session', { …, tech: api.tech.export() });
 api.on('tech:changed', recompute);
 ```
@@ -630,29 +630,31 @@ api.on('tech:changed', recompute);
 | Member | Notes |
 |---|---|
 | `get()` | the table (`vl3d.tech.v1`, below), frozen |
-| `set(patch)` | user edits: `{ thickThresholdUm?, layers?: { M6: { thicknessUm?, material?, thickClass?, conductivitySPerM?, sheetResistanceOhmSq?, resistancePerCutOhm?, cutSizeUm?, limits?: { … } } } }` (or `layers` as an array with `name`). `null` for a field, or for a layer, undoes the edit. All or nothing: an invalid value throws `VL3D-E2026` with `error.field`. Returns the new table |
+| `set(patch)` | user edits: `{ thickThresholdUm?, assumptions?, layers?: { M6: { thicknessUm?, material?, thickClass?, conductivitySPerM?, sheetResistanceOhmSq?, resistancePerCutOhm?, cutSizeUm?, limits?: { … } } } }` (or `layers` as an array with `name`). `null` for a field, or for a layer, undoes the edit. All or nothing: an invalid value throws `VL3D-E2026` with `error.field`. Returns the new table |
 | `reset(layerName?)` | drops all edits, or those of one layer |
 | `edits()` | the user's edits only |
 | `export()` | plain JSON for a backend or a file: the table plus `edits` |
 | `import(document)` | replaces the edits by those of an exported file, by the non-generic values of a hand-written `vl3d.tech.v1` table, or by a [layer profile](LAYER_PROFILES.md): its electrical data and every thickness it does not mark `approximate` |
-| `defaults()` | the generic values, with a `note` that says what they are |
+| `defaults()` | the generic values, with a `note` that says what they are; `limits({ material, thicknessUm, heightUm })` is the [estimated limit](#default-limits) of a line in mA/µm² (`{ avg, rms, peak }`) with the assumptions in use, `assumptions` their defaults |
 | `openPanel({ role?, layer? })` | opens the *Technology* window, optionally at a layer: use it where a result depends on a placeholder |
 
 ```ts
 { schema: 'vl3d.tech.v1', technologyId, source: 'profile'|'user'|'mixed'|'default',
   thickThresholdUm, thickThresholdSource: 'derived'|'user', routingThicknessUm,
+  assumptions: { temperatureRiseK, operatingTemperatureC, dielectricWPerMK, referenceWidthUm, pulseNs },  // of the estimated limits
+  assumptionSources: { <assumption>: 'default'|'user' },
   layers: [{ name, role: 'metal'|'via'|'contact'|'poly'|…, zBottomUm, zTopUm, thicknessUm, approximate,
     material: 'Cu'|'Al'|'Au'|'W'|'poly'|null, materialSource: 'profile'|'user'|'assumed',
     conductivitySPerM, sheetResistanceOhmSq, resistancePerCutOhm, cutSizeUm: [w, h],       // null when not applicable
     thickClass: 'thick'|'thin'|null,                                                       // metals only
     limits: { jAvgMaPerUm2?, jRmsMaPerUm2?, jPeakMaPerUm2?, iAvgMaPerCut?, iRmsMaPerCut?, iPeakMaPerCut? },
-    limitsSource: 'profile'|'user'|'default',                                              // best source among the limits
+    limitsSource: 'profile'|'user'|'default',                                              // best source among the limits; 'default': estimated from the material
     sources: { <field or limit>: 'profile'|'user'|'default'|'assumed'|'derived'|'layout' } }],
   dielectrics: […], substrate: {…}|null }
 ```
 
 * **Material**: user, `electrical.material` of the profile, else assumed: aluminium for names starting with
-  `AL`/`AP` or containing `RDL`, copper for other metals, tungsten for contacts and for vias under a metal that is
+  `AL`/`AP` or containing `RDL` and for metals whose profile conductivity is below 3.8×10⁷ S/m, copper for other metals, tungsten for contacts and for vias under a metal that is
   not copper.
 * **Conductivity and sheet resistance** describe the same thing. The best source that gives one also gives the
   other through the thickness (`derived`). Changing the material drops the profile's conductivity for that layer.
@@ -675,30 +677,75 @@ chosen layer or, with *Apply to*, its whole class (thick/thin × material).
 
 ### Default limits
 
-**These are generic placeholders, not a process's rules. Replace them with your PDK's values before judging
-reliability.** They exist so that a current-density map shows something sensible before any data is entered.
+**A generic estimate from the material, the layer's thickness and self-heating, not a process's rules.** It is good for
+seeing which wires run hot while a layout changes. Enter your PDK's values before you sign anything off.
 
-| mA/µm² | average | rms | peak |
+Every layer gets its own numbers, from its material, its thickness t and the height h of its bottom above the substrate:
+
+```
+rms   J² = ΔT · k · (1/h + 0.88/w) / (ρ · t)       steady self-heating of a line of width w and thickness t
+peak  J² = C · ΔT / (ρ · τ)                         one pulse of length τ, no heat leaves the metal; never below rms
+ρ = ρ20 · (1 + α · (T + ΔT − 20 °C))
+```
+
+| Assumption (`assumptions`) | Default | |
+|---|---|---|
+| `temperatureRiseK` ΔT | 10 K | allowed self-heating |
+| `operatingTemperatureC` T | 105 °C | chip temperature, for the resistivity |
+| `dielectricWPerMK` k | 1.1 W/(m·K) | oxide between the wires and the substrate; low-k 0.2 to 0.6 |
+| `referenceWidthUm` w | 10 µm | one limit per layer, that of a line this wide |
+| `pulseNs` τ | 100 ns | the single pulse behind the peak limit |
+
+They are edited in the *Technology* window or with `set({ assumptions: { temperatureRiseK: 5 } })`. The estimated limits
+follow; values from the profile or the user stay. Material data (ρ20 from the conductivity in `materials`):
+
+| | average, mA/µm² | α, 1/K | C, J/(cm³·K) |
 |---|---|---|---|
-| Thick Cu | 10 | 10 | 100 |
-| Thin Cu | 10 | 30 | 100 |
-| Thick Al | 5 | 8 | 50 |
-| Thin Al | 5 | 20 | 50 |
+| Cu | 10 | 0.0039 | 3.45 |
+| Al | 5 | 0.0039 | 2.43 |
+| Au | 6 | 0.0034 | 2.49 |
+| W | 5 | 0.0045 | 2.55 |
 
-(1 MA/cm² = 10 mA/µm².) Where the numbers come from:
+* *average* (electromigration) depends on the material only: MIL-PRF-38535F (1 December 2002), appendix A, paragraph
+  A.3.5.5 "Internal conductors": copper 1×10⁶ A/cm² (= 10 mA/µm²), glassivated aluminium and refractory metals 5×10⁵,
+  gold 6×10⁵. A general limit at worst-case operating conditions; later revisions were not checked.
+* *rms*: heat goes down through the dielectric to the substrate, over a strip 0.88 h wider than the line (A. A. Bilotti,
+  *Static temperature distribution in IC chips with isothermal heat sources*, IEEE Trans. Electron Devices, 1974, for
+  w/h > 0.4). Thick metal makes more heat per area and sits higher, so its limit is lower.
+* *peak*: a wire has no time to cool during a pulse this short. What is allowed for ever is allowed for a pulse.
+* *vias and contacts*, per cut: density times the area of the cut. The average is that of the metal above, because that is
+  where voids form next to a plug. Rms and peak use the formulas above with the fill material at three times its bulk
+  resistivity (liner, interfaces) and a cut array that is one quarter cut. Without a known cut size there is no default.
 
-* *average* (electromigration): MIL-PRF-38535F (1 December 2002), appendix A, paragraph A.3.5.5 "Internal
-  conductors", table "Maximum allowable current density": copper 1×10⁶ A/cm², aluminium glassivated 5×10⁵,
-  refractory metals (Mo, W, Ti-W, Ti-N) glassivated 5×10⁵, gold 6×10⁵; aluminium without glassivation and all
-  other materials 2×10⁵ A/cm². It is a general limit for qualified microcircuits at worst-case operating
-  conditions; later revisions of the specification were not checked. Real process limits differ with temperature, lifetime, width and layer.
-* *rms* (self-heating): our own estimate, J = √(ΔT·k / (ρ·t·h)) for a line of thickness t on oxide of height h with
-  ΔT = 10 K, k = 1.1 W/(m·K) and the resistivity near 100 °C, rounded. A thick line heats more per area and sits
-  higher, so its limit is lower.
-* *peak*: ten times the average. Published short-pulse experiments open AlCu lines at about 6×10⁷ A/cm²
-  (600 mA/µm²).
-* *per cut*: the average density of the metal above, times the area of the cut; twice that for rms and ten times
-  for peak. Without a known cut size there is no default.
+What comes out, in mA/µm²:
+
+| Example | t, µm | h, µm | average | rms | peak |
+|---|---|---|---|---|---|
+| Cu, lowest routing | 0.2 | 0.8 | 10 | 56 | 121 |
+| Cu, upper routing | 0.4 | 3.1 | 10 | 22 | 121 |
+| Cu, thick | 0.9 | 4.1 | 10 | 13 | 121 |
+| Cu, thick top | 3 | 6 | 10 | 6.3 | 121 |
+| Al, lowest routing | 0.4 | 0.8 | 5 | 31 | 79 |
+| Al, thick top | 2 | 5 | 5 | 6.4 | 79 |
+
+Against published numbers:
+
+* Field conditions for electromigration in aluminium lines are given as 4 to 6×10⁵ A/cm², accelerated tests as 1 to 3×10⁶
+  (K. Banerjee, EOS/ESD Symposium 2001): the averages lie in the first range for Al and at the lower end of the second for Cu.
+* The same formula with the same oxide (1.15 W/(m·K)) is used by K. Banerjee et al., *On Thermal Effects in Deep Sub-Micron
+  VLSI Interconnects*, DAC 1999. Rms densities of delay-optimised global wires, 6×10⁵ A/cm² (Banerjee and Mehrotra,
+  ICCAD 2001), are about the 6 mA/µm² allowed here on thick top copper.
+* AlCu lines open at about 6×10⁷ A/cm² (600 mA/µm², DAC 1999) at a rise of 1000 K. A published rule for damage by short
+  pulses, j²t = 10⁸ A²s/cm⁴, gives 320 mA/µm² for 100 ns. The peak limits stay a factor of 2.6 and more below both.
+
+Sensitivity: the rms limit goes with √ΔT, √k and roughly 1/√(t·h); the peak limit with √ΔT and 1/√τ. The dielectric
+matters most: 0.3 instead of 1.1 W/(m·K) halves the rms limits. 20 °C more chip temperature costs 3 %. A line much wider than
+the reference gets a limit up to a quarter too high on thick top metal, a tenth in the middle and a few per cent at the bottom; one of 2 µm could carry 1.3 to 1.5 times more.
+
+Not included: lifetime (activation energy, current exponent, short-line effects, temperature dependence of the average limit),
+heating by neighbouring lines and by devices, heat spreading along the wire into wider metal, and the smaller effective cross-section of thick
+metal at high frequency (skin and proximity effect). Heights that are only drawing heights (`sources.thicknessUm: 'assumed'`)
+give limits that are only as good as they are.
 
 Resistance defaults are 2 Ω per via cut, 20 Ω per contact cut and 10 Ω/□ for poly. A bulk conductivity is a
 textbook value; thin damascene lines conduct less.

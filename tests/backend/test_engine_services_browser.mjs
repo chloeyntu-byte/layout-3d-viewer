@@ -172,14 +172,14 @@ try {
   await page.locator('#technologyBtn').click();
   const panel = page.locator('#techPanel');
   await panel.waitFor();
-  assert.match(await panel.locator('.tech-notice:not(.tech-heights)').textContent(), /generic placeholders.*not your process/s);
+  assert.match(await panel.locator('.tech-notice:not(.tech-heights)').textContent(), /estimated from material and self-heating.*not process rules/s);
   const row = (layer) => panel.locator(`.vl3d-kit-tr[data-key="${layer}"]`);
   const field = (key) => panel.locator(`.tech-editor [data-field="${key}"]`);
   const limitOf = (layer) => page.evaluate((name) => window.VL3D.tech.get().layers.find((entry) => entry.name === name), layer);
   assert.equal(await panel.locator('.vl3d-kit-tr[data-key]').count(), 6, 'six metals');
   assert.equal(await panel.locator('.vl3d-kit-tr.is-group').count(), 2, 'grouped by thickness and material');
   assert.match(await row('M6').textContent(), /4\.5profile/);
-  assert.match(await row('M1').textContent(), /10default/);
+  assert.match(await row('M1').textContent(), /10estimate/);
   await page.evaluate(() => { window.__techEvents = []; window.VL3D.on('tech:changed', (event) => window.__techEvents.push(event)); });
   await shot('technology-dark');
   // Choose a layer, type a limit.
@@ -202,6 +202,7 @@ try {
   assert.equal(await field('jAvgMaPerUm2').locator('input').inputValue(), '9');
   assert.ok(await panel.isVisible());
   // One value for a whole class of layers, then undo.
+  const rmsBefore = (await limitOf('M1')).limits.jRmsMaPerUm2;
   const thin = () => page.evaluate(() => window.VL3D.tech.get().layers.filter((entry) => entry.thickClass === 'thin').map((entry) => entry.limits.jRmsMaPerUm2));
   await panel.getByRole('radio', { name: /All Thin Cu/ }).click();
   assert.equal(await field('jRmsMaPerUm2').locator('input').getAttribute('placeholder'), 'mixed');
@@ -210,7 +211,18 @@ try {
   assert.deepEqual(await thin(), [25, 25, 25, 25, 25]);
   await shot('technology-edited-dark');
   await panel.locator('.tech-foot').getByRole('button', { name: 'Undo' }).click();
-  assert.equal((await limitOf('M1')).limits.jRmsMaPerUm2, 30);
+  assert.equal((await limitOf('M1')).limits.jRmsMaPerUm2, rmsBefore);
+  // A changed assumption moves the estimated limits, not the values of the profile or the user.
+  const rise = panel.locator('.tech-assumption').filter({ hasText: 'Heating' }).locator('input');
+  assert.equal(await rise.inputValue(), '10');
+  await rise.fill('5');
+  await page.keyboard.press('Enter');
+  assert.ok(Math.abs((await limitOf('M1')).limits.jRmsMaPerUm2 / rmsBefore - Math.SQRT1_2) < 0.02);
+  assert.deepEqual([(await limitOf('M6')).limits.jAvgMaPerUm2, (await limitOf('M5')).limits.jAvgMaPerUm2], [3.2, 9]);
+  await shot('technology-assumption-dark');
+  await rise.fill('');
+  await page.keyboard.press('Enter');
+  assert.deepEqual([await rise.inputValue(), (await limitOf('M1')).limits.jRmsMaPerUm2], ['10', rmsBefore]);
   assert.equal((await limitOf('M6')).limits.jAvgMaPerUm2, 3.2);
   // A new material moves the layer to another class; the editor stays on it with the focus.
   await row('M4').click();
@@ -269,6 +281,7 @@ try {
   await row('M5').click();
   await field('jAvgMaPerUm2').locator('input').fill('7');
   await page.keyboard.press('Enter');
+  const peakBefore = (await limitOf('M5')).limits.jPeakMaPerUm2;
   await field('jPeakMaPerUm2').locator('input').fill('12');  // typed, not entered
   await page.evaluate(() => { window.__loadedAgain = false; window.VL3D.on('layout:loaded', () => { window.__loadedAgain = true; }); document.querySelector('#openCellBtn').click(); });
   await page.waitForFunction(() => window.__loadedAgain && window.__VL3D_STATE.idleRender, null, { timeout: 120000 });
@@ -276,7 +289,7 @@ try {
   assert.equal(await panel.locator('.tech-editor h3').textContent(), 'M5');
   assert.equal((await limitOf('M5')).limits.jAvgMaPerUm2, 7);
   assert.equal(await field('jPeakMaPerUm2').locator('input').inputValue(), '12', 'typed text survives');
-  assert.equal((await limitOf('M5')).limits.jPeakMaPerUm2, 100);
+  assert.equal((await limitOf('M5')).limits.jPeakMaPerUm2, peakBefore);
   await page.keyboard.press('Escape');
   await panel.locator('.tech-foot').getByRole('button', { name: 'Undo' }).click();
   assert.equal((await limitOf('M5')).limits.jAvgMaPerUm2, 9, 'Undo still reaches the edit');

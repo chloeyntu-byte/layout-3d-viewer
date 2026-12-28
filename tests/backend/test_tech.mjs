@@ -1,7 +1,8 @@
 // api.tech (public/src/tech-model.js, viewer/tech.js) in node: the generated table and the origin of each value,
 // edits and their persistence per technology, import/export, defaults, validation.
 import assert from 'node:assert/strict';
-import { DEFAULT_LIMITS, J_LIMITS, buildTechnology, editsFromDocument, mergeEdits, thickRule } from '../../public/src/tech-model.js';
+import { readFileSync } from 'node:fs';
+import { LIMIT_ASSUMPTIONS, buildTechnology, editsFromDocument, estimateLimits, mergeEdits, thickRule } from '../../public/src/tech-model.js';
 import { createTechService } from '../../public/src/viewer/tech.js';
 
 const layer = (name, semantic, zBottomUm, thicknessUm, electrical = {}, extra = {}) => ({ name, semantic, zBottomUm, zTopUm: zBottomUm + thicknessUm, thicknessUm, approximate: false, visible: true, electrical, ...extra });
@@ -15,6 +16,7 @@ const STACK = [
   layer('VB', 'via', 3.1, 0.5, { resistancePerCutOhm: 0.7, iMaxMaPerCut: 0.4 }, { upperLayer: 'RDL1' }),
   layer('RDL1', 'metal', 3.6, 1.5, { sheetResistanceOhmSq: 0.02, jMaxMaPerUm: 9 }),
 ];
+const lineLimits = (line, assumptions) => { const { avg, rms, peak } = estimateLimits(line, assumptions); return { jAvgMaPerUm2: avg, jRmsMaPerUm2: rms, jPeakMaPerUm2: peak }; };
 const by = (table, name) => table.layers.find((entry) => entry.name === name);
 
 // ---- generated table --------------------------------------------------------------------------------------
@@ -26,13 +28,13 @@ const by = (table, name) => table.layers.find((entry) => entry.name === name);
   assert.deepEqual(table.layers.map((entry) => entry.name), STACK.map((entry) => entry.name), 'stack order is kept');
   const ma = by(table, 'MA');
   assert.deepEqual([ma.role, ma.material, ma.materialSource, ma.thickClass, ma.conductivitySPerM, ma.sources.conductivitySPerM], ['metal', 'Cu', 'assumed', 'thin', 5.8e7, 'assumed']);
-  assert.deepEqual(ma.limits, DEFAULT_LIMITS.thin.Cu);
+  assert.deepEqual(ma.limits, lineLimits({ material: 'Cu', thicknessUm: 0.2, heightUm: 0.5 }));
   assert.equal(ma.limitsSource, 'default');
   assert.ok(Math.abs(ma.sheetResistanceOhmSq - 1 / (5.8e7 * 0.2e-6)) < 1e-6);
   const mb = by(table, 'MB');
   assert.deepEqual([mb.material, mb.materialSource, mb.thickClass], ['Al', 'profile', 'thick']);
   assert.deepEqual([mb.limits.jAvgMaPerUm2, mb.sources.jAvgMaPerUm2], [4, 'profile']);
-  assert.deepEqual([mb.limits.jRmsMaPerUm2, mb.sources.jRmsMaPerUm2], [DEFAULT_LIMITS.thick.Al.jRmsMaPerUm2, 'default'], 'an invalid profile value falls back, field by field');
+  assert.deepEqual([mb.limits.jRmsMaPerUm2, mb.sources.jRmsMaPerUm2], [estimateLimits({ material: 'Al', thicknessUm: 2, heightUm: 1.1 }).rms, 'default'], 'an invalid profile value falls back, field by field');
   assert.equal(mb.limitsSource, 'profile');
   const rdl = by(table, 'RDL1');
   assert.deepEqual([rdl.material, rdl.materialSource], ['Al', 'assumed'], 'aluminium-looking name, still only assumed');
@@ -41,7 +43,8 @@ const by = (table, name) => table.layers.find((entry) => entry.name === name);
   assert.equal(rdl.limits.jAvgMaPerUm2, 6, 'the older per-width limit is divided by the thickness');
   const va = by(table, 'VA');
   assert.deepEqual([va.material, va.resistancePerCutOhm, va.sources.resistancePerCutOhm, va.thickClass], ['W', 2, 'default', null]);
-  assert.deepEqual(va.limits, { iAvgMaPerCut: 0.2, iRmsMaPerCut: 0.4, iPeakMaPerCut: 2 }, 'average density of the aluminium above x cut area');
+  assert.equal(va.limits.iAvgMaPerCut, 0.2, 'average density of the aluminium above x cut area');
+  assert.ok(Math.abs(va.limits.iRmsMaPerCut - 0.04 * estimateLimits({ material: 'W', metal: 'Al', cut: true, thicknessUm: 0.4, heightUm: 0.7 }).rms) < 1e-8);
   const vb = by(table, 'VB');
   assert.deepEqual([vb.resistancePerCutOhm, vb.limits], [0.7, { iAvgMaPerCut: 0.4 }], 'no cut size: only what the profile gives');
   const ct = by(table, 'CT');
@@ -59,7 +62,7 @@ const by = (table, name) => table.layers.find((entry) => entry.name === name);
   assert.equal(table.source, 'mixed');
   assert.deepEqual([by(table, 'MA').material, by(table, 'MA').materialSource, by(table, 'MA').conductivitySPerM], ['Al', 'user', 3.5e7]);
   assert.deepEqual([by(table, 'MA').limits.jAvgMaPerUm2, by(table, 'MA').limitsSource, by(table, 'MA').sources.jRmsMaPerUm2], [3, 'user', 'default']);
-  assert.equal(by(table, 'MA').limits.jRmsMaPerUm2, DEFAULT_LIMITS.thin.Al.jRmsMaPerUm2, 'defaults follow the material');
+  assert.equal(by(table, 'MA').limits.jRmsMaPerUm2, estimateLimits({ material: 'Al', thicknessUm: 0.2, heightUm: 0.5 }).rms, 'defaults follow the material');
   assert.deepEqual([by(table, 'MB').thickClass, by(table, 'MB').sources.thickClass, by(table, 'MB').sources.sheetResistanceOhmSq], ['thin', 'user', 'derived']);
   assert.equal(buildTechnology({ layers: [STACK[3]], edits }).source, 'user');
   edits = mergeEdits(edits, { layers: [{ name: 'MB', sheetResistanceOhmSq: 0.05 }] });
@@ -75,7 +78,7 @@ const by = (table, name) => table.layers.find((entry) => entry.name === name);
     [{ layers: { MA: { thickClass: 'medium' } } }, 'layers.MA.thickClass'],
     [{ layers: { MA: { zTopUm: 3 } } }, 'layers.MA.zTopUm'],
     [{ layers: { MA: { conductivitySPerM: 'high' } } }, 'layers.MA.conductivitySPerM'],
-    [{ thickThresholdUm: 0 }, 'thickThresholdUm'], [{ colour: 1 }, 'colour'], [{ layers: [{ material: 'Cu' }] }, 'layers[0].name'],
+    [{ thickThresholdUm: 0 }, 'thickThresholdUm'], [{ assumptions: { temperatureRiseK: 0 } }, 'assumptions.temperatureRiseK'], [{ assumptions: { wind: 1 } }, 'assumptions.wind'], [{ colour: 1 }, 'colour'], [{ layers: [{ material: 'Cu' }] }, 'layers[0].name'],
   ]) assert.throws(() => mergeEdits({}, patch), (error) => error.code === 'VL3D-E2026' && error.field === field, field);
 }
 
@@ -118,8 +121,9 @@ const by = (table, name) => table.layers.find((entry) => entry.name === name);
   generic.reset();
   assert.equal(store.size, 0, 'nothing stays stored after a reset');
   const defaults = first.defaults();
-  assert.match(defaults.note, /placeholder/i);
-  for (const cls of ['thick', 'thin']) for (const material of ['Cu', 'Al']) for (const key of J_LIMITS) assert.ok(defaults.limits[cls][material][key] > 0);
+  assert.match(defaults.note, /estimate.*not process rules/i);
+  assert.deepEqual(defaults.assumptions, LIMIT_ASSUMPTIONS);
+  for (const material of ['Cu', 'Al', 'Au', 'W']) for (const value of Object.values(defaults.limits({ material, thicknessUm: 1, heightUm: 3 }))) assert.ok(value > 0);
 }
 // ---- after a reload the table goes on, unless something it is made from changed ----
 {
@@ -129,6 +133,41 @@ const by = (table, name) => table.layers.find((entry) => entry.name === name);
   assert.equal(reload(['MA', 'GP']), true); assert.equal(reload(['MA'], { stack: true }), false); assert.equal(reload(null), false, 'another layout');
   assert.equal(reload(['MA', 'CT'], {}, { cut: 0.05 }), false); assert.deepEqual(by(service.api.get(), 'CT').cutSizeUm, [0.05, 0.1], 'the drawn cut is measured again');
 }
+
+// ---- estimated limits --------------------------------------------------------------------------------------------
+{
+  // The Iprobe backend tests itself against the same numbers.
+  const shared = JSON.parse(readFileSync(new URL('../fixtures/limit-estimates.json', import.meta.url), 'utf8'));
+  const stack = shared.layers.map(({ name, kind, zBottomUm, zTopUm, lowerLayer, upperLayer, ...electrical }) => layer(name, kind, zBottomUm, zTopUm - zBottomUm, electrical, { lowerLayer, upperLayer }));
+  for (const { name, assumptions, limits } of shared.cases) {
+    const table = buildTechnology({ layers: stack, substrate: shared.substrate, edits: mergeEdits({}, { assumptions }) });
+    for (const [layerName, { material, ...expected }] of Object.entries(limits)) {
+      const got = by(table, layerName);
+      assert.equal(got.material, material, layerName);
+      assert.deepEqual(Object.keys(got.limits), Object.keys(expected), layerName);
+      for (const [key, value] of Object.entries(expected)) assert.ok(Math.abs(got.limits[key] / value - 1) < 1e-6, `${name} ${layerName} ${key}: ${got.limits[key]} is not ${value}`);
+    }
+  }
+  // By hand: 3 um of copper, 6 um above the substrate, 10 K over 105 C.
+  const resistivity = (1 / 5.8e7) * (1 + 0.0039 * 95);
+  const line = { material: 'Cu', thicknessUm: 3, heightUm: 6 };
+  assert.ok(Math.abs(estimateLimits(line).rms / (Math.sqrt(10 * 1.1 * (1 / 6e-6 + 0.88 / 10e-6) / (resistivity * 3e-6)) / 1e9) - 1) < 5e-3);
+  assert.ok(estimateLimits({ ...line, heightUm: 3 }).rms > estimateLimits(line).rms && estimateLimits({ ...line, thicknessUm: 1 }).rms > estimateLimits(line).rms);
+  assert.ok(estimateLimits({ ...line, material: 'Al' }).rms < estimateLimits(line).rms);
+  assert.deepEqual(estimateLimits({ material: 'Cu', thicknessUm: 0, heightUm: 1 }), { avg: 10 }, 'no thickness: nothing to heat');
+  // Assumptions are edits: the estimate follows, typed and profile values stay.
+  const typed = mergeEdits({}, { layers: { MA: { limits: { jRmsMaPerUm2: 7 } } }, assumptions: { temperatureRiseK: 5 } });
+  const before = buildTechnology({ layers: STACK }); const after = buildTechnology({ layers: STACK, edits: typed });
+  assert.deepEqual([after.assumptions.temperatureRiseK, after.assumptionSources.temperatureRiseK, after.assumptionSources.pulseNs], [5, 'user', 'default']);
+  assert.equal(by(after, 'MA').limits.jRmsMaPerUm2, 7);
+  assert.equal(by(after, 'MB').limits.jAvgMaPerUm2, 4);
+  assert.ok(by(after, 'MB').limits.jRmsMaPerUm2 < 0.72 * by(before, 'MB').limits.jRmsMaPerUm2);
+  assert.deepEqual(mergeEdits(typed, { assumptions: { temperatureRiseK: null } }).assumptions, undefined, 'null undoes it');
+  assert.deepEqual(editsFromDocument(JSON.parse(JSON.stringify(after))).assumptions, { temperatureRiseK: 5 }, 'an exported table without edits');
+  // No material given: a poor conductor is taken for aluminium.
+  assert.equal(by(buildTechnology({ layers: [layer('MX', 'metal', 1, 1, { conductivitySPerM: 3.4e7 })] }), 'MX').material, 'Al');
+}
+
 // ---- thickness --------------------------------------------------------------------------------------------------
 {
   const rough = STACK.map((entry) => ({ ...entry, approximate: true }));

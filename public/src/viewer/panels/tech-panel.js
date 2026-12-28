@@ -10,7 +10,7 @@ const kit = createKit();
 const ORIGIN = {
   profile: ['profile', 'neutral', 'From the layer profile'],
   user: ['yours', 'info', 'Your value'],
-  default: ['default', 'warn', 'Generic placeholder, not your process'],
+  default: ['default', 'warn', 'Generic value, not your process'],
   assumed: ['assumed', 'neutral', 'Not given by the profile: textbook value or guess'],
   derived: ['derived', 'neutral', 'Computed from other values of the layer'],
   layout: ['drawn', 'neutral', 'Measured on the drawn cuts'],
@@ -21,6 +21,15 @@ const SHEET = { key: 'sheetResistanceOhmSq', title: 'Sheet R', unit: 'mΩ/□', 
 const THICKNESS = { key: 'thicknessUm', title: 'Thickness', short: 't', unit: 'µm', scale: 1, width: 128, thickness: true, help: 'thickness; sets sheet resistance, skin depth share and current density' };
 // A thickness nobody measured: the drawing's placeholder height.
 const PLACEHOLDER = ['placeholder', 'warn', 'The layout has no real layer data: a drawing height, not your process'];
+// Default limits are an estimate, not process rules (docs/EXTENSION_API.md, "Default limits").
+const ESTIMATE = ['estimate', 'warn', 'Generic estimate from material, thickness and self-heating, not a process rule'];
+const ASSUMPTIONS = [
+  ['temperatureRiseK', 'Heating', 'K', 'Allowed temperature rise by self-heating. Sets the RMS and peak limits', 1],
+  ['operatingTemperatureC', 'Chip', '°C', 'Chip temperature the metal resistivity is taken at. The average limits do not follow it', 5],
+  ['dielectricWPerMK', 'Oxide', 'W/(m·K)', 'Thermal conductivity between the wires and the substrate: about 1.1 for oxide, 0.2 to 0.6 for low-k', 0.1],
+  ['referenceWidthUm', 'Line width', 'µm', 'RMS limits are those of a line this wide; narrower lines run cooler', 1],
+  ['pulseNs', 'Pulse', 'ns', 'Length of the single pulse behind the peak limits', 10],
+];
 const VIEWS = {
   metal: {
     title: 'Metals', roles: ['metal'], groupTitle: 'Thickness and material',
@@ -56,8 +65,10 @@ const rounded = (value) => (value == null ? null : Number(Number(value).toPrecis
 const shown = (value, field) => (Array.isArray(value) ? value.map(rounded).join(' × ') : field.options ? value : String(rounded(value / field.scale)));
 const same = (list) => list.every((value) => value === list[0]);
 
+const originOf = (source, field) => (field?.thickness && source === 'assumed' ? PLACEHOLDER : field?.limit && source === 'default' ? ESTIMATE : ORIGIN[source]) || [];
+
 function originBadge(source, field) {
-  const [text, kind, title] = field?.thickness && source === 'assumed' ? PLACEHOLDER : ORIGIN[source];
+  const [text, kind, title] = originOf(source, field);
   const node = kit.badge(text, { kind, title });
   node.dataset.source = source;
   return node;
@@ -94,8 +105,21 @@ function createPanel(tech, subscribe) {
   const identity = el('span', 'tech-identity');
   head.append(title, identity, kit.button('Close', { icon: 'close', iconOnly: true, quiet: true, title: 'Close (Esc)', onClick: () => close() }));
 
-  const notice = el('p', 'tech-notice');
+  const notice = el('div', 'tech-notice');
   notice.setAttribute('role', 'note');
+  const noticeText = el('span');
+  const assumed = el('div', 'tech-assumptions');
+  assumed.setAttribute('role', 'group');
+  assumed.setAttribute('aria-label', 'Assumptions of the estimated limits');
+  notice.append(noticeText, assumed);
+  const assumptionInputs = ASSUMPTIONS.map(([key, name, unit, help, step]) => {
+    const box = el('label', 'tech-assumption', el('span', '', name));
+    box.title = help;
+    const input = kit.numberInput(box, { value: null, unit, label: name, step, required: false, validate: aboveZero,
+      onChange: (value) => commit(() => tech.set({ assumptions: { [key]: value } }), value == null ? `${name} back to its default` : `${name} set to ${value} ${unit}: estimated limits follow`) });
+    assumed.append(box);
+    return { key, box, input };
+  });
   const heights = el('div', 'tech-notice tech-heights');
   heights.setAttribute('role', 'note');
   const body = el('div', 'tech-body');
@@ -162,7 +186,7 @@ function createPanel(tech, subscribe) {
       columns: [{ key: 'name', title: 'Layer', width: 70, grow: true, fixed: true },
         ...spec.fields.filter((field) => !field.editorOnly).map((field) => ({
           key: field.key, title: field.unit ? `${field.short || field.title}, ${field.unit}` : field.title, width: field.width, align: 'left', numeric: !field.options, help: field.help,
-          render: (row) => cell(row, field), note: (row) => (field.thickness && row.layer.sources.thicknessUm === 'assumed' ? PLACEHOLDER : ORIGIN[row.layer.sources[field.key]])?.[2] || '',
+          render: (row) => cell(row, field), note: (row) => originOf(row.layer.sources[field.key], field)[2] || '',
         }))],
       rows: rowsOf(id),
       onSelect: (row) => { chosen[id] = row.name; wholeClass = false; showEditor(); },
@@ -317,8 +341,14 @@ function createPanel(tech, subscribe) {
     const limits = { profile: 0, user: 0, default: 0 };
     for (const layer of table.layers) for (const key of Object.keys(layer.limits)) limits[layer.sources[key]] += 1;
     notice.hidden = !limits.default;
-    notice.replaceChildren(el('strong', '', `${limits.default} of ${limits.default + limits.user + limits.profile} current limits are generic placeholders. `),
-      'They are not your process: replace the values marked “default” with your PDK\'s before you judge reliability.');
+    noticeText.replaceChildren(el('strong', '', `${limits.default} of ${limits.default + limits.user + limits.profile} current limits are estimated from material and self-heating. `),
+      'They are not process rules: type your own over them, or change the assumptions:');
+    for (const { key, box, input } of assumptionInputs) {
+      const typing = document.activeElement === input.input && input.input.value !== box.dataset.shown;
+      if (!typing || input.value !== table.assumptions[key]) input.set(table.assumptions[key]);
+      if (!typing) box.dataset.shown = input.input.value;
+      box.classList.toggle('is-user', table.assumptionSources[key] === 'user');
+    }
 
     const next = JSON.stringify([table.technologyId, table.layers.map((layer) => [layer.name, layer.role])]);
     if (next !== signature) {
@@ -341,7 +371,7 @@ function createPanel(tech, subscribe) {
   function placeThreshold() { if (view === 'metal') tables.get('metal')?.element.querySelector('.vl3d-kit-table-bar').append(threshold); }
 
   function exportFile() {
-    const content = { note: 'VL3D technology table. "edits" are the values to import; "layers" is the resulting table, for reading. Limits with source "default" are generic placeholders.', ...tech.export() };
+    const content = { note: 'VL3D technology table. "edits" are the values to import; "layers" is the resulting table, for reading. Limits with source "default" are estimated from material, thickness and the assumptions; they are not process rules.', ...tech.export() };
     say(`Saved ${saveJson(`technology-${content.technologyId}`, content)}`);
   }
 

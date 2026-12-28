@@ -34,23 +34,50 @@ const MATERIAL_NAMES = Object.freeze({
   cu: 'Cu', copper: 'Cu', al: 'Al', alcu: 'Al', aluminium: 'Al', aluminum: 'Al', au: 'Au', gold: 'Au', w: 'W', tungsten: 'W', poly: 'poly', polysilicon: 'poly',
 });
 
-// Generic placeholder limits, NOT the rules of any process (basis: docs/EXTENSION_API.md#default-limits).
-//   average  the table of MIL-PRF-38535F (1 December 2002), A.3.5.5 "Internal conductors": copper 1e6, glassivated
-//            aluminium and refractory metals 5e5, gold 6e5 A/cm2; 1e6 A/cm2 = 10 mA/um2
-//   rms      10 K self-heating of a wide line over oxide, rounded; thick metal is stricter (it makes more heat
-//            per area and sits higher above the substrate)
-//   peak     ten times the average, far below the ~6e7 A/cm2 at which short pulses open AlCu lines
-const j = (avg, rms, peak) => Object.freeze({ jAvgMaPerUm2: avg, jRmsMaPerUm2: rms, jPeakMaPerUm2: peak });
-export const DEFAULT_LIMITS = Object.freeze({
-  thick: Object.freeze({ Cu: j(10, 10, 100), Al: j(5, 8, 50), Au: j(6, 8, 60), W: j(5, 5, 50) }),
-  thin: Object.freeze({ Cu: j(10, 30, 100), Al: j(5, 20, 50), Au: j(6, 20, 60), W: j(5, 10, 50) }),
+// Default current limits: a generic estimate from the material, the layer's own thickness and its height above the
+// substrate, with self-heating as the main effect. NOT the rules of any process. Model, sources and what it leaves
+// out: docs/EXTENSION_API.md#default-limits. Backends that work without this table repeat the same arithmetic;
+// tests/fixtures/limit-estimates.json holds the numbers both sides have to give.
+export const LIMIT_ASSUMPTIONS = Object.freeze({
+  temperatureRiseK: 10,        // allowed self-heating
+  operatingTemperatureC: 105,  // of the chip, before self-heating
+  dielectricWPerMK: 1.1,       // thermal conductivity of the oxide around the wires; low-k: 0.2 to 0.6
+  referenceWidthUm: 10,        // rms limits are those of a line this wide; narrower lines run cooler
+  pulseNs: 100,                // a single current pulse that heats the metal before any heat leaves it
 });
-// A cut carries what the metal above it allows on the area of the cut: average density of that metal, twice
-// that for rms and ten times that for peak.
-const CUT_FACTORS = Object.freeze({ iAvgMaPerCut: 1, iRmsMaPerCut: 2, iPeakMaPerCut: 10 });
+// average: electromigration, order of magnitude (MIL-PRF-38535F, A.3.5.5), mA/um2; alpha: 1/K at 20 C;
+// heat: heat capacity, J/(m3 K).
+const LIMIT_MATERIALS = Object.freeze({
+  Cu: Object.freeze({ averageMaPerUm2: 10, alphaPerK: 0.0039, heatJPerM3K: 3.45e6 }),
+  Al: Object.freeze({ averageMaPerUm2: 5, alphaPerK: 0.0039, heatJPerM3K: 2.43e6 }),
+  Au: Object.freeze({ averageMaPerUm2: 6, alphaPerK: 0.0034, heatJPerM3K: 2.49e6 }),
+  W: Object.freeze({ averageMaPerUm2: 5, alphaPerK: 0.0045, heatJPerM3K: 2.55e6 }),
+});
+const HEAT_SPREAD = 0.88;      // Bilotti 1974: the heat of a line w wide leaves over w + 0.88 h
+const MIN_HEIGHT_UM = 0.1;
+const CUT_RESISTIVITY = 3;     // a filled cut with its liner and interfaces, relative to the bulk metal
+const CUT_COVERAGE = 0.25;     // share of a cut array that is cut
+const digits3 = (value) => Number(value.toPrecision(3));
+
+// Limits in mA/um2 of cross-section: { avg, rms?, peak? }. Heights and thicknesses in um. cut: a via or contact
+// filled with `material`, thicknessUm tall, under or over a metal that gives the average limit.
+export function estimateLimits({ material, thicknessUm, heightUm, cut = false, metal = 'Cu' }, assumptions = {}) {
+  const a = { ...LIMIT_ASSUMPTIONS, ...assumptions };
+  const average = LIMIT_MATERIALS[cut ? metal : material]?.averageMaPerUm2;
+  if (!average) return {};
+  const data = LIMIT_MATERIALS[material];
+  if (!data || !(thicknessUm > 0) || !Number.isFinite(heightUm)) return { avg: average };
+  const hot = a.operatingTemperatureC + a.temperatureRiseK;
+  const resistivity = (1 / MATERIALS[material].conductivitySPerM) * (1 + data.alphaPerK * (hot - 20)) * (cut ? CUT_RESISTIVITY : 1);
+  const heated = thicknessUm * (cut ? CUT_COVERAGE : 1);
+  const path = 1 / Math.max(MIN_HEIGHT_UM, heightUm) + HEAT_SPREAD / a.referenceWidthUm;
+  const rms = Math.sqrt(a.temperatureRiseK * a.dielectricWPerMK * path / (resistivity * heated)) * 1e-3;
+  const pulse = Math.sqrt(data.heatJPerM3K * a.temperatureRiseK / (resistivity * a.pulseNs * 1e-9)) * 1e-9;
+  return { avg: average, rms: digits3(rms), peak: digits3(Math.max(pulse, rms)) }; // what may flow for ever may flow for a pulse
+}
 export const DEFAULT_CUT_OHM = Object.freeze({ via: 2, contact: 20 });
 export const DEFAULT_POLY_OHM_SQ = 10;
-export const PLACEHOLDER_NOTE = 'Generic placeholders, not your process: replace with your PDK\'s values.';
+export const ESTIMATE_NOTE = 'Generic estimate from material, thickness and self-heating, not process rules: edit it or enter your PDK\'s values.';
 
 export function techError(field, message) {
   const error = new Error(`Technology ${field}: ${message}`);
@@ -78,10 +105,15 @@ export function roleOf(layer) {
   return semantic === 'cut' ? 'contact' : semantic || 'other';
 }
 
-// Last resort for a metal without a material: aluminium-looking names (a word starting with AL or AP, or
-// containing RDL), else copper. Always reported as assumed.
-function materialFromName(name) {
-  return upper(name).split(/[^A-Z0-9]+/).some((word) => /^(AL|AP)/.test(word) || word.includes('RDL')) ? 'Al' : 'Cu';
+// Last resort for a metal without a material: aluminium for aluminium-looking names (a word starting with AL or
+// AP, or containing RDL) and for a profile conductivity below that of thin copper lines, else copper. Always
+// reported as assumed.
+const ALUMINIUM_BELOW = 3.8e7;
+function guessMetal(name, electrical, thicknessUm) {
+  if (upper(name).split(/[^A-Z0-9]+/).some((word) => /^(AL|AP)/.test(word) || word.includes('RDL'))) return 'Al';
+  const sheet = positive(electrical.sheetResistanceOhmSq);
+  const conductivity = positive(electrical.conductivitySPerM) ?? (sheet && thicknessUm > 0 ? 1 / (sheet * thicknessUm * 1e-6) : null);
+  return conductivity != null && conductivity < ALUMINIUM_BELOW ? 'Al' : 'Cu';
 }
 
 // Limits a layer profile declares: `electrical.limits`, or the older per-width / per-cut keys.
@@ -117,11 +149,13 @@ function metalNextTo(layer, metals) {
     || named(layer.lowerLayer) || metals.at(-1) || null;
 }
 
-// layers: api.stack.layers(); edits: { thickThresholdUm?, layers?: { NAME: {…} } } (normalizeEdits);
+// layers: api.stack.layers(); edits: { thickThresholdUm?, assumptions?, layers?: { NAME: {…} } } (mergeEdits);
 // drawnCutUm(layerName) -> [w, h] | null: size of a drawn cut, used when the profile has none.
 export function buildTechnology({ layers = [], edits = {}, dielectrics = [], substrate = null, technologyId = '', drawnCutUm = () => null } = {}) {
   let anyProfile = dielectrics.length > 0;
-  const anyUser = edits.thickThresholdUm != null || Object.keys(edits.layers || {}).length > 0;
+  const anyUser = edits.thickThresholdUm != null || Object.keys(edits.assumptions || {}).length > 0 || Object.keys(edits.layers || {}).length > 0;
+  const assumptions = { ...LIMIT_ASSUMPTIONS, ...edits.assumptions };
+  const substrateTopUm = Number(substrate?.zTopUm) || 0;
   const metals = [];
   const editsOf = (layer) => edits.layers?.[upper(layer.name)] || {};
   const EDITABLE = ['metal', 'poly', 'via', 'contact'];
@@ -154,7 +188,7 @@ export function buildTechnology({ layers = [], edits = {}, dielectrics = [], sub
     const declared = materialName(electrical.material);
     if (own.material) put('material', own.material, 'user');
     else if (declared) put('material', declared, 'profile');
-    else put('material', role === 'poly' ? 'poly' : isCut ? (role === 'contact' || beside?.material !== 'Cu' ? 'W' : 'Cu') : materialFromName(layer.name), 'assumed');
+    else put('material', role === 'poly' ? 'poly' : isCut ? (role === 'contact' || beside?.material !== 'Cu' ? 'W' : 'Cu') : guessMetal(layer.name, electrical, thicknessUm), 'assumed');
     record.materialSource = sources.material;
 
     if (isCut) {
@@ -186,14 +220,15 @@ export function buildTechnology({ layers = [], edits = {}, dielectrics = [], sub
     }
     if (role === 'metal') put('thickClass', own.thickClass || (thicknessUm >= thickThresholdUm ? 'thick' : 'thin'), own.thickClass ? 'user' : 'derived');
 
-    // Limits, field by field: user > profile > generic placeholder.
+    // Limits, field by field: user > profile > generic estimate.
     const fromProfile = profileLimits(electrical, thicknessUm);
-    let defaults = {};
-    if (role === 'metal') defaults = DEFAULT_LIMITS[record.thickClass][record.material] || {};
-    else if (isCut && record.cutSizeUm) {
-      const density = DEFAULT_LIMITS[beside?.thickClass || 'thin'][beside?.material || 'Cu']?.jAvgMaPerUm2;
-      const area = record.cutSizeUm[0] * record.cutSizeUm[1];
-      if (density) defaults = Object.fromEntries(CUT_LIMITS.map((key) => [key, Number((density * area * CUT_FACTORS[key]).toPrecision(3))]));
+    const defaults = {};
+    if (role === 'metal' || (isCut && record.cutSizeUm)) {
+      const heightUm = zBottomUm == null ? NaN : Number(zBottomUm) - substrateTopUm;
+      const density = estimateLimits({ material: record.material, thicknessUm, heightUm, cut: isCut, metal: beside?.material || 'Cu' }, assumptions);
+      const area = isCut ? record.cutSizeUm[0] * record.cutSizeUm[1] : 1;
+      const keys = isCut ? CUT_LIMITS : J_LIMITS;
+      ['avg', 'rms', 'peak'].forEach((metric, k) => { if (density[metric]) defaults[keys[k]] = Number((density[metric] * area).toPrecision(9)); });
     }
     const used = new Set();
     for (const key of role === 'metal' ? J_LIMITS : isCut ? CUT_LIMITS : []) {
@@ -215,7 +250,8 @@ export function buildTechnology({ layers = [], edits = {}, dielectrics = [], sub
   for (const layer of layers) if (!built.has(layer)) built.set(layer, build(layer));
   return {
     schema: TECH_SCHEMA, technologyId, source: anyUser ? (anyProfile ? 'mixed' : 'user') : (anyProfile ? 'profile' : 'default'),
-    thickThresholdUm, thickThresholdSource: positive(edits.thickThresholdUm) != null ? 'user' : 'derived', routingThicknessUm: rule.routingUm, layers: layers.map((layer) => built.get(layer)),
+    thickThresholdUm, thickThresholdSource: positive(edits.thickThresholdUm) != null ? 'user' : 'derived', routingThicknessUm: rule.routingUm,
+    assumptions, assumptionSources: Object.fromEntries(Object.keys(assumptions).map((key) => [key, edits.assumptions?.[key] != null ? 'user' : 'default'])), layers: layers.map((layer) => built.get(layer)),
     dielectrics: dielectrics.map((entry) => ({ ...entry, zBottomUm: heightOf(entry.zBottomUm), zTopUm: heightOf(entry.zTopUm) })), substrate,
   };
 }
@@ -254,16 +290,28 @@ function layerPatch(patch, path) {
   return out;
 }
 
-// edits + patch -> new edits (the input is not changed). patch: { thickThresholdUm?, layers?: { NAME: {…}|null } }
+// edits + patch -> new edits (the input is not changed). patch: { thickThresholdUm?, assumptions?, layers?: { NAME: {…}|null } }
 // or layers as [{ name, … }]. Setting one of conductivity / sheet resistance drops an earlier edit of the other.
 export function mergeEdits(edits, patch) {
   if (!isObject(patch)) throw techError('(patch)', 'must be an object');
-  for (const key of Object.keys(patch)) if (key !== 'layers' && key !== 'thickThresholdUm') throw techError(key, 'cannot be edited (editable: thickThresholdUm, layers)');
+  for (const key of Object.keys(patch)) if (!['layers', 'thickThresholdUm', 'assumptions'].includes(key)) throw techError(key, 'cannot be edited (editable: thickThresholdUm, assumptions, layers)');
   const result = { ...edits, layers: { ...(edits.layers || {}) } };
   if (patch.thickThresholdUm !== undefined) {
     if (patch.thickThresholdUm === null) delete result.thickThresholdUm;
     else if (positive(patch.thickThresholdUm) == null) throw techError('thickThresholdUm', 'must be a positive number');
     else result.thickThresholdUm = positive(patch.thickThresholdUm);
+  }
+  if (patch.assumptions === null) delete result.assumptions;
+  else if (patch.assumptions !== undefined) {
+    if (!isObject(patch.assumptions)) throw techError('assumptions', 'must be an object');
+    const merged = { ...(result.assumptions || {}) };
+    for (const [key, value] of Object.entries(patch.assumptions)) {
+      if (!Object.hasOwn(LIMIT_ASSUMPTIONS, key)) throw techError(`assumptions.${key}`, `is not an assumption (known: ${Object.keys(LIMIT_ASSUMPTIONS).join(', ')})`);
+      if (value === null) delete merged[key];
+      else if (positive(value) == null) throw techError(`assumptions.${key}`, 'must be a positive number');
+      else merged[key] = positive(value);
+    }
+    if (Object.keys(merged).length) result.assumptions = merged; else delete result.assumptions;
   }
   const entries = Array.isArray(patch.layers)
     ? patch.layers.map((entry, k) => { if (!entry?.name) throw techError(`layers[${k}].name`, 'is required'); const { name, ...rest } = entry; return [name, rest]; })
@@ -337,5 +385,7 @@ export function editsFromDocument(document) {
     if (Object.keys(limits).length) entry.limits = limits;
     return entry;
   }).filter((entry) => Object.keys(entry).length > 1);
-  return mergeEdits({}, { layers, ...(document.thickThresholdUm != null && (document.thickThresholdSource ? document.thickThresholdSource === 'user' : document.thickThresholdUm !== DEFAULT_THICK_THRESHOLD_UM) ? { thickThresholdUm: document.thickThresholdUm } : {}) });
+  const assumptions = Object.fromEntries(Object.entries(isObject(document.assumptions) ? document.assumptions : {})
+    .filter(([key, value]) => (document.assumptionSources ? document.assumptionSources[key] === 'user' : value !== LIMIT_ASSUMPTIONS[key])));
+  return mergeEdits({}, { layers, assumptions, ...(document.thickThresholdUm != null && (document.thickThresholdSource ? document.thickThresholdSource === 'user' : document.thickThresholdUm !== DEFAULT_THICK_THRESHOLD_UM) ? { thickThresholdUm: document.thickThresholdUm } : {}) });
 }

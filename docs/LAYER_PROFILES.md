@@ -117,7 +117,7 @@ ignored:
 
 | Key | Meaning |
 |---|---|
-| `electrical.material` | `"Cu"`, `"Al"`, `"Au"`, `"W"` or `"poly"` (also `"copper"`, `"aluminum"`, …). Sets the default conductivity and current limits; without it the viewer guesses from the layer name and marks the value *assumed* |
+| `electrical.material` | `"Cu"`, `"Al"`, `"Au"`, `"W"` or `"poly"` (also `"copper"`, `"aluminum"`, …). Sets the default conductivity and current limits; without it the viewer guesses from the layer name and conductivity and marks the value *assumed* |
 | `electrical.limits` | current limits. Metals, in mA/µm² of cross-section: `jAvgMaPerUm2`, `jRmsMaPerUm2`, `jPeakMaPerUm2`. Vias and contacts, in mA per cut: `iAvgMaPerCut`, `iRmsMaPerCut`, `iPeakMaPerCut`. Give any subset |
 
 ```json
@@ -127,7 +127,7 @@ ignored:
 
 (Fictional numbers.) The older `electrical.jMaxMaPerUm` (current per width, divided by the thickness here) and
 `electrical.iMaxMaPerCut` are read as the average limits when `limits` does not give them. Limits missing in the
-profile are filled with [generic placeholders](EXTENSION_API.md#default-limits) that are marked as such: put your
+profile are filled with a [generic estimate from material, thickness and self-heating](EXTENSION_API.md#default-limits), marked as such: put your
 process's own values into your profile, and every layout imported with it has them.
 
 The `electrical` object is copied unchanged into the layout layer and merged into `api.stack.layers()[].electrical`;
