@@ -330,9 +330,16 @@ class Assembly(object):
         tree = self._subtree(self.top, ORIENTATIONS["R0"], 1, min(levels, height_of(self.top)), fresh)
         self._subtrees = fresh
         self.rows = tree.rows
+        if len(self._placed) > 1000 + 2 * len(self._used()):  # mostly instances of former versions
+            used = set(id(placed) for placed in self._used())
+            self._placed = dict((key, placed) for key, placed in self._placed.items() if id(placed) in used)
         self.full = False
         self.limits = limits or {}
         return self
+
+    def _used(self):
+        """The instances (`Placed`) that occur, each once."""
+        return list(dict((id(row[4]), row[4]) for row in self.rows if row[4] is not None).values())
 
     # ---- what the converter asks before it decides about layers ----
     def _times(self):
@@ -517,7 +524,7 @@ class Assembly(object):
     def device_metadata_complete(self):
         sources = self.used_sources()
         named = [(item["library"], item["cell"], item["view"]) for item in sources]
-        used = set((placed.item["library"], placed.item["cell"], placed.item["view"]) for placed in self._placed.values())
+        used = set((placed.item["library"], placed.item["cell"], placed.item["view"]) for placed in self._used())
         return bool(sources) and used <= set(named) and all(
             self.device_kind(item) != "unknown-device" and item.get("deviceSource") for item in sources)
 

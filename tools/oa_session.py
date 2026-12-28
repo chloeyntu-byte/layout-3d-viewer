@@ -123,9 +123,9 @@ class Virtuoso(object):
         self.process = subprocess.Popen(["/bin/bash", "-c", script, "vl3d-virtuoso", cadence_env or "", log], cwd=run,
                                         stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, start_new_session=True)
         self.lines, self.ready, self.closed, self.number = [], threading.Condition(), False, 0
-        thread = threading.Thread(target=self._read)
-        thread.daemon = True
-        thread.start()
+        self.reader = threading.Thread(target=self._read)
+        self.reader.daemon = True
+        self.reader.start()
         dump = os.path.join(TOOLS, "oa_dump.il")
         self.call("load(%s)" % self.quoted(dump), START_SECONDS)
 
@@ -177,14 +177,10 @@ class Virtuoso(object):
                 self.ready.wait(min(5.0, limit - time.time()))
 
     def close(self):
-        if not self.alive():
-            return
-        try:
+        with contextlib.suppress(IOError, OSError, subprocess.TimeoutExpired):
             self.process.stdin.write(b"exit()\n")
             self.process.stdin.close()
             self.process.wait(10)
-        except (IOError, OSError, subprocess.TimeoutExpired):
-            pass
         if self.alive():
             for number in (signal.SIGTERM, signal.SIGKILL):
                 try:
@@ -193,6 +189,9 @@ class Virtuoso(object):
                     break
                 except (OSError, subprocess.TimeoutExpired):
                     continue
+        self.reader.join(5)
+        if not self.reader.is_alive():
+            self.process.stdout.close()
 
 
 # ---- the exports ------------------------------------------------------------------------------------------------
@@ -291,9 +290,9 @@ class Exporter(object):
         terminals = lambda master: sorted(set((pin[0]["terminal"], pin[0]["net"]) for pin in master.pins))
         for key in changed:
             old = before.get(key)
-            # The parents hold the net names of the terminals of their cells.
+            # The parents hold the net names of the terminals of their cells, also of new ones.
             if old is not None and terminals(old) != terminals(self.design.masters[key]) and any(
-                    item["terms"] and item["master"] == key for master in self.design.masters.values() for item in master.instances):
+                    item["master"] == key for master in self.design.masters.values() for item in master.instances):
                 return False
         return True
 

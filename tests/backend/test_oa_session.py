@@ -4,10 +4,10 @@ after an edit, that the layout put together from pieces is the one a full export
 the life of the process."""
 from __future__ import print_function
 
-import copy
 import gzip
 import json
 import os
+import random
 import shutil
 import subprocess
 import sys
@@ -19,8 +19,9 @@ HERE = os.path.dirname(os.path.abspath(__file__))
 ROOT = os.path.dirname(os.path.dirname(HERE))
 sys.path[:0] = [HERE, os.path.join(ROOT, "tools"), os.path.join(ROOT, "tests", "fixtures")]
 
+from oa_session import Exporter  # noqa: E402
 from stand_in_virtuoso import read, save, write_library  # noqa: E402
-from test_layout_hierarchy import masters, rect  # noqa: E402
+from test_layout_hierarchy import MOVES, masters, rect  # noqa: E402
 
 DUMP = "@".join(("SYNTH", "TOP", "layout"))
 TOP = "SYNTH/TOP/layout"
@@ -158,6 +159,66 @@ class OaSession(unittest.TestCase):
         self.assertEqual(self.calls()[2:], ["UNIT VIA_A", "TOP VIA_A VIA_B UNIT LEAF"])
         self.assertEqual(len([item for item in self.layout()["connections"] if item["terminal"] == "B"]), PLACED)
         self.assert_as_exported_anew()
+
+    def test_random_edits(self):
+        """Many small edits in a row: always the layout of a full export, and a list of changes that leads to it."""
+        generator = random.Random(int(os.environ.get("VL3D_TEST_SEED") or 7))
+        names = ["TOP", "UNIT", "LEAF"]
+
+        def change(cell):
+            kind = generator.choice(["add", "drop", "move", "net", "place", "remove", "pin", "via"])
+            shapes, placed = cell["shapes"], cell["instances"]
+            x, y = generator.randrange(-5000, 5000), generator.randrange(-5000, 5000)
+            if kind == "add":
+                shapes.insert(generator.randrange(len(shapes) + 1), rect(generator.choice(["M1", "M2", "M4"]), x, y, x + 100, y + 50, generator.choice(["", "n1"])))
+            elif kind == "drop" and len(shapes) > 1:
+                shapes.pop(generator.randrange(len(shapes)))
+            elif kind == "move" and placed:
+                generator.choice(placed)[2:] = [x, y, generator.choice(sorted(MOVES))]
+            elif kind == "net" and shapes:
+                generator.choice(shapes)["net"] = "n%d" % generator.randrange(4)
+            elif kind == "place" and cell["cell"] != "LEAF":
+                child = generator.choice(names[names.index(cell["cell"]) + 1:])
+                placed.insert(generator.randrange(len(placed) + 1), ["N%d" % generator.randrange(10 ** 6), child, x, y, generator.choice(sorted(MOVES))])
+            elif kind == "remove" and len(placed) > 1:
+                placed.pop(generator.randrange(len(placed)))
+            elif kind == "pin":
+                cell["pins"].append(["P%d" % len(cell["pins"]), "input", generator.choice(["a", "b"]), rect("M1", x, y, x + 9, y + 9, purpose="pin")])
+            elif kind == "via":
+                cell["vias"].append([generator.choice(["VIA_A", "VIA_B"]), x, y, "R90", ""])
+
+        def exporter(name):
+            directory = os.path.join(self.work, name)
+            os.mkdir(directory, 0o700)
+            found = Exporter(self.cds, "", "", directory)
+            self.addCleanup(found.close)
+            return found
+
+        old = os.environ["PATH"]
+        os.environ["PATH"] = self.environment["PATH"]
+        self.addCleanup(os.environ.__setitem__, "PATH", old)
+        limits = {"depth": 8, "raise": [], "input_bytes": 1 << 28, "line_bytes": 1 << 24, "records": 10 ** 6, "sources": 1000,
+                  "shapes": 10 ** 6, "instances": 10 ** 6, "pins": 10 ** 6, "connections": 10 ** 6}
+        request = {"library": "SYNTH", "cells": ["TOP"], "view": "layout", "limits": limits}
+        fresh = os.path.join(self.work, "fresh")
+        for path in (self.data, fresh):
+            os.mkdir(path)
+        kept, before = exporter("kept"), None
+        for step in range(int(os.environ.get("VL3D_TEST_STEPS") or 12)):
+            for _ in range(generator.randrange(1, 4)):
+                self.edit(generator.choice(names), change)
+            state = kept.export(dict(request, data_dir=self.data), lambda message: None)["cells"][0]["state"]
+            other = exporter("fresh%d" % step)
+            other.export(dict(request, data_dir=fresh), lambda message: None)
+            other.close()
+            now, new = self.layout(), self.layout(fresh)
+            if state == "changed" and os.path.exists(os.path.join(self.data, DUMP + ".delta.json")):
+                self.assertEqual(self.apply(before, self.changes()), now)
+            before = dict(now)
+            for layout in (now, new):
+                for field in ("generatedAt", "exportId"):
+                    layout.pop(field)
+            self.assertEqual(now, new, "step %d" % step)
 
     def test_deleted_cell(self):
         self.export()
