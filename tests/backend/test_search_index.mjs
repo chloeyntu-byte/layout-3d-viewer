@@ -72,6 +72,18 @@ assert.deepEqual(recents.map((item) => item.name), ['A', 'IN']);
 assert.equal(pushRecent(Array.from({ length: 20 }, (_, i) => ({ kind: 'net', name: `N${i}`, scope: '' })), { kind: 'net', name: 'X', scope: '' }).length, 8);
 assert.deepEqual(resolveRecents(searchIndex, [{ kind: 'pin', name: 'IN', scope: 'DEMO' }, { kind: 'pin', name: 'GONE', scope: '' }]).map((entry) => entry.name), ['IN']);
 
+// After a reload the rows of pins and modules go on; the index is the one made anew.
+{
+  const layout = { rootPath: 'TOP', pins: [{ terminal: 'IN', hierPath: 'TOP', layer: 'M1' }, { terminal: 'OUT', hierPath: 'TOP/A' }], instancesByPath: new Map([['TOP/A', { name: 'A', depth: 1, master: { cell: 'INV' } }], ['TOP/B\nx', { name: 'B\nx', depth: 1 }]]) };
+  const rows = (...nets) => nets.map((net) => ({ key: `TOP::${net}`, net, path: 'TOP', shapeCount: 1 }));
+  const first = buildSearchIndex({ ...layout, netRows: rows('a', 'b') }, { layers: [{ name: 'M1' }] });
+  for (const nets of [['a', 'new', 'c'], []]) for (const extras of [{ layers: [{ name: 'M2' }] }, {}]) {
+    const next = buildSearchIndex({ ...layout, netRows: rows(...nets) }, extras, first);
+    assert.deepEqual(next, buildSearchIndex({ ...layout, netRows: rows(...nets) }, extras)); assert.equal(next.entries[0], first.entries[0], 'taken over');
+  }
+  const other = { ...layout, pins: layout.pins.slice(1), netRows: rows('a') }; assert.deepEqual(buildSearchIndex(other, {}, first), buildSearchIndex(other, {}));
+}
+
 // Speed: 100 000 entries, one keystroke well under a frame.
 const big = buildSearchIndex({
   rootPath: 'TOP', pins: [], instancesByPath: new Map(),

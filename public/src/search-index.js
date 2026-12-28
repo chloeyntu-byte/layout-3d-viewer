@@ -57,13 +57,16 @@ function makeEntry(kind, name, scope, detail, topLevel, ref, extraHaystack = '')
 
 // `extras`: { labels?: [{text, layer, x, y, hierPath}], layers?: [{name, shapeCount?}],
 //             masters?: [{key, cell, library, count}] }. All optional.
-export function buildSearchIndex(index, extras = {}) {
+// `former`: the search index of the layout before; its rows of pins and modules go on when those are the same.
+export function buildSearchIndex(index, extras = {}, former = null) {
   const entries = [];
   const counts = { pin: 0, module: 0, net: 0, label: 0, master: 0, layer: 0 };
   if (!index) return { entries, counts, hasPins: false };
   const rootPath = index.rootPath || '';
+  const kept = former?.pins === index.pins && former?.instancesByPath === index.instancesByPath ? former.counts.pin + former.counts.module : 0;
+  for (let position = 0; position < kept; position += 1) entries.push(former.entries[position]);
   const seenPins = new Set();
-  for (const pin of index.pins || []) {
+  if (!kept) for (const pin of index.pins || []) {
     const name = pin.terminal || pin.name || '';
     if (!name) continue;
     // One row per terminal and scope; extra figures of the same pin add nothing to the list.
@@ -72,7 +75,7 @@ export function buildSearchIndex(index, extras = {}) {
     seenPins.add(pinKey);
     entries.push(makeEntry('pin', name, pin.hierPath || '', pin.layer || '', (pin.hierPath || '') === rootPath, pin));
   }
-  for (const [path, instance] of index.instancesByPath || []) {
+  if (!kept) for (const [path, instance] of index.instancesByPath || []) {
     if (!path || path === rootPath) continue;
     const name = instance.name || leafName(path);
     const master = instance.master?.cell || '';
@@ -101,26 +104,29 @@ export function buildSearchIndex(index, extras = {}) {
     entries.push(makeEntry('layer', layer.name, '', layer.shapeCount != null ? `${layer.shapeCount} shapes` : '', true, layer.name, layer.alias || ''));
   }
   for (const entry of entries) counts[entry.kind] += 1;
-  return { entries, counts, hasPins: counts.pin > 0, text: concatenated(entries) };
+  return { entries, counts, hasPins: counts.pin > 0, text: concatenated(entries, former, kept), pins: index.pins, instancesByPath: index.instancesByPath };
 }
 
 // One newline-joined string per searchable field: a substring query is a few native indexOf scans
 // over these instead of one string test per entry, and a hit maps back to its entry by offset.
-function concatenated(entries) {
-  const join = (field) => {
+// The first `kept` entries are those of `former`.
+function concatenated(entries, former, kept) {
+  const join = (field, before) => {
     const offsets = new Uint32Array(entries.length + 1);
-    const parts = new Array(entries.length);
     let length = 0;
-    for (let position = 0; position < entries.length; position += 1) {
+    if (kept) { offsets.set(before.offsets.subarray(0, kept)); length = before.offsets[kept]; }
+    const parts = new Array(entries.length - kept), start = length;
+    for (let position = kept; position < entries.length; position += 1) {
       offsets[position] = length;
       const value = entries[position][field].replace(/\n/g, ' ');
-      parts[position] = value;
+      parts[position - kept] = value;
       length += value.length + 1;
     }
     offsets[entries.length] = length;
+    if (kept) parts.unshift(before.text.slice(0, start - 1));
     return { text: parts.join('\n'), offsets };
   };
-  return { name: join('nameLower'), compact: join('compactName'), haystack: join('haystack') };
+  return { name: join('nameLower', former?.text?.name), compact: join('compactName', former?.text?.compact), haystack: join('haystack', former?.text?.haystack) };
 }
 
 function entryAt(offsets, position) {

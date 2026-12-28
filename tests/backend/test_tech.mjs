@@ -121,6 +121,14 @@ const by = (table, name) => table.layers.find((entry) => entry.name === name);
   assert.match(defaults.note, /placeholder/i);
   for (const cls of ['thick', 'thin']) for (const material of ['Cu', 'Al']) for (const key of J_LIMITS) assert.ok(defaults.limits[cls][material][key] > 0);
 }
+// ---- after a reload the table goes on, unless something it is made from changed ----
+{
+  let data = { library: 'LIB' };
+  const service = createTechService({ data: () => data, index: () => ({ shapesByScopeLayer: new Map([['TOP|CT', [{ bbox: { min: [0, 0], max: [data.cut || 0.1, 0.1] } }]]]) }), layers: () => STACK, dielectrics: () => [], substrate: () => null, storage: { get: () => null, set() {} }, emit() {} });
+  const reload = (layers, parts = {}, more = {}) => { const before = service.api.get(); service.clear(); data = { library: 'LIB', ...more }; service.load(layers && { boxes: layers.map((name) => ({ layer: name })), parts: { stack: false, ...parts } }); return service.api.get() === before; };
+  assert.equal(reload(['MA', 'GP']), true); assert.equal(reload(['MA'], { stack: true }), false); assert.equal(reload(null), false, 'another layout');
+  assert.equal(reload(['MA', 'CT'], {}, { cut: 0.05 }), false); assert.deepEqual(by(service.api.get(), 'CT').cutSizeUm, [0.05, 0.1], 'the drawn cut is measured again');
+}
 // ---- thickness --------------------------------------------------------------------------------------------------
 {
   const rough = STACK.map((entry) => ({ ...entry, approximate: true }));

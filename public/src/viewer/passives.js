@@ -12,7 +12,7 @@ import {
 
 const SLICE_MS = 12;             // main-thread work between two yields
 const INLINE_INSTANCES = 2000;   // instance lists up to this size are matched in the page
-const WORKER_IDLE_MS = 10000;
+const WORKER_IDLE_MS = 180000;   // starting it takes longer than most of what it does; a layout is changed again and again
 const abortError = () => Object.assign(new Error('aborted'), { name: 'AbortError', cancelled: true });
 const PASSIVES_SCHEMA = 'vl3d.passives.v1';
 const listError = (field, message) => Object.assign(new Error(`Passives list ${field}: ${message}`), { code: 'VL3D-E2027', field });
@@ -58,7 +58,7 @@ class SharedJob {
     this.promise = Promise.resolve().then(() => run(this.controller.signal, (progress) => {
       for (const listener of this.listeners) { try { listener(progress); } catch { /* the caller's problem */ } }
     }));
-    this.promise.catch(() => {});
+    this.promise.then((value) => { this.value = value; }, () => {});
   }
 
   async join({ signal, onProgress } = {}) {
@@ -149,21 +149,58 @@ function shapeKey(shape) {
 export function createPassivesService(host) {
   const client = new Client();
   let state = null; // everything cached for one loaded layout
+  let former = null; // the same of the layout before, until load() says what follows it
+  const stateOf = (data) => ({ data, jobs: new Map(), list: null, scopes: null, stack: null, matched: null, marked: new Map() });
 
   function current() {
     const data = host.data();
-    if (!data) { clear(); return null; }
-    if (state?.data !== data) { clear(); state = { data, jobs: new Map(), list: null, scopes: null, stack: null }; }
+    if (!data) { clear(); former = null; return null; }
+    if (state?.data !== data) { clear(); former = null; state = stateOf(data); }
     return state;
   }
 
+  // The layout is replaced. What is finished waits for load(); what is running is given up.
   function clear() {
     if (!state) return;
-    const { list, jobs } = state;
+    former = state;
     state = null;
-    list?.controller.abort();
-    for (const job of jobs.values()) job.controller.abort();
-    client.stop();
+    former.list?.controller.abort();
+    for (const job of former.jobs.values()) if (!job.value) job.controller.abort();
+    if (client.pending.size) client.stop();
+  }
+
+  // A layout is on screen. After a reload (`changed`: viewer/reload.js) the results of all modules without a changed
+  // conductor or pin go on under the new shape numbers; the others are recognised again when somebody asks.
+  function load(changed = null) {
+    const before = former, data = host.data();
+    clear(); // somebody asked while the layout was being replaced
+    former = null;
+    if (!before) return;
+    if (!data || !changed?.idMap || !changed.boxes || changed.parts.stack || !before.stack) { client.stop(); return; }
+    state = stateOf(data);
+    state.stack = before.stack;
+    if (!changed.parts.instances) state.matched = before.matched;
+    const moved = (indices) => { const now = indices.map((index) => changed.idMap[index] ?? -1); return now.includes(-1) ? null : now; };
+    for (const [key, indices] of before.marked) { const now = moved(indices); if (now) state.marked.set(key, now); }
+    const touched = new Set(); // paths of changed conductors, and all above them
+    for (const { path, layer } of changed.boxes) {
+      if (!before.stack.conductors.has(upper(layer))) continue;
+      for (let at = canonical(path); !touched.has(at); at = at.slice(0, Math.max(0, at.lastIndexOf('/')))) { touched.add(at); if (!at) break; }
+    }
+    const kept = new Map();
+    const paths = [...before.jobs.keys()].filter((path) => before.jobs.get(path).value?.has(path) && !touched.has(path));
+    const pins = changed.parts.pins ? pinsOf(paths) : null;
+    paths.forEach((path, k) => {
+      const { windings, shields, pinsKey } = before.jobs.get(path).value.get(path);
+      if (pins && JSON.stringify(pins[k]) !== pinsKey) return;
+      const renumbered = (list) => { const out = list.map((item) => ({ ...item, shapeIndices: moved(item.shapeIndices) })); return out.every((item) => item.shapeIndices) ? out : null; };
+      const result = { windings: renumbered(windings), shields: renumbered(shields), pinsKey };
+      if (result.windings && result.shields) kept.set(path, result);
+    });
+    if (!kept.size) return;
+    const job = new SharedJob(async () => kept);
+    job.value = kept;
+    for (const path of kept.keys()) state.jobs.set(path, job);
   }
 
   // ---- settings: words (all layouts) and the user's list (per layout key) -------------------------------
@@ -179,14 +216,17 @@ export function createPassivesService(host) {
   // are right unless the file was written again; only then are the layout's shapes looked through, once.
   function currentIndices(s, item) {
     const all = s.data.shapes || [];
-    if (item.shapeIndices.every((index, k) => all[index] && shapeKey(all[index]) === item.keys[k])) return item.shapeIndices;
+    const id = item.keys.join();
+    for (const indices of [item.shapeIndices, s.marked.get(id)]) if (indices?.every((index, k) => all[index] && shapeKey(all[index]) === item.keys[k])) { s.marked.set(id, indices); return indices === item.shapeIndices ? indices : [...indices].sort((a, b) => a - b); }
     if (!s.byKey) {
       s.byKey = new Map();
       for (let i = 0; i < all.length; i += 1) { const key = shapeKey(all[i]); if (s.byKey.has(key)) s.byKey.get(key).push(i); else s.byKey.set(key, [i]); }
     }
     const used = new Map(); // identical shapes drawn twice have the same key
     const found = item.keys.map((key) => { const n = used.get(key) || 0; used.set(key, n + 1); return s.byKey.get(key)?.[n]; });
-    return found.every((index) => index !== undefined) ? found.sort((a, b) => a - b) : null;
+    if (!found.every((index) => index !== undefined)) return null;
+    s.marked.set(id, found);
+    return [...found].sort((a, b) => a - b);
   }
 
   // Why a stored entry has no effect on the open layout, or ''.
@@ -263,6 +303,12 @@ export function createPassivesService(host) {
   }
 
   async function matchModules(s, signal) {
+    const rules = JSON.stringify([patternsInfo(), moduleEntries(s)]);
+    if (s.matched?.rules !== rules) s.matched = { rules, modules: await matchedModules(s, signal) };
+    return s.matched.modules;
+  }
+
+  async function matchedModules(s, signal) {
     const source = (s.data.instances || []).filter((instance) => canonical(instance.hierPath));
     const input = () => ({
       instances: source.map((i) => ({ hierPath: i.hierPath, name: i.name, master: { cell: i.master?.cell || i.masterCell || '' } })),
@@ -299,6 +345,16 @@ export function createPassivesService(host) {
     return list;
   }
 
+  // Pins by module, for a list of module paths.
+  function pinsOf(paths) {
+    const byPath = new Map(paths.map((path, m) => [path, m])), pins = paths.map(() => []);
+    for (const pin of host.pins()) {
+      const m = moduleIndexOf(canonical(pin.hierPath), byPath);
+      if (m >= 0 && pin.bbox) pins[m].push({ name: pin.name, layer: pin.layer, bbox: pin.bbox, netKey: pin.netKey, hierPath: pin.hierPath });
+    }
+    return pins;
+  }
+
   // Windings and shields of `modules` (module paths): only their own shapes are read, in short slices.
   async function recognise(s, paths, signal, emit) {
     const pause = slicer(signal);
@@ -321,16 +377,12 @@ export function createPassivesService(host) {
       }
       return packer.finish();
     };
-    const pins = paths.map(() => []);
-    for (const pin of host.pins()) {
-      const m = moduleIndexOf(canonical(pin.hierPath), byPath);
-      if (m >= 0 && pin.bbox) pins[m].push({ name: pin.name, layer: pin.layer, bbox: pin.bbox, netKey: pin.netKey, hierPath: pin.hierPath });
-    }
+    const pins = pinsOf(paths);
     const results = await client.run('modules', async () => ({ packed: await pack(), layers, pins }), {
       signal, transfer: (input) => [input.packed.meta.buffer, input.packed.coords.buffer],
       onProgress: (fraction) => emit({ stage: 'recognise', fraction: 0.6 + 0.4 * fraction }),
     });
-    return results.map(({ windings, shields }) => ({ windings, shields: Array.isArray(shields) ? shields : unpackShields(shields) }));
+    return results.map(({ windings, shields }, m) => ({ windings, shields: Array.isArray(shields) ? shields : unpackShields(shields), pinsKey: JSON.stringify(pins[m]) }));
   }
 
   // One result per module path, shared between callers and cached for the layout.
@@ -529,5 +581,5 @@ export function createPassivesService(host) {
     },
   });
 
-  return { api, clear, reload: () => changed('sync'), get active() { return Boolean(state) || Boolean(client.worker); } };
+  return { api, clear, load, reload: () => changed('sync'), get active() { return Boolean(state) || Boolean(client.worker); } };
 }

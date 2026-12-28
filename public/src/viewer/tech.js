@@ -18,6 +18,7 @@ function deepFreeze(value) {
 // host: { data(), index(), layers(), dielectrics(), substrate(), storage: { get(key), set(key, value) }, emit(type, payload) }
 export function createTechService(host) {
   let cache = null; // { data, table }
+  let former = null; // the same of the layout before, until load() says what follows it
   let panel = null; // promise of the panel module, once opened
 
   function technologyId() {
@@ -40,7 +41,7 @@ export function createTechService(host) {
           for (let k = 0; k < Math.min(shapes.length, CUT_SAMPLES_PER_SCOPE); k += 1) {
             const box = shapes[k].bbox;
             if (!box) continue;
-            const size = [box.max[0] - box.min[0], box.max[1] - box.min[1]].map((side) => Number(side.toFixed(4)));
+            const size = [Math.round((box.max[0] - box.min[0]) * 1e4) / 1e4, Math.round((box.max[1] - box.min[1]) * 1e4) / 1e4];
             const best = sizes.get(layer);
             if (size[0] > 0 && size[1] > 0 && (!best || size[0] * size[1] < best[0] * best[1])) sizes.set(layer, size);
           }
@@ -90,7 +91,14 @@ export function createTechService(host) {
   });
   return {
     api,
-    clear() { cache = null; },
+    clear() { former = cache; cache = null; },
+    // After a reload the table goes on, unless heights or roles changed, or a cut came or went (their drawn size counts).
+    load(changed = null) {
+      const upper = (name) => String(name).toUpperCase();
+      const isCut = (name) => { const layer = former.table.layers.find((item) => upper(item.name) === upper(name)); return !layer || ['via', 'contact'].includes(layer.role); };
+      if (former && changed?.boxes && !changed.parts.stack && !changed.boxes.some(({ layer }) => isCut(layer))) cache = { data: host.data(), table: former.table };
+      former = null;
+    },
     technologyId,
     // The stored edits were replaced from outside (user-store.js).
     reload() { cache = null; host.emit('tech:changed', { technologyId: technologyId(), source: 'sync' }); },

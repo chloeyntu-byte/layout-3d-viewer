@@ -274,6 +274,40 @@ assert.deepEqual(await harness(example('hierarchy-demo')).passives.list(), [], '
   assert.deepEqual(await h.passives.list(), []);
   assert.equal(h.service.active, false);
 }
+{
+  // The layout was read again: modules without a changed conductor or pin keep their result under the new numbers.
+  const base = example('twin-coils'), h = harness(base), first = await h.passives.list();
+  const mark = base.shapes.findIndex((shape) => shape.hierPath.endsWith('NEIGHBOURS') && first[0].windings[0].layers.includes(shape.layer));
+  const marked = h.passives.add([mark], 'inductor'); await h.passives.list();
+  const inA = first.find((passive) => passive.id.endsWith('COIL_A')).windings[0];
+  const none = { stack: false, instances: false, pins: false, connections: false };
+  // `edit` gets the shapes and returns the new list; what changed is worked out like the viewer does.
+  const reload = async (edit, parts = {}, more = {}) => {
+    const old = h.data.shapes, shapes = edit([...old]), at = new Map(shapes.map((shape, index) => [shape, index]));
+    const idMap = Int32Array.from(old, (shape) => at.get(shape) ?? -1), box = ({ layer, hierPath }) => ({ layer, path: hierPath });
+    h.service.clear();
+    const kept = shapes.map((shape) => (old.includes(shape) ? shape : { ...shape }));
+    h.data = { ...h.data, ...more, shapes: kept }; h.index = buildLayoutIndex(h.data);
+    h.service.load({ idMap, parts: { ...none, ...parts }, boxes: [...old.filter((shape) => !at.has(shape)), ...shapes.filter((shape) => !old.includes(shape))].map(box) });
+    const calls = h.calls.pins, events = h.events.length, list = await h.passives.list();
+    const again = await harness({ ...h.data, shapes: kept.map((shape) => ({ ...shape })) }, { store: h.store }).passives.list();
+    assert.deepEqual(list, again, 'the same as recognised anew'); assert.equal(h.events.length, events, 'no passives:changed');
+    return { list, asked: h.calls.pins - calls };
+  };
+  const wire = { type: 'rect', layer: inA.layers[0], net: 'x', hierPath: 'TWIN_COILS', bbox: { min: [900, 900], max: [910, 901] }, points: [] };
+  let after = await reload((shapes) => [wire, ...shapes]);
+  const portsOf = (list, name) => list.find((passive) => passive.id.endsWith(name)).windings[0].ports;
+  assert.equal(portsOf(after.list, 'COIL_A'), portsOf(first, 'COIL_A'), 'taken over, not worked out again'); assert.ok(after.list.some((passive) => passive.source === 'user'), marked);
+  const wider = (shapes) => { const index = shapes.findIndex((shape) => shape.hierPath.endsWith('COIL_B') && shape.layer === inA.layers[0]); shapes[index] = { ...shapes[index], label: 'edited' }; return shapes; };
+  after = await reload(wider);
+  assert.equal(portsOf(after.list, 'COIL_A'), portsOf(first, 'COIL_A')); assert.notEqual(portsOf(after.list, 'COIL_B'), portsOf(first, 'COIL_B'), 'only the changed coil');
+  // another pin on coil A, then other heights
+  const pin = h.data.pins.find((item) => item.hierPath.includes('COIL_A'));
+  after = await reload((shapes) => shapes, { pins: true }, { pins: [...h.data.pins, { ...pin, terminal: 'TAP', name: 'TAP', net: 'TAP' }] });
+  assert.notEqual(portsOf(after.list, 'COIL_A'), portsOf(first, 'COIL_A'));
+  const b = portsOf(after.list, 'COIL_B'); after = await reload((shapes) => shapes); assert.equal(portsOf(after.list, 'COIL_B'), b);
+  after = await reload((shapes) => shapes, { stack: true }); assert.notEqual(portsOf(after.list, 'COIL_B'), b, 'another stack: all of them');
+}
 // ---- the deprecated `passives` service shape -----------------------------------------------------------------
 {
   const { createLegacyPassives } = await import('../../public/src/passives-legacy.js');
