@@ -159,6 +159,13 @@ class OaSession(unittest.TestCase):
         self.assertEqual(len([item for item in self.layout()["connections"] if item["terminal"] == "B"]), PLACED)
         self.assert_as_exported_anew()
 
+    def test_deleted_cell(self):
+        self.export()
+        self.edit("UNIT", lambda cell: cell.update(instances=[]))
+        os.unlink(os.path.join(self.library, "LEAF.json"))
+        self.assertEqual(self.export()["removed"], 2 * 2 * PLACED)
+        self.assert_as_exported_anew()
+
     def test_written_by_someone_else(self):
         """Without the file it wrote, the process does not claim to know what changed."""
         self.export()

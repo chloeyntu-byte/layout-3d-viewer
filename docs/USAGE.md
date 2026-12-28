@@ -60,7 +60,7 @@ JSON 必须已归一化为微米。遇到 nm/dbu 等单位提示时，按 [Layou
 |---|---|---|
 | 版图 JSON（data 目录、示例） | 该 `.json` 及其 `.json.gz` | 重新读取 |
 | Local file path 导入的 GDS/OAS/JSON | 原文件，以及当时用的 layer map、PDK profile、pin sidecar | 按上次的设置重新导入，再读取 |
-| OA 导出 | 版图及其子模块的 OA 文件，以及导出的 JSON | 状态栏提示 `source changed — refresh`，点击后才重新导出（要启动 Virtuoso） |
+| OA 导出 | 版图及其子模块的 OA 文件，以及导出的 JSON | Virtuoso 还在待命（见下）时自动重新导出并重载；否则状态栏提示 `source changed — refresh`，点击后才导出 |
 | 浏览器里选择或拖入的文件、静态网页 | 无法监视 | 不显示按钮 |
 
 **View options → When the file changes** 可选 **Reload**（默认）、**Tell me**（只提示 `file changed — reload`，点击才重载）、
@@ -83,13 +83,47 @@ vl3d web --data-dir /project/vl3d-data
 - 层次深度和图形数的限值按资源档（`VL3D_RESOURCE_MODE`，默认 `balanced`）；版图超出时自动放宽到 `large` 档并提示。用
   `--max-depth` 等选项明确指定的限值不会放宽，缺了哪几层、多少图形会写在导出结果和状态栏里。
 - 启动 Virtuoso 之前先检查 profile；字段写错时立即报错并列出允许的字段。
+- `--watch`：命令一直运行，版图或其子模块一保存就重新导出。
+
+### 待命的 Virtuoso 与 license
+
+第一次导出（浏览器里或命令行）启动一个 `virtuoso -nograph`，之后它待命：再导出时只读取保存过的 cell，其余沿用，几秒完成。
+**待命期间占用一个 Virtuoso license**，10 分钟没有导出就自动退出，`vl3d web` 停止时也退出。
+
+| 要做的事 | 怎么做 |
+|---|---|
+| 改待命时间 | 配置 `oaSessionMinutes`、环境变量 `VL3D_OA_SESSION_MINUTES`，或 `export_layouts.sh --session-minutes N` |
+| 不待命 | 时间设为 0，或 `export_layouts.sh --no-session` |
+| 查看、立即结束 | `export_layouts.sh --status --cds-lib FILE`、`--stop`（与导出时相同的 `--cds-lib` 和 `--cadence-env`） |
+| 全部重新读取 | `export_layouts.sh --full` |
+
+待命进程每个用户、每个 `cds.lib` 一个，只接受本用户的请求。工艺库或 PCell 本身改动后会自动全部重读。
+
+### 从自己的 Virtuoso 推送
+
+不想多占 license，或想看**还没保存**的改动时，在 CIW（或 `.cdsinit`）里：
+
+```
+load("VL3D 安装目录/tools/vl3d_push.il")
+vl3dPush()                                当前窗口的版图
+vl3dPushSetup(?key "Ctrl<Key>F9")         绑定到版图编辑器的按键
+vl3dPushSetup(?afterSave t)               保存后自动推送
+```
+
+第一次推送要描述整个版图，这段时间 Virtuoso 无响应（17 万个图形约 6 秒）；以后只描述改过的 cell，约 1 秒。推送写入查看器的
+数据目录（默认 `~/.cache/vl3d/data`），打开着的页面自动重载。其他设置：`?dataDir`、`?cdsLib`（默认当前目录的
+`cds.lib`）、`?profile`、`?python`。脚本只读版图，不保存也不修改。
 
 ### OA layouts as root
 
-Virtuoso 不以 root 身份启动，所以以 root 运行的查看器不打开 OA 库（`VL3D-E3011`），其余功能照常。两种替代做法：
+Virtuoso 不以 root 身份启动。以 root 运行的查看器自动换成**库目录的属主**运行环境脚本、Virtuoso 和转换，结果检查后
+再复制进自己的数据目录；页面上的操作没有区别。那个账户的中间文件在 `/var/tmp/vl3d-<uid>`，只有它自己和 root 能读。
+
+以下情况报 `VL3D-E3011`：库目录属于 root，或库的属主读不到 VL3D 的安装目录（例如装在 `/root` 下）。此时可以：
 
 1. 整个查看器用普通用户启动：`runuser -u OWNER -- vl3d web`。
-2. 用普通用户导出，root 只查看：`runuser -u OWNER -- tools/export_layouts.sh … --data-dir DIR`，然后在 **Load** 里选
+2. 用普通用户导出，root 只查看（`export_layouts.sh` 本身不以 root 运行）：
+   `runuser -u OWNER -- tools/export_layouts.sh … --data-dir DIR`，然后在 **Load** 里选
    **Local file path**，填 `DIR` 里的 `.json`。重新导出后页面同样会自动更新。
 
 ### 同名的版图

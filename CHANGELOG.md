@@ -45,18 +45,23 @@ Performance and reload (browser)
 
 Export and import
 - OA exports are several times faster: the dump writes every master cell once and the converter puts the hierarchy together. On a layout with 180 000 shapes the conversion went from 26 s to 5 s of CPU time and the time in Virtuoso from 33 s to 16 s.
+- **After an edit, an OA export takes seconds.** The first export keeps a `virtuoso -nograph` ready; the next ones describe only the cells saved since, and hand the page a list of what changed. While it is ready, the page exports and reloads by itself after a save. It holds one Virtuoso license and ends after 10 minutes without an export: `oaSessionMinutes`, `VL3D_OA_SESSION_MINUTES`, `export_layouts.sh --session-minutes N | --no-session | --stop | --status`.
+- `tools/vl3d_push.il`: send a layout from your own Virtuoso to the open viewer with a command, a key or after every save, unsaved edits included. No second license.
+- `export_layouts.sh --watch` exports whenever a cell of the layout is saved; `--full` reads every cell again.
+- A viewer run as root opens OA libraries: it exports with the account that owns the library directory. Virtuoso still never runs as root.
+- `<layout>.delta.json` and `GET /api/layouts/delta` (`docs/LAYOUT_JSON.md`, *The changes of an export*); `exportId` in OA exports and their manifest entries; `quick` in the answer of `/api/layouts/watch`; `timing` in that of `/api/layouts/prepare`.
 - A reload reads, parses and indexes only the shapes that changed. `layout:loaded` and `layout:reloaded` say which: `changed.shapes`, `changed.idMap`, `changed.runs`, `changed.parts` (`docs/EXTENSION_API.md`, *What changed in a reload*). Layouts open faster, too.
 - One layer profile serves GDSII/OASIS and OA: heights and roles in `streamLayers` now reach OA layers of the same name. Layers the technology has under no such name are listed.
 - `python3 tools/pdk_profile.py --check` validates profiles; exports do so before they start Virtuoso. All unknown fields are reported at once, with the allowed ones.
 - Exports that need more than the selected limits raise them and say so. A layout that is cut names the missing levels and shapes and the option that brings them back.
 - The start page, the cell list and the *Load* window list the layouts in the data directory. `vl3d web --data-dir DIR`; `export_layouts.sh --profile FILE`.
-- Error code `VL3D-E3011` (OA export is not run as root).
+- Error code `VL3D-E3011` (an OA library that only root owns, or whose owner cannot read the VL3D installation).
 
 ### Changed
 
 - Importing a file whose library, cell and view are already taken by another file adds an entry named after the file instead of replacing the other one. Importing the same unchanged file again opens the existing entry.
 - `export_layouts.sh --data-dir DIR` keeps its manifest in `DIR`.
-- Layout JSON from OA exports carries path fields only on shapes drawn as paths, and no device scopes for plain via cells: about 30 % smaller.
+- Layout JSON from OA exports carries path fields only on shapes drawn as paths, and no device scopes for plain via cells: about 30 % smaller. Shapes and instances have no `id`; their place in the list is the number.
 - *Excitation…* appears only when an analysis mode is available.
 - An extension module's `deactivate()` is called when its plugin is switched off.
 - A `PYTHONPATH` in a manifest's `backend.env` is put before the user's own instead of replacing it.

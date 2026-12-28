@@ -220,18 +220,40 @@ or heights of everything differ.
 ## Export and import
 
 ```
-Virtuoso  tools/oa_dump.il              every master cell once, in database units (TSV v5)
-              |
-Python    tools/convert_layout_tsv.py   tools/layout_hierarchy.py: counts, limits, occurrences -> JSON text
-              |                         tools/json_files.py: C encoder, threaded gzip
-data dir  <LIB>@<CELL>@<VIEW>.json(.gz) + manifest.json
+Virtuoso  tools/oa_dump.il              the masters asked for, once each, in database units (TSV v5)
+              |                         driven by tools/oa_session.py, or in your own Virtuoso by tools/vl3d_push.il
+Python    tools/oa_session.py           a process that keeps Virtuoso and the masters; which cells were saved since?
+              |                         tools/layout_assembly.py: Design (masters) -> Assembly (JSON text in pieces)
+              |                         tools/convert_layout_tsv.py: reads dumps, layers, limits, manifest
+data dir  <LIB>@<CELL>@<VIEW>.json(.gz) + .delta.json + manifest.json
               |
 server    tools/server.mjs              imports of GDSII/OASIS/JSON files; tools/layout_stage.mjs checks and copies
                                         results on a thread, so requests are answered meanwhile
 ```
 
 A drawing (one master in one orientation) is worked out once; an occurrence adds its offset, path and numbers to the
-prepared JSON text. `plan_limits()` knows the size of every hierarchy level beforehand: limits leave out whole
+prepared JSON text. Three things are kept from one export to the next, each found by the identity of the objects it was
+made from and never by comparing geometry: the occurrences under a master (`Subtree`), the text of one occurrence
+(`Piece`), and some pieces with their deflated bytes (`Block`; the gzip file is joined from them). The pieces that are not
+the same are the change: `Assembly.changes()` gives `runs`, `added` and `removed`.
+
+After an edit, with Virtuoso ready:
+
+```
+oa_session.py   times of the OA files -> vl3dExport(?roots edited ?known all others) -> Design.merge -> Assembly
+                writes .delta.json, then .json and .json.gz, then the manifest
+server          copies them into the data directory (tools/layout_stage.mjs `copy`); GET /api/layouts/delta
+layout-worker   applies the list of changes to its prints; the layout itself is not read
+page            idMap, added, removed -> `changed`, the same object as after a comparison of the whole file
+```
+
+What the scene needs for an update in place is `layoutDeltas.get(data)` in `viewer/loader.js`; it does not depend on where
+the changes came from. `data.shapes[to + i]` is the very object `former.shapes[from + i]` for every run.
+The process answers one user (peer credentials of a Unix socket in a private directory) and runs nothing but
+`oa_dump.il`. A server run as root starts it as the owner of the library directory; only regular files of that account
+are copied, and nothing is executed or written as root on the way.
+
+`plan_limits()` knows the size of every hierarchy level beforehand: limits leave out whole
 levels, are raised for layouts that need it, and `exportStatus.message` says what is missing.
 A manifest entry is identified by library, cell and view, plus `variant` when a second file with the same three was
 imported (`entryKey()` in `tools/layout_catalog.mjs` and `viewer/load-ui.js`).

@@ -51,7 +51,28 @@ second field and names those layers. Both are optional; the browser derives them
 
 `type`, `layer`, `purpose`, `points`, `bbox`, `width`, `net`, `label`, `hierPath` and `ownerCell` are on every exported shape.
 `pathStyle`, `beginStyle`, `endStyle`, `beginExt`, `endExt`, `sourceType` and `sourceWidth` are there only for shapes that
-were drawn as a path; readers treat them as absent otherwise.
+were drawn as a path; readers treat them as absent otherwise. Shapes and instances of OA exports carry no `id` since 1.3:
+the place in the list is the number.
+
+## The changes of an export
+
+An OA export that follows another one of the same process writes `<name>.delta.json` beside `<name>.json`. A reader that
+holds the former file (`exportId`, a random text at the top level of both) can apply it instead of reading the layout:
+
+```
+{ "vl3dDelta": { "schema": "vl3d.layout-delta.v1",
+                 "from": exportId of the former file, "to": exportId of this one,
+                 "shapeCount": n,                    shapes of the new layout
+                 "runs": [[from, to, count], …],     former shapes from+i are the new shapes to+i
+                 "removed": […], "added": […],       former indices that are gone; new indices that came; ascending
+                 "keys": […], "same": […] },         all top-level fields; those that are as they were
+  "<field>": …,                                      every field in neither `same` nor `shapes`, as in the layout
+  "shapes": […] }                                    the added shapes, in the order of `added`
+```
+
+`runs`, `removed` and `added` are those of `changed` in [EXTENSION_API.md](EXTENSION_API.md#what-changed-in-a-reload).
+The file is written before the layout. It describes one step only: with any other `from` the layout has to be read. The
+server gives it out as `GET /api/layouts/delta?key=<library/cell/view>&from=<exportId>`, or answers 204.
 
 ## What an export left out
 

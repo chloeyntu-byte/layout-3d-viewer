@@ -4,6 +4,7 @@
   "port": 5177,
   "enableOa": true,
   "resourceMode": "balanced",
+  "oaSessionMinutes": 10,
   "cdsLib": "/path/to/project/cds.lib",
   "cadenceEnv": "/path/to/site/cadence_env.sh",
   "libraryPath": "/path/to/selected/OA_library",

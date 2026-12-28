@@ -244,8 +244,8 @@ class Exporter(object):
             if master.kind == "via" or not master.path:
                 continue
             if master.stamp is None or file_stamp(master.path) != master.stamp:
-                if master.kind == "variant":
-                    return None  # the parameterized cell itself was edited
+                if master.kind == "variant" or not os.path.exists(master.path):
+                    return None  # the parameterized cell itself was edited; or a cell was deleted
                 changed.add(key)
         return changed
 
