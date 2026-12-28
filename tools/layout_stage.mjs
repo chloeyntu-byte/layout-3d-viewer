@@ -3,7 +3,7 @@
 // answering anything for seconds. What is checked is what is written. The server renames the files.
 import { isMainThread, parentPort, Worker, workerData } from 'node:worker_threads';
 import { createHash, randomBytes } from 'node:crypto';
-import { closeSync, constants, fstatSync, lstatSync, openSync, readFileSync, unlinkSync, writeSync } from 'node:fs';
+import { chmodSync, chownSync, closeSync, constants, copyFileSync, fstatSync, lstatSync, openSync, readFileSync, readSync, unlinkSync, writeSync } from 'node:fs';
 import { fileURLToPath } from 'node:url';
 import { gunzipSync, gzipSync } from 'node:zlib';
 import { scanLayout } from '../public/src/layout-delta.js';
@@ -86,6 +86,7 @@ const tasks = {
   },
   // Files another account may have written: { files: [{ path, maxBytes, suffix, json, optional }], uid, directory }
   // -> { files: [[temporary, suffix], ...] }. Only regular files of that account; JSON has to look complete.
+  // The kernel copies: a hundred megabytes need not pass through here.
   copy(job) {
     const files = [];
     try {
@@ -95,9 +96,18 @@ const tasks = {
         try {
           const metadata = fstatSync(descriptor);
           if (!metadata.isFile() || metadata.nlink !== 1 || metadata.uid !== job.uid || metadata.size <= 0 || metadata.size > maxBytes) throw new Error(`Exported file${suffix ? ` ${suffix}` : ''} is not usable`);
-          const buffer = readFileSync(descriptor);
-          if (json && !(buffer[0] === 0x7b && buffer.subarray(-8).toString('latin1').trimEnd().endsWith('}'))) throw new Error('Exported layout is not a complete JSON object');
-          files.push([createExclusiveTemporary(`${job.directory}/.layout${suffix}`, buffer), suffix]);
+          const temporary = createExclusiveTemporary(`${job.directory}/.layout${suffix}`, Buffer.alloc(0));
+          files.push([temporary, suffix]);
+          copyFileSync(`/proc/self/fd/${descriptor}`, temporary);
+          if (metadata.uid !== process.getuid()) chownSync(temporary, process.getuid(), process.getgid()); // copyFile takes over the owner
+          chmodSync(temporary, 0o600);
+          const copy = openSync(temporary, constants.O_RDONLY);
+          try {
+            const { size } = fstatSync(copy), first = Buffer.alloc(1), last = Buffer.alloc(8);
+            readSync(copy, first, 0, 1, 0); readSync(copy, last, 0, 8, Math.max(0, size - 8));
+            if (size !== metadata.size) throw new Error('Exported file changed while being copied');
+            if (json && !(first[0] === 0x7b && last.toString('latin1').trimEnd().endsWith('}'))) throw new Error('Exported layout is not a complete JSON object');
+          } finally { closeSync(copy); }
         } finally { closeSync(descriptor); }
       }
     } catch (error) {

@@ -226,6 +226,7 @@ class Assembly(object):
 
     def _reset(self):
         self._drawings, self._subtrees, self._placed, self._by_path = {}, {}, {}, {}
+        self._counted = None
         self._blocks = dict((stream, {}) for stream in STREAMS)
         self._numbers = _Numbers(self.design.dbu)
 
@@ -343,7 +344,9 @@ class Assembly(object):
 
     # ---- what the converter asks before it decides about layers ----
     def _times(self):
-        """{Drawing: number of occurrences}."""
+        """[(Drawing, number of occurrences)] of the occurrences now in place."""
+        if self._counted is not None and self._counted[0] is self.rows:
+            return self._counted[1]
         times, known = {}, {}
         for row in self.rows:
             drawing = row[3]
@@ -351,7 +354,8 @@ class Assembly(object):
                 name = id(drawing)
                 times[name] = times.get(name, 0) + 1
                 known[name] = drawing
-        return [(known[name], count) for name, count in times.items()]
+        self._counted = (self.rows, [(known[name], count) for name, count in times.items()])
+        return self._counted[1]
 
     def purposes(self):
         counts = {}
