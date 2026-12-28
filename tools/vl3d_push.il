@@ -80,7 +80,7 @@ procedure(vl3dPushSaved(cv @rest ignored)
 
 ; Describes the cells `keys` of the layout `top` and the edited ones; `short`: name the cells in them only.
 procedure(vl3dPushDump(top keys short)
-  let((path roots unsaved identity started result)
+  let((path roots unsaved identity started result priority)
     started = getCurrentTime()
     unless(isDir(vl3dPushState->dataDir)
       sh(strcat("umask 077; mkdir -p " vl3dPushQuoted(vl3dPushState->dataDir)))
@@ -105,13 +105,17 @@ procedure(vl3dPushDump(top keys short)
     if(result then
       vl3dPushState->running = list(top roots path short compareTime(getCurrentTime() started))
       vl3dPushState->output = ""
+      ; Subprocesses run at a low priority by default, and somebody is waiting for this one.
+      priority = ipcGetPriority()
+      ipcSetPriority(0)
       ipcBeginProcess(strcat("exec env -u LD_LIBRARY_PATH -u LD_PRELOAD -u PYTHONHOME -u PYTHONPATH "
           if(vl3dPushState->profile then strcat("VL3D_PDK_PROFILE=" vl3dPushQuoted(vl3dPushState->profile) " ") else "")
           vl3dPushQuoted(vl3dPushState->python) " " vl3dPushQuoted(strcat(vl3dPushState->tools "/oa_session.py"))
           " push --cds-lib " vl3dPushQuoted(vl3dPushState->cdsLib) " --dump " vl3dPushQuoted(path) " --top " vl3dPushQuoted(top)
           " --unsaved " vl3dPushQuoted(buildString(unsaved ",")) " --data-dir " vl3dPushQuoted(vl3dPushState->dataDir)
           " --manifest " vl3dPushQuoted(strcat(vl3dPushState->dataDir "/manifest.json")) " 2>&1")
-        "" 'vl3dPushData 'vl3dPushData 'vl3dPushDone "" 0) ; 0: as fast as Virtuoso itself, the default is nice 10
+        "" 'vl3dPushData 'vl3dPushData 'vl3dPushDone)
+      ipcSetPriority(priority)
       t
     else
       when(isFile(path) deleteFile(path))
