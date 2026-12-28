@@ -14,7 +14,7 @@ import { applyViewState, captureViewState } from './bookmarks.js';
 import { layoutLabels } from './labels.js';
 import { refreshHighlightedMasterPaths, updateHierarchyPanel } from './panels/hierarchy.js';
 import { changedNames, mapRuns, stackChanged } from '../layout-delta.js';
-import { activateLayout, fetchLayout, layoutDeltas, prepareSelectedLayout } from './loader.js';
+import { activateLayout, fetchLayout, layoutDeltas, requestExport } from './loader.js';
 import { beginLayoutLoad, exactCachedRecord, finishLayoutLoad, mergeManifestEntry, waitForImport } from './load-ui.js';
 import { compareLayouts, findSamePin, findSameShape, hiddenAfterReload, recentred, reloadStep, stateId } from './reload-state.js';
 
@@ -156,8 +156,11 @@ async function readNew(state, signal) {
     if (!response.ok) throw responseError(operation, `Layout import failed (${response.status})`);
     entry = (await waitForImport(operation, () => !signal.aborted))?.entry;
   } else if (state.sourceChanged && state.kind === 'oa') {
-    const generation = beginLayoutLoad(key);
-    try { entry = await prepareSelectedLayout(record, true, generation, signal); } finally { finishLayoutLoad(generation, key); }
+    if (!record) throw codedError('E2015', 'Load the library again: this page no longer has its cell list');
+    if (S.oaApiAvailable) {
+      show('loading', 'exporting…'); // the scene stays usable
+      entry = await requestExport(record, true, signal);
+    }
   }
   if (!entry?.path) throw codedError('E8006', 'The layout is no longer listed by the server');
   mergeManifestEntry(entry);

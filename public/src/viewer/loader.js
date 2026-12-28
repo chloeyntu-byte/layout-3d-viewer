@@ -140,15 +140,9 @@ async function fetchLayoutOnPage(entry, signal) {
   }
 }
 
-export async function prepareSelectedLayout(record, refresh, generation, signal) {
-  if (!record) throw codedError('E2015', 'Select a layout cell');
-  if (record.entry && record.cacheState === 'ready' && !refresh) return record.entry;
-  if (record.sourceType !== 'oa') {
-    if (record.entry) return record.entry;
-    throw codedError('E7002', `${record.key} has no usable cache`);
-  }
+/** Has the server export an OA layout, or find the export it has; returns the manifest entry. */
+export async function requestExport(record, refresh, signal, wanted = () => true) {
   if (!S.oaApiAvailable) throw codedError('E3001', 'OA one-click loading is unavailable in this server mode');
-  showLoading(`${refresh ? 'Refreshing' : 'Exporting'} ${record.key}`);
   let response;
   try {
     response = await fetch(new URL('../../api/layouts/prepare', SRC_URL), {
@@ -168,14 +162,26 @@ export async function prepareSelectedLayout(record, refresh, generation, signal)
     throw codedError('E8006', `OA preparation request failed: ${error.message}`, error);
   }
   const payload = await response.json().catch(() => ({}));
-  if (generation !== S.loadGeneration || S.pendingLoadKey !== record.key || signal.aborted) return null;
+  if (!wanted() || signal.aborted) return null;
   if (!response.ok) throw responseError(payload, `OA preparation failed (${response.status})`);
   if (entryKey(payload.entry) !== record.key) throw codedError('E9003', 'OA preparation returned a different layout identity');
   record.entry = payload.entry;
   record.cacheState = 'ready';
   mergeManifestEntry(payload.entry);
-  renderCatalogOptions(cellSearch?.value || '', record.key);
   return payload.entry;
+}
+
+export async function prepareSelectedLayout(record, refresh, generation, signal) {
+  if (!record) throw codedError('E2015', 'Select a layout cell');
+  if (record.entry && record.cacheState === 'ready' && !refresh) return record.entry;
+  if (record.sourceType !== 'oa') {
+    if (record.entry) return record.entry;
+    throw codedError('E7002', `${record.key} has no usable cache`);
+  }
+  if (S.oaApiAvailable) showLoading(`${refresh ? 'Refreshing' : 'Exporting'} ${record.key}`);
+  const entry = await requestExport(record, refresh, signal, () => generation === S.loadGeneration && S.pendingLoadKey === record.key);
+  if (entry) renderCatalogOptions(cellSearch?.value || '', record.key);
+  return entry;
 }
 
 export async function loadSelectedCell(refresh = false) {

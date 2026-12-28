@@ -129,7 +129,8 @@
     "public/src/passives-migration.js",
     "tools/user_data.mjs",
     "tests/fixtures/*.json",
-    "tests/fixtures/*.py"
+    "tests/fixtures/*.py",
+    "tests/fixtures/*.mjs"
   ],
   "scripts": {
     "doctor": "node tools/vl3d.mjs doctor",
@@ -164,7 +165,7 @@
     "test:moved:browser": "node tests/backend/test_moved_modes_browser.mjs",
     "test:lod:browser": "node tests/backend/test_lod_ruler_browser.mjs",
     "test:cache:browser": "node tests/backend/test_base_cache_browser.mjs",
-    "test:reload:browser": "node tests/backend/test_auto_reload_browser.mjs",
+    "test:reload:browser": "node tests/backend/test_auto_reload_browser.mjs && node tests/backend/test_oa_reload_browser.mjs",
     "test:services:browser": "node tests/backend/test_engine_services_browser.mjs",
     "test:options:browser": "node tests/backend/test_view_options_browser.mjs",
     "bench:viewer": "node tools/bench_viewer.mjs"
