@@ -12,8 +12,8 @@ export function reloadStep({ mode, state, known, failed = '', busy = false }) {
   if (!changed) return { action: 'none', reason: '' };
   if (!state.stable) return { action: 'wait', reason: 'being written' };
   if (failed && failed === stateId(state)) return { action: 'none', reason: 'failed' };
-  // A new OA export starts the layout tool and can take minutes: that stays the user's decision.
-  if (mode !== 'auto' || (state.kind === 'oa' && changed === 'source')) return { action: 'ask', reason: changed };
+  // An OA export that has to start the layout tool first can take minutes: that stays the user's decision.
+  if (mode !== 'auto' || (state.kind === 'oa' && changed === 'source' && !state.quick)) return { action: 'ask', reason: changed };
   if (busy) return { action: 'wait', reason: 'in use' };
   return { action: 'reload', reason: changed };
 }

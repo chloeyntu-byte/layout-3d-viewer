@@ -3,7 +3,7 @@
 // answering anything for seconds. What is checked is what is written. The server renames the files.
 import { isMainThread, parentPort, Worker, workerData } from 'node:worker_threads';
 import { createHash, randomBytes } from 'node:crypto';
-import { closeSync, constants, lstatSync, openSync, readFileSync, unlinkSync, writeSync } from 'node:fs';
+import { closeSync, constants, fstatSync, lstatSync, openSync, readFileSync, unlinkSync, writeSync } from 'node:fs';
 import { fileURLToPath } from 'node:url';
 import { gunzipSync, gzipSync } from 'node:zlib';
 import { scanLayout } from '../public/src/layout-delta.js';
@@ -83,6 +83,28 @@ const tasks = {
     const { jsonBuffer, gzipBuffer } = readPair(job);
     const layout = summary(parseJsonBuffer(jsonBuffer, 'layout JSON'));
     return { layout, files: writePair(job.directory, jsonBuffer, gzipBuffer) };
+  },
+  // Files another account may have written: { files: [{ path, maxBytes, suffix, json, optional }], uid, directory }
+  // -> { files: [[temporary, suffix], ...] }. Only regular files of that account; JSON has to look complete.
+  copy(job) {
+    const files = [];
+    try {
+      for (const { path, maxBytes, suffix, json, optional } of job.files) {
+        let descriptor;
+        try { descriptor = openSync(path, constants.O_RDONLY | constants.O_NOFOLLOW); } catch (error) { if (optional && error.code === 'ENOENT') continue; throw error; }
+        try {
+          const metadata = fstatSync(descriptor);
+          if (!metadata.isFile() || metadata.nlink !== 1 || metadata.uid !== job.uid || metadata.size <= 0 || metadata.size > maxBytes) throw new Error(`Exported file${suffix ? ` ${suffix}` : ''} is not usable`);
+          const buffer = readFileSync(descriptor);
+          if (json && !(buffer[0] === 0x7b && buffer.subarray(-8).toString('latin1').trimEnd().endsWith('}'))) throw new Error('Exported layout is not a complete JSON object');
+          files.push([createExclusiveTemporary(`${job.directory}/.layout${suffix}`, buffer), suffix]);
+        } finally { closeSync(descriptor); }
+      }
+    } catch (error) {
+      for (const [temporary] of files) try { unlinkSync(temporary); } catch { /* gone */ }
+      throw error;
+    }
+    return { files };
   },
   // A layout JSON as input: { source, file, maxJsonBytes, directory } -> as check(), or { refused: true } when
   // anything about it is unusual; tools/import_stream_layout.py then finds the words for it. The file is

@@ -15,10 +15,11 @@ import tempfile
 import unittest
 
 ROOT = os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
-sys.path.insert(0, os.path.join(ROOT, "tools"))
+sys.path[:0] = [os.path.join(ROOT, "tools"), os.path.join(ROOT, "tests", "fixtures")]
 
 import json_files  # noqa: E402
 import layout_hierarchy  # noqa: E402
+from stand_in_virtuoso import write_library  # noqa: E402
 
 DBU = 1000
 DUMP = "@".join(("SYNTH", "TOP", "layout"))
@@ -74,7 +75,8 @@ def write_v5(path, cells):
     with open(path, "w") as out:
         out.write(HEAD % (5, "0,0,40000,2000") + SOURCES)
         for number, cell in sorted(cells.items()):
-            out.write("MASTER\t%d\tSYNTH\t%s\tlayout\n" % (number, cell["cell"]))
+            out.write("MASTER\t%d\tSYNTH\t%s\tlayout\t%s\t%s\t/lib/%s\n" % (
+                number, cell["cell"], "via" if number in (4, 5) else "cell", "0,0,40000,2000" if number == 1 else "0,0,300,100", cell["cell"]))
             for shape in cell["shapes"]:
                 extra = shape["path"] or ("rect", 0, "", "", "", 0, 0)
                 out.write("\t".join(["SHAPE", shape["type"], shape["layer"], shape["purpose"], str(shape["width"]), text(box_of(shape["points"])),
@@ -175,6 +177,10 @@ class LayoutHierarchy(unittest.TestCase):
 
     def test_same_layout_as_the_flat_dump(self):
         flat, nested = self.convert(write_v4), self.convert(write_v5)
+        for item in flat["shapes"] + flat["instances"]:
+            del item["id"]  # the place in the list says as much
+        for scope in flat["deviceScopes"].values():
+            scope["master"].pop("dbuPerMicron", None)  # a field of the layout, not of a cell
         for field in ("shapes", "instances", "pins", "connections", "bbox", "layers", "deviceScopes", "shapeCount", "maxShapeDepth", "ownerCellCount"):
             self.assertEqual(flat[field], nested[field], field)
         self.assertGreater(nested["shapeCount"], 60)
@@ -191,6 +197,8 @@ class LayoutHierarchy(unittest.TestCase):
     def test_depth_limit_says_what_is_missing(self):
         flat = self.convert(lambda path, cells: write_v4(path, cells, 1))
         nested = self.convert(write_v5, "--max-depth", "1")
+        for item in flat["shapes"]:
+            del item["id"]
         self.assertEqual(flat["shapes"], nested["shapes"])
         status = nested["exportStatus"]
         self.assertTrue(status["depthLimited"])
@@ -283,16 +291,21 @@ class LayoutHierarchy(unittest.TestCase):
         for name in ("bin", "home"):
             os.mkdir(os.path.join(self.work, name))
         os.chmod(self.home, 0o777)
-        write_v5(os.path.join(self.work, "dump.tsv"), masters())
+        library = os.path.join(self.work, "SYNTH")
+        os.mkdir(library)
+        write_library(library, masters(), (4, 5))
+        os.chmod(library, 0o777)
         with open(os.path.join(self.work, "cds.lib"), "w") as handle:
             handle.write("DEFINE SYNTH ./SYNTH\n")
         tool = os.path.join(self.work, "bin", "virtuoso")
         with open(tool, "w") as handle:
-            handle.write('#!/bin/bash\necho started >> "$HOME/started"\ncp "%s/dump.tsv" "$VL3D_OUT_DIR/%s.tsv"\n' % (self.work, DUMP))
+            handle.write('#!/bin/bash\necho started >> "$HOME/started"\nexec "%s" "%s" "%s"\n' % (
+                sys.executable, os.path.join(ROOT, "tests", "fixtures", "stand_in_virtuoso.py"), library))
         os.chmod(tool, 0o755)
         if self.export("--help-me").returncode != 2:
             self.skipTest("the checkout is not readable for another account")
         started = os.path.join(self.home, "started")
+        self.addCleanup(self.export, "--stop")
 
         # A bad profile: nothing is started.
         bad = os.path.join(self.work, "bad.json")

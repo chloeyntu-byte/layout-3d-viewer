@@ -73,10 +73,10 @@ function madeBy(entry, record) {
 export class LayoutWatch {
   /**
    * servedFile(key) -> path of the JSON behind a layout key or null; entryOf(key) -> manifest entry or null;
-   * oaFiles(entry, sessionId) -> Promise<paths>; stateFile: where import requests are kept.
+   * oaFiles(entry, sessionId) -> Promise<paths>; oaReady() -> is Virtuoso ready; stateFile: where import requests are kept.
    */
-  constructor({ servedFile, entryOf, oaFiles, stateFile, now = () => Date.now() }) {
-    Object.assign(this, { servedFile, entryOf, oaFiles, stateFile, now });
+  constructor({ servedFile, entryOf, oaFiles, stateFile, oaReady = () => false, now = () => Date.now() }) {
+    Object.assign(this, { servedFile, entryOf, oaFiles, stateFile, oaReady, now });
     this.seen = new Map();     // key -> { signature, since }
     this.oaCache = new Map();  // key -> { generatedAt, files }
     this.imports = new Map();  // key -> { body, files, signature }
@@ -125,7 +125,8 @@ export class LayoutWatch {
 
   /**
    * { key, kind, revision, sourceRevision, sourceChanged, stable, reloadable } or null for an unknown key.
-   * revision: the layout JSON being served; sourceChanged: what it was made from is newer than it.
+   * revision: the layout JSON being served; sourceChanged: what it was made from is newer than it; quick (OA):
+   * Virtuoso is ready from the last export, another one takes a moment.
    */
   async state(key, sessionId = '') {
     const served = this.servedFile(key);
@@ -139,7 +140,7 @@ export class LayoutWatch {
       const files = await this.oaSources(key, entry, sessionId);
       if (files.length) {
         sources = fileState(files);
-        sourceChanged = !sources.missing && sources.newestMs > Date.parse(entry.source.generatedAt);
+        sourceChanged = !sources.missing && sources.newestMs > Date.parse(entry.source.readAt || entry.source.generatedAt);
       }
     } else if (record) {
       kind = 'stream';
@@ -157,7 +158,7 @@ export class LayoutWatch {
     const waited = now - this.seen.get(key).since;
     const stable = readable && !(sources?.missing)
       && (waited >= SETTLE_MS || (!sourceChanged && waited >= SETTLE_COMPLETE_MS && looksComplete(served)));
-    return { key, kind, revision: servedState.signature, sourceRevision: sources?.signature || '', sourceChanged, stable, reloadable: readable };
+    return { key, kind, revision: servedState.signature, sourceRevision: sources?.signature || '', sourceChanged, stable, reloadable: readable, ...(kind === 'oa' ? { quick: this.oaReady() } : {}) };
   }
 }
 

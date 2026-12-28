@@ -103,7 +103,7 @@ try {
   const pipelineRoot = join(temporaryRoot, 'pipeline');
   mkdirSync(join(pipelineRoot, 'tools'), { recursive: true });
   for (const name of ['oa_dump.il', 'export_layouts.sh', 'convert_layout_tsv.py',
-    'pdk_profile.py', 'trace_rules.py', 'technology_layers.py', 'layout_hierarchy.py', 'json_files.py']) {
+    'pdk_profile.py', 'trace_rules.py', 'technology_layers.py', 'layout_hierarchy.py', 'layout_assembly.py', 'oa_session.py', 'json_files.py']) {
     writeFileSync(join(pipelineRoot, 'tools', name), readFileSync(join(repositoryRoot, 'tools', name)));
   }
   const sourceLibrary = join(pipelineRoot, 'LIB');
@@ -113,7 +113,7 @@ try {
   mkdirSync(pipelineData);
   writeFileSync(join(pipelineData, 'top.json'), '{}');
   const libraries = new Map([['LIB', sourceLibrary]]);
-  for (const dependency of ['trace_rules.py', 'technology_layers.py', 'layout_hierarchy.py']) {
+  for (const dependency of ['trace_rules.py', 'technology_layers.py', 'layout_hierarchy.py', 'layout_assembly.py']) {
     const entry = decorateOaCacheEntry(pipelineRoot, libraries,
       { library: 'LIB', cell: 'TOP', view: 'layout', path: 'data/top.json' }, 'LIB', 'TOP', 'layout');
     assert.equal(cacheState(pipelineRoot, entry, libraries, true, pipelineData), 'ready');

@@ -50,6 +50,7 @@ assert.equal(step({}, { failed: 'b:s' }), 'none', 'the same broken file is not t
 assert.equal(step({ revision: 'c' }, { failed: 'b:s' }), 'reload');
 assert.equal(step({ revision: 'a', sourceChanged: true, kind: 'stream' }), 'reload');
 assert.equal(step({ revision: 'a', sourceChanged: true, kind: 'oa' }), 'ask', 'an OA export is started by the user');
+assert.equal(step({ revision: 'a', sourceChanged: true, kind: 'oa', quick: true }), 'reload', 'or by itself while Virtuoso is ready');
 assert.equal(reloadStep({ mode: 'auto', state: null, known: 'a' }).action, 'none');
 
 // ---- keeping the view ----

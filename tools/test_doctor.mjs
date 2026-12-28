@@ -372,10 +372,6 @@ const busy = await occupiedPort();
 const busyStart = runCli(['web', '--no-oa', '--root', second.project, '--port', String(busy.address().port)], second.environment);
 await new Promise((resolveClose) => busy.close(resolveClose));
 assert.ok(busyStart.stderr.includes(`VL3D-E2012 ERROR: `) && busyStart.stderr.includes('127.0.0.1:'), busyStart.stderr);
-if (process.getuid?.() === 0) {
-  const asRoot = spawnSync(process.execPath, [join(repository, 'tools', 'server.mjs'), '--root', repository, '--port', '0', '--enable-oa'], { encoding: 'utf8' });
-  assert.equal(asRoot.status, 2); assert.match(asRoot.stderr, /^VL3D-E3011: /); assert.equal(asRoot.stderr.includes('    at '), false);
-}
 
 const malformed = runCli(['doctor', '--json', '--unknown'], second.environment);
 assert.equal(malformed.status, 2);

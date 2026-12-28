@@ -22,7 +22,8 @@ import tempfile
 import time
 
 from json_files import encode_json, gzip_data
-from layout_hierarchy import FlatShapes, Hierarchy, Master, orientation, plan_limits
+from layout_assembly import Assembly, Design
+from layout_hierarchy import FlatShapes, Master, orientation, plan_limits
 from trace_rules import source_device_scopes, apply_connectivity_metadata
 from technology_layers import technology_layer_context, scoped_via_definitions
 
@@ -504,14 +505,30 @@ def exclusive_temporary(directory, prefix):
 
 
 def write_json_and_gzip(path, payload, durable=True, ready=None):
+    data = encode_json(payload, sort_keys=True, ready=ready)
+    write_pair(path, data, gzip_data(data), durable)
+
+
+def write_file(path, data):
+    """A private file that appears complete, by rename."""
+    descriptor, temporary = exclusive_temporary(os.path.dirname(os.path.abspath(path)), os.path.basename(path))
+    try:
+        with os.fdopen(descriptor, "wb") as handle:
+            handle.write(data)
+        os.rename(temporary, path)
+    except (IOError, OSError):
+        os.unlink(temporary)
+        raise
+
+
+def write_pair(path, data, packed, durable=False):
     """Both files appear complete, by rename. `durable` also waits for the disk (the manifest)."""
     directory = os.path.dirname(os.path.abspath(path)) or "."
     basename = os.path.basename(path)
-    data = encode_json(payload, sort_keys=True, ready=ready)
     temporaries = []
     try:
         # The sidecar is written last (it is served only when it is not older) and put in place first.
-        for suffix, contents in (("", data), (".gz", gzip_data(data))):
+        for suffix, contents in (("", data), (".gz", packed)):
             descriptor, temporary = exclusive_temporary(directory, basename + suffix)
             temporaries.append((temporary, path + suffix))
             with os.fdopen(descriptor, "wb") as handle:
@@ -594,19 +611,31 @@ def parse_dbu_box(text):
     return min(x1, x2), min(y1, y2), max(x1, x2), max(y1, y2)
 
 
-def read_master_record(kind, fields, hierarchy, state, line_number, path):
-    """MASTER, SHAPE, PIN, VIA, INST and TERM of a schema-5 dump (tools/oa_dump.il)."""
-    if kind == "MASTER":
-        require_fields(fields, 5, kind, line_number, path, 5)
-        state["master"] = hierarchy.masters[int(fields[1])] = Master(fields[2], fields[3], fields[4])
-        state["instance"] = None
+def read_master_record(kind, fields, masters, state, line, line_number, path):
+    """MASTER, KNOWN, SHAPE, PIN, VIA, INST and TERM of a schema-5 dump (tools/oa_dump.il)."""
+    if kind in ("MASTER", "KNOWN"):
+        require_fields(fields, 8 if kind == "MASTER" else 5, kind, line_number, path, 8 if kind == "MASTER" else 5)
+        master = Master(fields[2], fields[3], fields[4])
+        if int(fields[1]) in masters:
+            raise RuntimeError("Master %s is described twice at line %d in %s" % (fields[1], line_number, path))
+        masters[int(fields[1])] = master
+        master.key = "%s/%s/%s" % tuple(fields[2:5])
+        master.known = kind == "KNOWN"
+        if kind == "KNOWN":  # may stand among the records of another master
+            return
+        if fields[5] not in ("cell", "variant", "via"):
+            raise RuntimeError("Unknown kind of master at line %d in %s" % (line_number, path))
+        master.kind, master.box, master.path = fields[5], parse_dbu_box(fields[6]), fields[7]
+        master.lines = ["\t".join(fields[2:7])]
+        state["master"], state["instance"] = master, None
         return
     master = state.get("master")
     if master is None:
         raise RuntimeError("%s before the first MASTER at line %d in %s" % (kind, line_number, path))
-    dbu = hierarchy.dbu
+    dbu = state["dbu"]
     if kind == "SHAPE":
         require_fields(fields, 16, kind, line_number, path, 16)
+        master.lines.append(line)
         (_, obj_type, raw_layer, purpose, width, bbox, points, net, label, source_type, source_width,
          path_style, begin_style, end_style, begin_ext, end_ext) = fields
         points, box = parse_dbu_points(points), parse_dbu_box(bbox)
@@ -625,6 +654,7 @@ def read_master_record(kind, fields, hierarchy, state, line_number, path):
         master.shapes.append((template, box, points))
     elif kind == "PIN":
         require_fields(fields, 9, kind, line_number, path, 9)
+        master.lines.append(line)
         _, terminal, name, direction, net, raw_layer, purpose, bbox, points = fields
         points, box = parse_dbu_points(points), parse_dbu_box(bbox)
         layer = normalize_layer(raw_layer or "unknown")
@@ -635,9 +665,11 @@ def read_master_record(kind, fields, hierarchy, state, line_number, path):
         master.pins.append((template, box, points))
     elif kind == "VIA":
         require_fields(fields, 6, kind, line_number, path, 6)
+        master.lines.append("\t".join(["VIA"] + fields[2:]))  # numbers of masters differ from dump to dump
         master.vias.append((int(fields[1]), int(fields[2]), int(fields[3]), orientation(fields[4]), fields[5]))
     elif kind == "INST":
         require_fields(fields, 11, kind, line_number, path, 11)
+        master.lines.append("\t".join(fields[:2] + fields[3:]))
         _, name, number, library, cell, view, x, y, orient, scale, bbox = fields
         validate_identity(library, cell, view, "INST master line %d" % line_number)
         state["instance"] = {"name": name, "master": int(number), "library": library, "cell": cell, "view": view,
@@ -647,6 +679,7 @@ def read_master_record(kind, fields, hierarchy, state, line_number, path):
         master.instances.append(state["instance"])
     else:
         require_fields(fields, 4, kind, line_number, path, 4)
+        master.lines.append(line)
         if state.get("instance") is None:
             raise RuntimeError("TERM without INST at line %d in %s" % (line_number, path))
         state["instance"]["terms"].append(tuple(fields[1:]))
@@ -689,7 +722,9 @@ def raised_text(changes):
     return "This layout needs more than the selected limits; they were raised for it: %s." % names if names else None
 
 
-def convert_tsv(path, output_dir, limits, expected_identity=None, profile_registry=None):
+def read_dump(path, limits, expected_identity=None):
+    """The records of a TSV dump. Up to schema 4 `shapes`, `instances`, ... are the occurrences; schema 5 has
+    `masters` instead, for a layout_assembly.Design."""
     cell = None
     cell_records = 0
     schema_records = 0
@@ -705,7 +740,7 @@ def convert_tsv(path, output_dir, limits, expected_identity=None, profile_regist
     export_status = None
     status_records = 0
     endcell_records = 0
-    hierarchy = None
+    masters = None
     dump_truncated = False
     master_state = {}
     source_views = []
@@ -739,11 +774,11 @@ def convert_tsv(path, output_dir, limits, expected_identity=None, profile_regist
                                (limits["records"], path))
         fields = line.split("\t")
         kind = fields[0]
-        if hierarchy is not None and kind in ("MASTER", "SHAPE", "PIN", "VIA", "INST", "TERM"):
+        if masters is not None and kind in ("MASTER", "KNOWN", "SHAPE", "PIN", "VIA", "INST", "TERM"):
             if status_records:
                 raise RuntimeError("%s record follows STATUS at line %d in %s" % (kind, line_number, path))
             try:
-                read_master_record(kind, fields, hierarchy, master_state, line_number, path)
+                read_master_record(kind, fields, masters, master_state, line, line_number, path)
             except ValueError as error:
                 raise RuntimeError("Invalid %s record at line %d in %s: %s" % (kind, line_number, path, error))
             continue
@@ -827,7 +862,8 @@ def convert_tsv(path, output_dir, limits, expected_identity=None, profile_regist
                 "dbuPerMicron": dbu,
             }
             if source_schema_version >= 5:
-                hierarchy = Hierarchy(dbu)
+                masters = {}
+                master_state["dbu"] = dbu
                 box = parse_dbu_box(fields[5])
                 source_bbox = {"min": [box[0] / dbu, box[1] / dbu], "max": [box[2] / dbu, box[3] / dbu]} if box else None
         elif kind == "TECH" and cell is not None:
@@ -941,7 +977,7 @@ def convert_tsv(path, output_dir, limits, expected_identity=None, profile_regist
                 "childFormalNet": child_formal_net,
                 "terminal": terminal,
             })
-        elif kind == "STATUS" and hierarchy is not None:
+        elif kind == "STATUS" and masters is not None:
             require_fields(fields, 4, kind, line_number, path, 4)
             status_records += 1
             dump_truncated = parse_bool(fields[1])
@@ -981,139 +1017,55 @@ def convert_tsv(path, output_dir, limits, expected_identity=None, profile_regist
         raise RuntimeError("Expected exactly one SCHEMA record in %s" % path)
     if endcell_records != 1:
         raise RuntimeError("Expected exactly one ENDCELL record in %s" % path)
+    return {
+        "path": path, "cell": cell, "schema": source_schema_version, "dbu": dbu, "bbox": source_bbox, "masters": masters,
+        "shapes": shapes, "instances": instances, "pins": pins, "connections": connections, "status": export_status,
+        "truncated": dump_truncated, "sources": source_views, "technology_library": technology_library,
+        "technology_layers": technology_layers, "via_definitions": via_definitions,
+    }
 
-    shapes = FlatShapes(shapes)
-    if hierarchy is not None:
-        sizes = dict((key, limits[key]) for key in ("shapes", "instances", "pins", "connections"))
-        levels = hierarchy.count_levels()
-        plan = plan_limits(levels, limits.get("depth", DEFAULT_MAX_DEPTH), sizes,
-                           dict((key, RAISED_LIMITS[key]) for key in limits.get("raise", ())))
-        expanded = hierarchy.expand(plan["depth"], plan["limits"])
-        shapes, instances, pins, connections = (expanded[key] for key in ("shapes", "instances", "pins", "connections"))
-        instances = [item for item in instances if item["bbox"] is not None]
-        omitted = plan["omitted"]
-        export_status = {
-            "shapesSeen": len(shapes) + (omitted["shapes"] if omitted and omitted["reason"] != "depth" else 0),
-            "shapesEmitted": len(shapes),
-            "truncated": bool(dump_truncated or expanded["full"] or (omitted and omitted["reason"] != "depth")),
-            "maxDepthReached": expanded["reached"],
-            "maxDepthRequested": plan["depth"],
-            "depthLimited": bool(omitted and omitted["fromLevel"] > plan["depth"]),
-            "levels": len(levels),
-        }
-        if omitted:
-            export_status["omitted"] = omitted
-            export_status["message"] = limit_text(plan)
-        if plan["changes"]:
-            export_status["limitsRaised"] = plan["changes"]
-            export_status["note"] = raised_text(plan["changes"])
-        if dump_truncated:
-            export_status["message"] = ("The dump stopped at %d records, so masters are missing. "
-                                        "Export again with a higher --record-limit." % limits["records"])
 
-    observed_lpp_counts = {}
-    for (layer, purpose), count in sorted(shapes.purposes().items()):
-        key = (layer, str(purpose or "drawing").strip().lower())
-        counts = observed_lpp_counts.setdefault(key, {"shapeCount": 0, "pinCount": 0})
-        counts["shapeCount"] += count
-    for pin in pins:
-        key = (pin["layer"], str(pin.get("purpose") or "pin").strip().lower())
-        counts = observed_lpp_counts.setdefault(key, {"shapeCount": 0, "pinCount": 0})
-        counts["pinCount"] += 1
-    observed_layer_names = set(layer for layer, _ in observed_lpp_counts)
-    layer_context = build_layer_context(
-        observed_layer_names, technology_library, cell["library"], profile_registry,
-        technology_layers, via_definitions
-    )
-    source_shape_count = len(shapes)
-    if export_status is None:
-        observed_depth = max(
-            [hierarchy_depth(shape.get("hierPath")) for shape in shapes.records]
-            + [hierarchy_depth(inst.get("hierPath")) for inst in instances]
-            + [0]
-        )
-        export_status = {
-            "shapesSeen": source_shape_count,
-            "shapesEmitted": source_shape_count,
-            "truncated": False,
-            "maxDepthReached": observed_depth,
-            "maxDepthRequested": None,
-            "depthLimited": None,
-            "pinsEmitted": len(pins),
-            "connectionsEmitted": len(connections),
-        }
-    export_status["truncated"] = bool(
-        export_status.get("truncated")
-        or export_status.get("shapesSeen", 0) > export_status.get("shapesEmitted", 0)
-    )
-    export_status["pinsEmitted"] = len(pins)
-    export_status["connectionsEmitted"] = len(connections)
+def role_table(layer_context):
+    """role_of(layer, purpose, type) -> fields every such shape gets, or None: not part of the picture. An answer
+    is given once and kept in `answers`, which says what a layout was drawn with."""
+    answers = {}
+
     # Carry LPP semantics on each shape so a dummy purpose cannot inherit the
     # visibility of real routing shapes sharing the same layer name.
     def role_of(layer, purpose, obj_type):
-        info = layer_class(layer, layer_context, purpose)
-        return dict((field, info.get(field)) for field in ("kind", "semantic", "routing", "defaultVisible")) if is_viewable_shape(
-            {"layer": layer, "purpose": purpose, "type": obj_type}) else None
+        key = (layer, purpose, obj_type)
+        if key not in answers:
+            info = layer_class(layer, layer_context, purpose)
+            answers[key] = dict((field, info.get(field)) for field in ("kind", "semantic", "routing", "defaultVisible")) if is_viewable_shape(
+                {"layer": layer, "purpose": purpose, "type": obj_type}) else None
+        return answers[key]
 
-    shapes.assign(role_of)
-    # Only an exact exported dbPin figure is admitted at an opaque device boundary.
-    # A shared net name or an overlapping bbox is insufficient evidence.
-    shapes.mark(set((pin["hierPath"], pin["layer"], tuple(tuple(point) for point in pin["points"]))
-                    for pin in pins if pin.get("points")))
-    drawn = shapes.summary()
-    export_status["routingShapesRetained"] = shapes.count(lambda shape: shape["routing"] is True)
-    export_status["viewableShapesRetained"] = len(shapes)
-    export_status["nonRoutingShapesFiltered"] = source_shape_count - len(shapes)
+    return role_of, answers
 
-    total_bbox = source_bbox
-    if drawn["box"]:
-        total_bbox = merge_bbox(total_bbox, {"min": drawn["box"][:2], "max": drawn["box"][2:]})
-    boxes = [inst["bbox"] for inst in instances]
-    if boxes:
-        total_bbox = merge_bbox(total_bbox, {
-            "min": [min(box["min"][0] for box in boxes), min(box["min"][1] for box in boxes)],
-            "max": [max(box["max"][0] for box in boxes), max(box["max"][1] for box in boxes)],
-        })
-    if total_bbox is None:
-        total_bbox = {"min": [0.0, 0.0], "max": [1.0, 1.0]}
 
-    device_scopes, device_metadata_complete = source_device_scopes(cell, instances, source_views)
-    device_metadata_complete = bool(source_schema_version >= 4 and device_metadata_complete
-                                    and not export_status.get("truncated") and not export_status.get("depthLimited"))
-    shape_paths = drawn["paths"]
-    retained_instances = []
-    redundant_connector_instances = 0
-    connector_layers = {}
-    for inst in instances:
-        master_cell = inst["master"]["cell"]
-        if master_cell not in connector_layers:
-            connector_layers[master_cell] = inferred_connector_layer(master_cell, layer_context)
-        if connector_layers[master_cell] and inst["hierPath"] in shape_paths:
-            redundant_connector_instances += 1
-            # A plain via or contact cell: its shapes stay, a record of its own says nothing more.
-            if device_scopes.get(inst["hierPath"], {}).get("kind") in ("module", "geometry"):
-                del device_scopes[inst["hierPath"]]
-            continue
-        retained_instances.append(inst)
-    instances = retained_instances
-    export_status["redundantConnectorInstancesFiltered"] = redundant_connector_instances
-    connector_counts = {}
-    for inst in instances:
-        if inst["hierPath"] in shape_paths:
-            continue
-        layer = connector_layers.get(inst["master"]["cell"])
-        if layer:
-            connector_counts[layer] = connector_counts.get(layer, 0) + 1
+def observed_purposes_of(purposes, pins):
+    """{(layer, purpose): {shapeCount, pinCount}} of the shapes ({(layer, purpose): number}) and pins as drawn."""
+    counts_of = {}
+    for (layer, purpose), count in sorted(purposes.items()):
+        key = (layer, str(purpose or "drawing").strip().lower())
+        counts_of.setdefault(key, {"shapeCount": 0, "pinCount": 0})["shapeCount"] += count
+    for pin in pins:
+        key = (pin["layer"], str(pin.get("purpose") or "pin").strip().lower())
+        counts_of.setdefault(key, {"shapeCount": 0, "pinCount": 0})["pinCount"] += 1
+    return counts_of
 
+
+def layer_tables(layer_context, observed_lpp_counts, layer_shape_counts, connector_counts, pins, export_status, source, schema):
+    """(layers, technology) of the layout JSON. `source`: technology_library, technology_layers, via_definitions."""
+    technology_library, technology_layers, via_definitions = source
     pin_layer_names = set([
         pin["layer"] for pin in pins
         if is_routing_layer(pin["layer"], layer_context, pin.get("purpose"))
     ])
     layer_names = complete_routing_layer_names(
-        set(drawn["layers"]) | set(connector_counts.keys()) | pin_layer_names,
+        set(layer_shape_counts) | set(connector_counts.keys()) | pin_layer_names,
         layer_context,
     )
-    layer_shape_counts = drawn["layers"]
     layers = []
     for index, name in enumerate(layer_names):
         observed_purposes = sorted(
@@ -1235,68 +1187,233 @@ def convert_tsv(path, output_dir, limits, expected_identity=None, profile_regist
             "layers": approximate_layers,
         })
 
+    technology = {
+        "library": technology_library,
+        "profile": layer_context["profile"],
+        "profileVersion": layer_context["profileVersion"],
+        "profileHash": layer_context["profileHash"],
+        "profileSource": layer_context["profileSource"],
+        "profileMatch": layer_context["profileMatch"],
+        "source": "oa" if technology_library else "inferred",
+        "unclassifiedLayers": unclassified_layers,
+        "unclassifiedLpps": unclassified_lpps,
+        "conductorStackAccuracy": conductor_accuracy,
+        "approximateConductorLayers": approximate_conductors,
+        "approximateLayers": approximate_layers,
+        "unresolvedStackLayers": unresolved_stack_layers,
+        "observedLpps": observed_lpps,
+        "viaDefinitions": via_definitions,
+        "layerDefinitions": technology_layers,
+        "diagnostics": profile_diagnostics,
+    }
+    technology.update(profile_stack_metadata(layer_context.get("selectedProfile")))
+    return layers, technology
+
+
+def finish_layout(cell, schema, export_status, **fields):
+    """The top-level fields of the layout JSON."""
+    cell = dict(cell)
     cell.update({
         "schemaVersion": 2,
-        "sourceSchemaVersion": source_schema_version,
-        "deviceScopes": device_scopes,
-        "deviceMetadataComplete": device_metadata_complete,
+        "sourceSchemaVersion": schema,
         "deviceBoundaryComplete": False,
-        "deviceBoundarySource": "oa-category-cdf-conservative" if source_schema_version >= 4 else "missing",
+        "deviceBoundarySource": "oa-category-cdf-conservative" if schema >= 4 else "missing",
         "generatedAt": datetime.datetime.utcnow().isoformat() + "Z",
-        "sourceTsv": os.path.basename(path),
+        "sourceTsv": "%s@%s@%s.tsv" % (cell["library"], cell["cell"], cell["view"]),
         "units": "um",
-        "technology": {
-            "library": technology_library,
-            "profile": layer_context["profile"],
-            "profileVersion": layer_context["profileVersion"],
-            "profileHash": layer_context["profileHash"],
-            "profileSource": layer_context["profileSource"],
-            "profileMatch": layer_context["profileMatch"],
-            "source": "oa" if technology_library else "inferred",
-            "unclassifiedLayers": unclassified_layers,
-            "unclassifiedLpps": unclassified_lpps,
-            "conductorStackAccuracy": conductor_accuracy,
-            "approximateConductorLayers": approximate_conductors,
-            "approximateLayers": approximate_layers,
-            "unresolvedStackLayers": unresolved_stack_layers,
-            "observedLpps": observed_lpps,
-            "viaDefinitions": via_definitions,
-            "layerDefinitions": technology_layers,
-            "diagnostics": profile_diagnostics,
-            **profile_stack_metadata(layer_context.get("selectedProfile")),
-        },
-        "bbox": total_bbox,
-        "sourceShapeCount": source_shape_count,
-        "shapeCount": len(shapes),
-        "instanceCount": len(instances),
-        "pinCount": len(pins),
-        "connectionCount": len(connections),
-        "maxShapeDepth": drawn["depth"],
-        "maxInstanceDepth": max([hierarchy_depth(inst.get("hierPath")) for inst in instances] or [0]),
-        "ownerCellCount": len(drawn["owners"]),
-        "layers": layers,
-        "instances": instances,
-        "pins": pins,
-        "connections": connections,
-        "sourceViews": sorted(
-            source_views or [{
-                "library": cell["library"],
-                "cell": cell["cell"],
-                "view": cell["view"],
-            }],
-            key=lambda item: (item["library"], item["cell"], item["view"]),
-        ),
         "exportStatus": export_status,
     })
+    cell.update(fields)
     if export_status.get("message"):
         # Shown in the status line of the viewer.
         cell["warnings"] = [{"code": "export-limit", "severity": "warning", "message": "VL3D-E4004: " + export_status["message"]}]
+    return cell
 
-    safe_name = "%s@%s@%s.json" % (cell["library"], cell["cell"], cell["view"])
-    output_path = os.path.join(output_dir, safe_name)
+
+def layout_name(cell):
+    return "%s@%s@%s.json" % (cell["library"], cell["cell"], cell["view"])
+
+
+def convert_design(design, assembly, limits, profile_registry):
+    """The layout of assembly.top: (top-level fields without shapes, instances and device scopes). The texts of
+    those are in the assembly afterwards."""
+    top = design.master(assembly.top)
+    cell = {"library": top.library, "cell": top.cell, "view": top.view, "dbuPerMicron": design.dbu}
+    levels = design.count_levels(assembly.top)
+    plan = plan_limits(levels, limits.get("depth", DEFAULT_MAX_DEPTH), dict((key, limits[key]) for key in ("shapes", "instances", "pins", "connections")),
+                       dict((key, RAISED_LIMITS[key]) for key in limits.get("raise", ())))
+    assembly.place(plan["depth"], plan["limits"])
+    pins = assembly.pins(plan["limits"]["pins"])
+    connections = assembly.connections(plan["limits"]["connections"])
+    observed = observed_purposes_of(assembly.purposes(), pins)
+    layer_context = build_layer_context(
+        set(layer for layer, _ in observed), design.technology_library, cell["library"], profile_registry,
+        design.technology_layers, design.via_definitions)
+    role_of, answers = role_table(layer_context)
+    connectors = {}
+
+    def connector_of(name):
+        if name not in connectors:
+            connectors[name] = inferred_connector_layer(name, layer_context)
+        return connectors[name]
+
+    # Equal when every question would be answered as last time: then no text has to be made again for it.
+    for drawing, _ in assembly._times():
+        for template, _, _ in drawing.items:
+            role_of(template["layer"], template["purpose"], template["type"])
+    assembly.render(role_of, connector_of, (answers, layer_context["contactLayer"], layer_context["viaLayers"]))
+    drawn = assembly.summary()
+    omitted = plan["omitted"]
+    seen = sum(assembly.purposes().values())
+    export_status = {
+        "shapesSeen": seen + (omitted["shapes"] if omitted and omitted["reason"] != "depth" else 0),
+        "shapesEmitted": min(seen, plan["limits"]["shapes"]),
+        "truncated": bool(design.truncated or assembly.full or (omitted and omitted["reason"] != "depth")),
+        "maxDepthReached": min(len(levels) - 1, plan["depth"]),
+        "maxDepthRequested": plan["depth"],
+        "depthLimited": bool(omitted and omitted["fromLevel"] > plan["depth"]),
+        "levels": len(levels),
+        "pinsEmitted": len(pins),
+        "connectionsEmitted": len(connections),
+        "routingShapesRetained": drawn["routing"],
+        "viewableShapesRetained": assembly.shape_count,
+        "nonRoutingShapesFiltered": seen - assembly.shape_count,
+        "redundantConnectorInstancesFiltered": assembly.filtered,
+    }
+    if omitted:
+        export_status["omitted"] = omitted
+        export_status["message"] = limit_text(plan)
+    if plan["changes"]:
+        export_status["limitsRaised"] = plan["changes"]
+        export_status["note"] = raised_text(plan["changes"])
+    if design.truncated:
+        export_status["message"] = ("The dump stopped at %d records, so masters are missing. "
+                                    "Export again with a higher --record-limit." % limits["records"])
+    layers, technology = layer_tables(
+        layer_context, observed, drawn["layers"], assembly.connectors, pins, export_status,
+        (design.technology_library, design.technology_layers, design.via_definitions), 5)
+    box = drawn["box"]
+    if top.box is not None:
+        own = [value / design.dbu for value in top.box]
+        box = own if box is None else [min(own[0], box[0]), min(own[1], box[1]), max(own[2], box[2]), max(own[3], box[3])]
+    box = box or [0.0, 0.0, 1.0, 1.0]
+    return finish_layout(
+        cell, 5, export_status, bbox={"min": box[:2], "max": box[2:]}, layers=layers, technology=technology,
+        deviceMetadataComplete=bool(assembly.device_metadata_complete() and not export_status["truncated"] and not export_status["depthLimited"]),
+        sourceShapeCount=seen, shapeCount=assembly.shape_count, instanceCount=assembly.instance_count, pinCount=len(pins),
+        connectionCount=len(connections), maxShapeDepth=drawn["shapeDepth"], maxInstanceDepth=drawn["instanceDepth"],
+        ownerCellCount=drawn["owners"], pins=pins, connections=connections, sourceViews=assembly.used_sources())
+
+
+def convert_flat(dump, limits, profile_registry):
+    """(top-level fields, FlatShapes) of a dump up to schema 4."""
+    cell, schema, instances, pins, connections = dump["cell"], dump["schema"], dump["instances"], dump["pins"], dump["connections"]
+    shapes = FlatShapes(dump["shapes"])
+    export_status = dump["status"]
+    observed = observed_purposes_of(shapes.purposes(), pins)
+    layer_context = build_layer_context(
+        set(layer for layer, _ in observed), dump["technology_library"], cell["library"], profile_registry,
+        dump["technology_layers"], dump["via_definitions"])
+    source_shape_count = len(shapes)
+    if export_status is None:
+        observed_depth = max(
+            [hierarchy_depth(shape.get("hierPath")) for shape in shapes.records]
+            + [hierarchy_depth(inst.get("hierPath")) for inst in instances]
+            + [0]
+        )
+        export_status = {
+            "shapesSeen": source_shape_count,
+            "shapesEmitted": source_shape_count,
+            "truncated": False,
+            "maxDepthReached": observed_depth,
+            "maxDepthRequested": None,
+            "depthLimited": None,
+        }
+    export_status["truncated"] = bool(
+        export_status.get("truncated")
+        or export_status.get("shapesSeen", 0) > export_status.get("shapesEmitted", 0)
+    )
+    export_status["pinsEmitted"] = len(pins)
+    export_status["connectionsEmitted"] = len(connections)
+    shapes.assign(role_table(layer_context)[0])
+    # Only an exact exported dbPin figure is admitted at an opaque device boundary.
+    # A shared net name or an overlapping bbox is insufficient evidence.
+    shapes.mark(set((pin["hierPath"], pin["layer"], tuple(tuple(point) for point in pin["points"]))
+                    for pin in pins if pin.get("points")))
+    drawn = shapes.summary()
+    export_status["routingShapesRetained"] = shapes.count(lambda shape: shape["routing"] is True)
+    export_status["viewableShapesRetained"] = len(shapes)
+    export_status["nonRoutingShapesFiltered"] = source_shape_count - len(shapes)
+
+    total_bbox = dump["bbox"]
+    if drawn["box"]:
+        total_bbox = merge_bbox(total_bbox, {"min": drawn["box"][:2], "max": drawn["box"][2:]})
+    boxes = [inst["bbox"] for inst in instances]
+    if boxes:
+        total_bbox = merge_bbox(total_bbox, {
+            "min": [min(box["min"][0] for box in boxes), min(box["min"][1] for box in boxes)],
+            "max": [max(box["max"][0] for box in boxes), max(box["max"][1] for box in boxes)],
+        })
+    if total_bbox is None:
+        total_bbox = {"min": [0.0, 0.0], "max": [1.0, 1.0]}
+
+    device_scopes, device_metadata_complete = source_device_scopes(cell, instances, dump["sources"])
+    device_metadata_complete = bool(schema >= 4 and device_metadata_complete
+                                    and not export_status.get("truncated") and not export_status.get("depthLimited"))
+    shape_paths = drawn["paths"]
+    retained_instances = []
+    redundant_connector_instances = 0
+    connector_layers = {}
+    for inst in instances:
+        master_cell = inst["master"]["cell"]
+        if master_cell not in connector_layers:
+            connector_layers[master_cell] = inferred_connector_layer(master_cell, layer_context)
+        if connector_layers[master_cell] and inst["hierPath"] in shape_paths:
+            redundant_connector_instances += 1
+            # A plain via or contact cell: its shapes stay, a record of its own says nothing more.
+            if device_scopes.get(inst["hierPath"], {}).get("kind") in ("module", "geometry"):
+                del device_scopes[inst["hierPath"]]
+            continue
+        retained_instances.append(inst)
+    instances = retained_instances
+    export_status["redundantConnectorInstancesFiltered"] = redundant_connector_instances
+    connector_counts = {}
+    for inst in instances:
+        if inst["hierPath"] in shape_paths:
+            continue
+        layer = connector_layers.get(inst["master"]["cell"])
+        if layer:
+            connector_counts[layer] = connector_counts.get(layer, 0) + 1
+
+    layers, technology = layer_tables(
+        layer_context, observed, drawn["layers"], connector_counts, pins, export_status,
+        (dump["technology_library"], dump["technology_layers"], dump["via_definitions"]), schema)
+    return finish_layout(
+        cell, schema, export_status, bbox=total_bbox, layers=layers, technology=technology, sourceTsv=os.path.basename(dump["path"]),
+        deviceScopes=device_scopes, deviceMetadataComplete=device_metadata_complete, sourceShapeCount=source_shape_count,
+        shapeCount=len(shapes), instanceCount=len(instances), pinCount=len(pins), connectionCount=len(connections),
+        maxShapeDepth=drawn["depth"], maxInstanceDepth=max([hierarchy_depth(inst.get("hierPath")) for inst in instances] or [0]),
+        ownerCellCount=len(drawn["owners"]), instances=instances, pins=pins, connections=connections,
+        sourceViews=sorted(
+            dump["sources"] or [{"library": cell["library"], "cell": cell["cell"], "view": cell["view"]}],
+            key=lambda item: (item["library"], item["cell"], item["view"]))), shapes
+
+
+def convert_tsv(path, output_dir, limits, expected_identity=None, profile_registry=None):
+    dump = read_dump(path, limits, expected_identity)
+    name = layout_name(dump["cell"])
+    output_path = os.path.join(output_dir, name)
     # A layout can be exported again: do not wait for the disk.
-    write_json_and_gzip(output_path, dict(cell, shapes=[]), durable=False, ready={"shapes": shapes.json_text()})
-    return cell, safe_name
+    if dump["masters"] is None:
+        cell, shapes = convert_flat(dump, limits, profile_registry)
+        write_json_and_gzip(output_path, dict(cell, shapes=[]), durable=False, ready={"shapes": shapes.json_text()})
+        return cell, name
+    design = Design()
+    design.merge(dump)
+    assembly = Assembly(design, "%s/%s/%s" % (dump["cell"]["library"], dump["cell"]["cell"], dump["cell"]["view"]))
+    cell = convert_design(design, assembly, limits, profile_registry)
+    write_pair(output_path, *assembly.files(cell))
+    return cell, name
 
 
 @contextlib.contextmanager
@@ -1336,6 +1453,50 @@ def optional_manifest_lock(path, timeout_seconds, enabled):
             yield
     else:
         yield
+
+
+MANIFEST_FIELDS = ("library", "cell", "view", "sourceSchemaVersion", "units", "technology", "shapeCount", "sourceShapeCount",
+                   "instanceCount", "pinCount", "connectionCount", "maxShapeDepth", "maxInstanceDepth", "ownerCellCount", "bbox",
+                   "sourceViews", "exportStatus")
+
+
+def manifest_entry(cell, name):
+    entry = dict((field, cell[field]) for field in MANIFEST_FIELDS)
+    entry.update(path="data/%s" % name, layerCount=len(cell["layers"]))
+    if cell.get("exportId"):
+        entry["exportId"] = cell["exportId"]
+    return entry
+
+
+def entry_notes(entry):
+    """What the user should know about an export."""
+    notes = [entry["exportStatus"][field] for field in ("note", "message") if entry["exportStatus"].get(field)]
+    if entry["technology"]["profile"] != "generic":
+        notes += ["warning VL3D-%s: %s: %s" % (item["code"], item["message"], ", ".join(item["layers"][:24]))
+                  for item in entry["technology"]["diagnostics"] if item.get("layers") and item["code"] in ("E5002", "E5003")]
+    return notes
+
+
+def update_manifest(path, entries, mode="merge", lock_timeout=DEFAULT_LOCK_TIMEOUT, lock=True):
+    """Lists `entries` in a manifest; "merge" keeps the other cells."""
+    cells = list(entries)
+    with optional_manifest_lock(path, lock_timeout, lock):
+        if mode == "merge" and os.path.isfile(path):
+            try:
+                with open(path, "r") as handle:
+                    previous = json.load(handle)
+                # An imported file of the same name is an entry of its own ("variant").
+                identity = lambda entry: (entry.get("library"), entry.get("cell"), entry.get("view"), entry.get("variant"))
+                merged = dict((identity(entry), entry) for entry in previous.get("cells", []))
+                merged.update((identity(entry), entry) for entry in cells)
+                cells = list(merged.values())
+            except (IOError, OSError, ValueError, TypeError, AttributeError):
+                raise RuntimeError("Cannot merge invalid manifest %s" % path)
+        write_json_and_gzip(path, {
+            "schemaVersion": 2,
+            "generatedAt": datetime.datetime.utcnow().isoformat() + "Z",
+            "cells": sorted(cells, key=lambda item: (item["library"], item["cell"], item["view"], item.get("variant") or "")),
+        })
 
 
 def run():
@@ -1434,61 +1595,22 @@ def run():
         cell, rel_name = convert_tsv(
             input_path, args.output_dir, limits, expected_identity, profile_registry
         )
-        for field in ("note", "message"):
-            if cell["exportStatus"].get(field):
-                print("%s/%s: %s" % (cell["library"], cell["cell"], cell["exportStatus"][field]))
-        if cell["technology"]["profile"] != "generic":
-            for item in cell["technology"]["diagnostics"]:
-                if item.get("layers") and item["code"] in ("E5002", "E5003"):
-                    print("%s/%s: warning VL3D-%s: %s: %s" % (cell["library"], cell["cell"], item["code"], item["message"],
-                                                              ", ".join(item["layers"][:24])))
-        cells.append({
-            "library": cell["library"],
-            "cell": cell["cell"],
-            "view": cell["view"],
-            "path": "data/%s" % rel_name,
-            "sourceSchemaVersion": cell["sourceSchemaVersion"],
-            "units": cell["units"],
-            "technology": cell["technology"],
-            "shapeCount": cell["shapeCount"],
-            "sourceShapeCount": cell["sourceShapeCount"],
-            "instanceCount": cell["instanceCount"],
-            "pinCount": cell["pinCount"],
-            "connectionCount": cell["connectionCount"],
-            "layerCount": len(cell["layers"]),
-            "maxShapeDepth": cell["maxShapeDepth"],
-            "maxInstanceDepth": cell["maxInstanceDepth"],
-            "ownerCellCount": cell["ownerCellCount"],
-            "bbox": cell["bbox"],
-            "sourceViews": cell["sourceViews"],
-            "exportStatus": cell["exportStatus"],
-        })
+        entry = manifest_entry(cell, rel_name)
+        for text in entry_notes(entry):
+            print("%s/%s: %s" % (cell["library"], cell["cell"], text))
+        cells.append(entry)
 
-    with optional_manifest_lock(
-            args.manifest, args.manifest_lock_timeout, not args.no_manifest_lock):
-        if args.manifest_mode == "merge" and os.path.isfile(args.manifest):
-            try:
-                with open(args.manifest, "r") as handle:
-                    previous = json.load(handle)
-                merged = {}
-                for entry in previous.get("cells", []):
-                    # An imported file of the same name is an entry of its own ("variant").
-                    key = (entry.get("library"), entry.get("cell"), entry.get("view"), entry.get("variant"))
-                    merged[key] = entry
-                for entry in cells:
-                    key = (entry.get("library"), entry.get("cell"), entry.get("view"), None)
-                    merged[key] = entry
-                cells = list(merged.values())
-            except (IOError, OSError, ValueError, TypeError):
-                raise RuntimeError("Cannot merge invalid manifest %s" % args.manifest)
-
-        manifest = {
-            "schemaVersion": 2,
-            "generatedAt": datetime.datetime.utcnow().isoformat() + "Z",
-            "cells": sorted(cells, key=lambda item: (item["library"], item["cell"], item["view"], item.get("variant") or "")),
-        }
-        write_json_and_gzip(args.manifest, manifest)
+    update_manifest(args.manifest, cells, args.manifest_mode, args.manifest_lock_timeout, not args.no_manifest_lock)
     print("Converted %d layout JSON file(s)" % len(input_names))
+
+
+def coded_text(error):
+    """The message of an error with its VL3D code in front."""
+    text = str(error)
+    if text.startswith("VL3D-E"):
+        return text
+    match = re.match(r"^(E[0-9]{4}) (.*)$", text, re.S)
+    return "VL3D-%s: %s" % match.groups() if match else "VL3D-E4002: %s" % text
 
 
 def main():
@@ -1497,9 +1619,7 @@ def main():
     try:
         run()
     except (ProfileError, RuntimeError, OSError) as error:
-        text = str(error)
-        match = re.match(r"^(E[0-9]{4}) (.*)$", text, re.S)
-        print("VL3D-%s: %s" % match.groups() if match else "VL3D-E4002: %s" % text, file=sys.stderr)
+        print(coded_text(error), file=sys.stderr)
         sys.exit(2)
 
 

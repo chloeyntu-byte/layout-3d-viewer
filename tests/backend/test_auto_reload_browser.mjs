@@ -137,6 +137,27 @@ try {
   assert.equal(await shapeCount(), 4, 'no reload during a drag');
   await page.mouse.up(); await page.waitForFunction(() => window.VL3D.layout.info().shapeCount === 5, undefined, { timeout: 60000 }); await idle();
 
+  // ---- an exporter that writes down what it changed: only that file is read ----
+  const exported = (exportId, x) => { const layout = layoutOf(2, true); layout.shapes[2] = { ...layout.shapes[2], bbox: { min: [x, 12], max: [x + 6, 16] } }; return { ...layout, exportId, shapeCount: 5 }; };
+  const loadCount = () => page.evaluate(() => window.probeLog.filter((entry) => entry[0] === 'reloaded').length);
+  const next = async (text) => { const count = await loadCount(); write(text); await page.waitForFunction((seen) => window.probeLog.filter((entry) => entry[0] === 'reloaded').length > seen, count, { timeout: 60000 }); await idle(); };
+  const written = () => page.evaluate(() => [window.__VL3D_PERF.load.reader, Boolean(window.__VL3D_PERF.load.written)]);
+  const ids = ['a', 'b', 'c'].map((letter) => letter.repeat(20));
+  await next(JSON.stringify(exported(ids[0], 7)));
+  assert.deepEqual(await written(), ['worker-delta', false]);
+  const target = exported(ids[1], 8);
+  writeFileSync(join(directory, 'data', 'top.delta.json'), JSON.stringify({ vl3dDelta: { schema: 'vl3d.layout-delta.v1', from: ids[0], to: ids[1], shapeCount: 5, runs: [[0, 0, 2], [3, 3, 2]], removed: [2], added: [2], keys: Object.keys(target), same: Object.keys(target).filter((name) => !['shapes', 'exportId'].includes(name)) }, exportId: ids[1], shapes: [target.shapes[2]] }));
+  await next(JSON.stringify(target));
+  assert.deepEqual(await written(), ['worker-delta', true]);
+  const { recentred: _, early: __, ...change } = await changeNow();
+  assert.deepEqual(change, { added: [2], removed: [2], idMap: [0, 1, -1, 3, 4], runs: [[0, 0, 2], [3, 3, 2]], parts: { stack: false, instances: false, pins: false, connections: false } });
+  const fresh = await browser.newPage({ viewport: { width: 800, height: 600 } });
+  await fresh.goto(page.url()); await fresh.waitForFunction(() => window.VL3D?.layout.info()?.shapeCount === 5, undefined, { timeout: 60000 });
+  assert.equal(await contentOf(page), await contentOf(fresh)); await fresh.close();
+  await next(JSON.stringify(exported(ids[2], 9))); // the list of changes is the one before
+  assert.deepEqual(await written(), ['worker-delta', false]);
+  assert.deepEqual((await changeNow()).added, [2]);
+
   // ---- ask, and off ----
   await page.evaluate(() => window.__VL3D_VIEW_OPTIONS.set('reload.auto', 'ask'));
   write(JSON.stringify(layoutOf(2, false))); await until('changed', 'ask');

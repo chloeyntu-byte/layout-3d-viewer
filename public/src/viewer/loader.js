@@ -107,7 +107,7 @@ export async function fetchLayout(entry, signal, former = null) {
   const requestedAt = performance.now();
   const url = new URL(`../${entry.path}`, SRC_URL);
   try {
-    const data = await readLayoutInWorker({ url: url.href }, signal, showReadProgress(`Reading ${entry.cell || entry.path}`), former);
+    const data = await readLayoutInWorker({ url: url.href, ...(former?.exportId ? { deltaUrl: new URL(`../../api/layouts/delta?${new URLSearchParams({ key: entryKey(entry), from: former.exportId })}`, SRC_URL).href } : {}) }, signal, showReadProgress(`Reading ${entry.cell || entry.path}`), former);
     lastFetchTiming = { readMs: performance.now() - requestedAt, reader: layoutDeltas.has(data) ? 'worker-delta' : 'worker', ...workerTiming };
     return data;
   } catch (error) {

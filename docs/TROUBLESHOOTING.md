@@ -318,11 +318,11 @@ Configuration priority is: command line -> `VL3D_*` environment -> user XDG conf
 - **Cause:** Library, cell, or view names contain unsupported characters.
 - **Recommended action:** Select an OA-valid identity and avoid passing filesystem paths as cell names.
 
-### VL3D-E3011 (E3011) - OA export is not run as root
+### VL3D-E3011 (E3011) - OA library needs an account other than root
 
 - **Severity:** error
-- **Cause:** The viewer or the export command runs as root, and Virtuoso is never started with root rights.
-- **Recommended action:** Start `vl3d web` as the owner of the library; or export with that account (tools/export_layouts.sh --data-dir DIR) and open the JSON file from DIR with Load, Local file path (docs/USAGE.md, "OA layouts as root").
+- **Cause:** Virtuoso is never started with root rights. A viewer that runs as root exports with the account that owns the library directory; here that is root too, or that account cannot read the VL3D installation. tools/export_layouts.sh does not run as root at all.
+- **Recommended action:** Give the library to an ordinary account (chown), or export with one that can read it: runuser -u OWNER -- tools/export_layouts.sh --data-dir DIR, then open the JSON file from DIR with Load, Local file path (docs/USAGE.md, "OA layouts as root"). Install VL3D where that account can read it.
 
 ## VL3D-E4xxx - Conversion
 

@@ -810,8 +810,6 @@ function sanitizeEffective(effective) {
   };
 }
 
-const runsAsRoot = () => process.getuid?.() === 0;
-
 export async function resolveConfiguration(cli, options = {}) {
   const env = options.env || process.env;
   const home = env.HOME || homedir();
@@ -1566,7 +1564,7 @@ async function main(argv = process.argv.slice(2)) {
       process.stdout.write('Starting VL3D native UI\n');
       return await launchNative(report, cli);
     }
-    let plan = buildStartPlan(report);
+    const plan = buildStartPlan(report);
     if (!report.ready.viewer) {
       const first = report.issues.find((issue) => issue.severity === 'error');
       throw Object.assign(new CliError(preflightText(report), (first?.code || 'E2020').replace(/^VL3D-/, '')), { explained: true });
@@ -1578,15 +1576,6 @@ async function main(argv = process.argv.slice(2)) {
       return 0;
     }
     if (cli.json) throw new CliError('Use --json together with --dry-run for start', 'E2015');
-    if (runsAsRoot() && report.internal.effective.enableOa) {
-      const refusal = new CliError('OA libraries are not opened in a viewer that runs as root', 'E3011');
-      if (report.internal.selected.enableOa.source !== 'automatic') throw refusal;
-      // Found, not asked for: everything else works as root.
-      report.internal.effective.enableOa = false;
-      plan = buildStartPlan(report);
-      const { error } = errorPayload(refusal, 'E3011');
-      process.stderr.write(`${error.code}: ${error.message}\n${error.remedy}\n`);
-    }
     if (cli.command === 'start') process.stdout.write('VL3D: `start` is deprecated; use `web`.\n');
     process.stdout.write(`Starting VL3D at ${plan.url}\n`);
     const child = spawn(plan.executable, plan.args, { cwd: report.internal.effective.root, env: plan.environment, stdio: 'inherit' });

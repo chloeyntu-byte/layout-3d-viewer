@@ -18,8 +18,8 @@ import { activateLayout, fetchLayout, layoutDeltas, prepareSelectedLayout } from
 import { beginLayoutLoad, exactCachedRecord, finishLayoutLoad, mergeManifestEntry, waitForImport } from './load-ui.js';
 import { compareLayouts, findSamePin, findSameShape, hiddenAfterReload, recentred, reloadStep, stateId } from './reload-state.js';
 
-const LOOK_MS = 1000;
-const LOOK_AGAIN_MS = 150;
+const LOOK_MS = 500;
+const LOOK_AGAIN_MS = 100;
 const watched = { key: '', known: '', failed: '', kind: '', loading: false };
 let mode = 'off';
 let timer = null;

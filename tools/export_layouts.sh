@@ -1,4 +1,11 @@
 #!/usr/bin/env bash
+# Exports OA layouts into the viewer's data directory. The first export starts Virtuoso and takes a while; it
+# then stays ready (tools/oa_session.py), and the next exports describe only the cellviews saved since.
+#   --session-minutes N   how long it stays ready without an export (default 10; it holds one license)
+#   --no-session          end Virtuoso with this export
+#   --watch               keep running, export whenever a cellview of the layout is saved
+#   --stop, --status      of the Virtuoso that is ready for this cds.lib
+#   --full                describe every cell again
 set -euo pipefail
 umask 077
 
@@ -43,6 +50,9 @@ if [[ "$RESOURCE_MODE" != low ]]; then
 fi
 LOG=""
 CONVERT=1
+SESSION_MINUTES="${VL3D_OA_SESSION_MINUTES:-10}"
+SESSION_ACTION=export
+SESSION_OPTIONS=()
 PYTHON_BIN="${VL3D_PYTHON_BIN:-}"
 
 if [[ ${EUID:-$(id -u)} -eq 0 ]]; then
@@ -135,6 +145,22 @@ while [[ $# -gt 0 ]]; do
       CONVERT=0
       shift
       ;;
+    --session-minutes)
+      SESSION_MINUTES="$2"
+      shift 2
+      ;;
+    --no-session)
+      SESSION_MINUTES=0
+      shift
+      ;;
+    --watch|--full)
+      SESSION_OPTIONS+=("$1")
+      shift
+      ;;
+    --stop|--status)
+      SESSION_ACTION="${1#--}"
+      shift
+      ;;
     *)
       echo "Unknown option: $1" >&2
       exit 2
@@ -145,9 +171,21 @@ done
 TS="$(date +%Y%m%d-%H%M%S)"
 # The manifest belongs to the data directory, wherever that is.
 MANIFEST="${MANIFEST:-$DATA_DIR/manifest.json}"
-RAW_DIR="${RAW_DIR:-$VL3D_STATE_ROOT/exports/raw-$TS}"
-LOG="${LOG:-$VL3D_STATE_ROOT/logs/virtuoso-export-$TS.log}"
-RUNTIME_DIR="${RUNTIME_DIR:-$RAW_DIR/runtime}"
+if [[ "$CONVERT" == 0 ]]; then
+  RAW_DIR="${RAW_DIR:-$VL3D_STATE_ROOT/exports/raw-$TS}"
+  SESSION_OPTIONS+=(--raw-only)
+fi
+
+if [[ -z "$PYTHON_BIN" ]]; then
+  PYTHON_BIN="$(command -v python3 || true)"
+fi
+if [[ -z "$PYTHON_BIN" || ! -x "$PYTHON_BIN" ]]; then
+  echo "Python 3 executable not found; set VL3D_PYTHON_BIN" >&2
+  exit 1
+fi
+if [[ "$SESSION_ACTION" != export ]]; then
+  exec "$PYTHON_BIN" "$ROOT/tools/oa_session.py" "$SESSION_ACTION" --cds-lib "$CDS_LIB" --cadence-env "$CADENCE_ENV"
+fi
 
 OA_NAME_RE='^[A-Za-z0-9_.$:+-]+$'
 if [[ -z "$LIB" || -z "$CELLS" ]]; then
@@ -190,15 +228,18 @@ for LIMIT_SPEC in \
   fi
 done
 
-for PATH_VALUE in "$RAW_DIR" "$RUNTIME_DIR" "$LOG" "$CDS_LIB"; do
+if [[ ! "$SESSION_MINUTES" =~ ^[0-9]+([.][0-9]+)?$ ]]; then
+  echo "--session-minutes must be a number of minutes" >&2
+  exit 2
+fi
+
+for PATH_VALUE in "$RAW_DIR" "$LOG" "$CDS_LIB"; do
   if [[ "$PATH_VALUE" == *$'\n'* || "$PATH_VALUE" == *$'\r'* ]]; then
     echo "A configured path contains a newline" >&2
     exit 2
   fi
 done
 
-mkdir -p "$RAW_DIR" "$RUNTIME_DIR" "$(dirname "$LOG")"
-chmod 700 "$RAW_DIR" "$RUNTIME_DIR" "$(dirname "$LOG")"
 if [[ "$CONVERT" == 1 ]]; then
   mkdir -p "$DATA_DIR" "$(dirname "$MANIFEST")"
   chmod 700 "$DATA_DIR" "$(dirname "$MANIFEST")"
@@ -212,62 +253,13 @@ if [[ ! -r "$CDS_LIB" ]]; then
   echo "cds.lib is not readable: $CDS_LIB" >&2
   exit 1
 fi
-printf 'INCLUDE %s\n' "$CDS_LIB" > "$RUNTIME_DIR/cds.lib"
 
-if [[ "$CONVERT" == 1 ]]; then
-  if [[ -z "$PYTHON_BIN" ]]; then
-    PYTHON_BIN="$(command -v python3 || true)"
-  fi
-  if [[ -z "$PYTHON_BIN" || ! -x "$PYTHON_BIN" ]]; then
-    echo "Python 3 executable not found; set VL3D_PYTHON_BIN" >&2
-    exit 1
-  fi
-  # A profile that cannot be used is found now, not after Virtuoso has run.
-  if ! PYTHONDONTWRITEBYTECODE=1 "$PYTHON_BIN" "$ROOT/tools/pdk_profile.py" --check; then
-    echo "Nothing was exported: correct the layer profile first (docs/LAYER_PROFILES.md)." >&2
-    exit 2
-  fi
-fi
-
-(
-  cd "$RUNTIME_DIR"
-  if [[ -n "$CADENCE_ENV" ]]; then
-    source "$CADENCE_ENV"
-  fi
-  if ! command -v virtuoso >/dev/null 2>&1; then
-    echo "virtuoso executable not found after loading the configured environment" >&2
-    exit 1
-  fi
-  export VL3D_LIB="$LIB"
-  export VL3D_CELLS="$CELLS"
-  export VL3D_VIEW="$VIEW"
-  export VL3D_OUT_DIR="$RAW_DIR"
-  export VL3D_RECORD_LIMIT="$RECORD_LIMIT"
-  virtuoso -nograph -nocdsinit -restore "$ROOT/tools/oa_dump.il" -log "$LOG"
-)
-
-if [[ "$CONVERT" == 1 ]]; then
-  RAISE="${RAISE#,}"
-  (
-    unset LD_LIBRARY_PATH LD_PRELOAD LD_AUDIT PYTHONHOME PYTHONPATH
-    "$PYTHON_BIN" "$ROOT/tools/convert_layout_tsv.py" \
-      --input-dir "$RAW_DIR" \
-      --output-dir "$DATA_DIR" \
-      --manifest "$MANIFEST" \
-      --manifest-mode "$MANIFEST_MODE" \
-      --max-depth "$MAX_DEPTH" \
-      --max-shapes "$SHAPE_LIMIT" \
-      --max-instances "$INSTANCE_LIMIT" \
-      --max-pins "$PIN_LIMIT" \
-      --max-connections "$CONNECTION_LIMIT" \
-      --max-records "$(( 10#$RECORD_LIMIT + 16 ))" \
-      --raise-limits "${RAISE%,}"
-  )
-fi
-
-echo "Raw TSV: $RAW_DIR"
-if [[ "$CONVERT" == 1 ]]; then
-  echo "JSON:    $DATA_DIR"
-  echo "Manifest: $MANIFEST"
-fi
-echo "Log:     $LOG"
+RAISE="${RAISE#,}"
+OPTIONS=(--lib "$LIB" --cells "$CELLS" --view "$VIEW" --cds-lib "$CDS_LIB" --cadence-env "$CADENCE_ENV" --minutes "$SESSION_MINUTES"
+  --data-dir "$DATA_DIR" --manifest "$MANIFEST" --manifest-mode "$MANIFEST_MODE" --max-depth "$MAX_DEPTH" --max-shapes "$SHAPE_LIMIT"
+  --max-instances "$INSTANCE_LIMIT" --max-pins "$PIN_LIMIT" --max-connections "$CONNECTION_LIMIT" --max-records "$RECORD_LIMIT"
+  --raise-limits "${RAISE%,}")
+[[ -z "$RAW_DIR" ]] || OPTIONS+=(--raw-dir "$RAW_DIR")
+[[ -z "$LOG" ]] || OPTIONS+=(--log "$LOG")
+# The option array may be empty, which older bash takes for an unset variable.
+exec "$PYTHON_BIN" "$ROOT/tools/oa_session.py" export "${OPTIONS[@]}" ${SESSION_OPTIONS[@]+"${SESSION_OPTIONS[@]}"}

@@ -1,27 +1,22 @@
-; Read-only Virtuoso OA layout dump for the 3D viewer (TSV v5).
-; Inputs are environment variables:
-;   VL3D_LIB, VL3D_CELLS, VL3D_VIEW, VL3D_OUT_DIR, VL3D_RECORD_LIMIT
+; Read-only Virtuoso OA layout dump for the 3D viewer (TSV v5). Only functions: loading this file does
+; nothing else. tools/oa_session.py calls vl3dExport() in a Virtuoso of its own, tools/vl3d_push.il in yours.
+;
 ; Every master cellview (also a parameterized variant, also the generated master of a native via) is
 ; written once, in its own coordinates, followed by the instances and vias placed in it. The converter
 ; (tools/convert_layout_tsv.py) puts the hierarchy together, applies the depth and shape limits and
-; knows what they leave out. A layout with a hundred thousand via cuts is a few thousand records here,
-; so the time in Virtuoso is mostly its start.
-; Records, tab-separated; coordinates are integers in database units, widths
-; and extensions too (or halves):
-;   MASTER id lib cell view            the records up to the next MASTER belong to it
+; knows what they leave out. A layout with a hundred thousand via cuts is a few thousand records here.
+; Cellviews the caller already has are only named (KNOWN): after an edit, one cell is written.
+;
+; Records, tab-separated; coordinates are integers in database units, widths and extensions too (or halves):
+;   MASTER id lib cell view kind bbox path    the records up to the next MASTER belong to it; kind is cell,
+;                                      variant (of a parameterized cell) or via; path is its file
+;   KNOWN  id lib cell view            a cell that is used but not described
 ;   SHAPE  type layer purpose width bbox points net label sourceType sourceWidth pathStyle beginStyle endStyle beginExt endExt
 ;   PIN    terminal pin direction net layer purpose bbox points
 ;   VIA    master x y orient net
 ;   INST   name master lib cell view x y orient mag bbox
 ;   TERM   parentNet childFormalNet terminal      of the INST before it
 ; SOURCE, TECHLAYER and VIADEF carry device categories, layer materials and via endpoints as in v4.
-
-procedure(vl3dEnv(name fallback)
-  let((value)
-    value = getShellEnvVar(name)
-    if(value == nil || value == "" then fallback else value)
-  )
-)
 
 ; A length or coordinate as an integer in database units.
 procedure(vl3dDbu(value)
@@ -220,32 +215,60 @@ procedure(vl3dEmitPins(out cv)
 )
 
 ; Number of a master in this dump. The first request puts it in the queue of masters to write.
-procedure(vl3dMasterId(cv)
+procedure(vl3dMasterId(cv kind)
   let((id)
     id = vl3dMasterIds[cv]
     unless(id
       vl3dMasterCount = vl3dMasterCount + 1
       id = vl3dMasterCount
       vl3dMasterIds[cv] = id
-      vl3dMasterQueue = tconc(vl3dMasterQueue cv)
+      vl3dMasterQueue = tconc(vl3dMasterQueue list(id cv kind))
     )
     id
   )
 )
 
+procedure(vl3dKey(libName cellName viewName)
+  strcat(libName "/" cellName "/" viewName)
+)
+
+; Number of the master of an instance. A cell the caller has is not even opened.
+procedure(vl3dInstanceMasterId(out inst)
+  let((key id master)
+    key = vl3dKey(vl3dSafe(inst~>libName "") vl3dSafe(inst~>cellName "") vl3dSafe(inst~>viewName ""))
+    id = vl3dKnown[key]
+    cond(
+      ((fixp(id) && id > 0) id)
+      ; `?known t` speaks of cells; a variant of a parameterized cell is always described.
+      ((id && !(vl3dKnownAll && inst~>master~>superMaster))
+        vl3dMasterCount = vl3dMasterCount + 1
+        vl3dKnown[key] = vl3dMasterCount
+        fprintf(out "KNOWN\t%d\t%s\t%s\t%s\n" vl3dMasterCount inst~>libName inst~>cellName inst~>viewName)
+        vl3dMasterCount)
+      ((master = inst~>master)
+        if(master~>superMaster then
+          vl3dMasterId(master "variant")
+        else
+          when(vl3dRefresh && !vl3dMasterIds[master] errset(dbRefreshCellView(master)))
+          vl3dMasterId(master "cell")
+        ))
+      (t 0)
+    )
+  )
+)
+
 procedure(vl3dEmitInstance(out inst)
-  prog((master xform)
+  prog((id xform)
+    id = vl3dInstanceMasterId(out inst)
     unless(vl3dReserveRecord() return(nil))
-    master = inst~>master
     xform = inst~>transform
     fprintf(out "INST\t%s\t%d\t%s\t%s\t%s\t%d\t%d\t%s\t%g\t%s\n"
-      vl3dTsvText(inst~>name "inst") if(master then vl3dMasterId(master) else 0)
-      vl3dTsvText(if(master then master~>libName else nil) "unknown")
-      vl3dTsvText(if(master then master~>cellName else nil) "unknown")
-      vl3dTsvText(if(master then master~>viewName else nil) "unknown")
+      vl3dTsvText(inst~>name "inst") id
+      vl3dTsvText(if(id > 0 then inst~>libName else nil) "unknown")
+      vl3dTsvText(if(id > 0 then inst~>cellName else nil) "unknown")
+      vl3dTsvText(if(id > 0 then inst~>viewName else nil) "unknown")
       vl3dDbu(caar(xform)) vl3dDbu(cadar(xform)) vl3dSafe(cadr(xform) "R0") float(vl3dSafe(caddr(xform) 1.0))
       vl3dBBoxString(inst~>bBox))
-    when(master vl3dEmitSource(out master))
     vl3dEmitConnections(out inst)
   )
 )
@@ -407,7 +430,7 @@ procedure(vl3dEmitSource(out cv)
         vl3dTsvText(libName "unknown") vl3dTsvText(cellName "unknown")
         vl3dTsvText(viewName "unknown")
         car(deviceInfo) cadr(deviceInfo) caddr(deviceInfo) cadddr(deviceInfo))
-      vl3dEmitViaDefinitions(out cv)
+      when(vl3dTechnology vl3dEmitViaDefinitions(out cv))
     )
   )
 )
@@ -422,18 +445,20 @@ procedure(vl3dEmitNativeVia(out via cv)
       error("VL3D native via in %s has no readable generated master geometry" cv~>cellName)
     )
     when(vl3dReserveRecord()
-      fprintf(out "VIA\t%d\t%d\t%d\t%s\t%s\n" vl3dMasterId(master)
+      fprintf(out "VIA\t%d\t%d\t%d\t%s\t%s\n" vl3dMasterId(master "via")
         vl3dDbu(car(via~>origin)) vl3dDbu(cadr(via~>origin)) vl3dSafe(via~>orient "R0")
         vl3dTsvText(if(via~>net then via~>net~>name else nil) ""))
     )
   )
 )
 
-procedure(vl3dEmitMaster(out cv id)
+procedure(vl3dEmitMaster(out cv id kind)
   prog(()
+    unless(kind == "via" vl3dEmitSource(out cv))
     unless(vl3dReserveRecord() return(nil))
-    fprintf(out "MASTER\t%d\t%s\t%s\t%s\n" id vl3dTsvText(cv~>libName "unknown")
-      vl3dTsvText(cv~>cellName "unknown") vl3dTsvText(cv~>viewName "unknown"))
+    fprintf(out "MASTER\t%d\t%s\t%s\t%s\t%s\t%s\t%s\n" id vl3dTsvText(cv~>libName "unknown")
+      vl3dTsvText(cv~>cellName "unknown") vl3dTsvText(cv~>viewName "unknown") kind vl3dBBoxString(cv~>bBox)
+      vl3dTsvText(if(kind == "via" then "" else cv~>fileName) ""))
     foreach(shape cv~>shapes
       when(vl3dStopWalk return(nil))
       vl3dEmitShape(out shape)
@@ -450,76 +475,73 @@ procedure(vl3dEmitMaster(out cv id)
   )
 )
 
-procedure(vl3dExportCell(libName cellName viewName outDir)
-  let((cv out path safeLib safeCell safeView)
-    unless(vl3dValidOaName(libName) && vl3dValidOaName(cellName) && vl3dValidOaName(viewName)
-      error("VL3D unsafe OA identity")
+; Writes the cellview `top` (lib cell view) to a file.
+;   ?roots     cellviews to describe, with everything below them that is not known; default: top
+;   ?known     cellviews the caller has already, as "lib/cell/view"; t: all but the roots
+;   ?refresh   t: read cellviews again that changed on disk since they were opened
+;   ?technology nil: leave out layer materials and via definitions
+; Returns the number of records.
+procedure(vl3dExport(top path @key (roots nil) (known nil) (refresh t) (technology t) (records 1000000))
+  let((cv out opened pending item)
+    foreach(id cons(top roots)
+      unless(vl3dValidOaName(car(id)) && vl3dValidOaName(cadr(id)) && vl3dValidOaName(caddr(id))
+        error("VL3D unsafe OA identity")
+      )
     )
-    safeLib = vl3dTsvText(libName "unknown")
-    safeCell = vl3dTsvText(cellName "unknown")
-    safeView = vl3dTsvText(viewName "unknown")
-    printf("VL3D exporting %s/%s/%s\n" libName cellName viewName)
-    cv = dbOpenCellViewByType(libName cellName viewName "" "r")
-    if(cv == nil then
-      error("VL3D could not open %s/%s/%s read-only" libName cellName viewName)
+    unless(boundp('vl3dDeviceCategories)
+      vl3dDeviceCategories = makeTable('vl3dDeviceCategories nil)
+      vl3dCategoryLibraries = nil
+      vl3dTextCache = makeTable('vl3dTextCache nil)
     )
-    path = strcat(outDir "/" safeLib "@" safeCell "@" safeView ".tsv")
-    out = outfile(path)
-    if(out == nil then
-      error("VL3D could not write %s" path)
-    )
-    vl3dDbuPerUu = float(vl3dSafe(cv~>DBUPerUU 1000))
+    vl3dRefresh = refresh
+    vl3dRecordLimit = records
     vl3dRecordCount = 0
     vl3dMasterCount = 0
     vl3dMasterIds = makeTable('vl3dMasterIds nil)
     vl3dMasterQueue = nil
+    vl3dKnownAll = (known == t)
+    vl3dKnown = makeTable('vl3dKnown if(vl3dKnownAll then -1 else nil))
+    unless(vl3dKnownAll foreach(key known vl3dKnown[key] = -1))
     vl3dSourceKeys = nil
     vl3dViaTechKeys = nil
     vl3dViaDefKeys = nil
-    vl3dCategoryLibraries = nil
-    vl3dDeviceCategories = makeTable('vl3dDeviceCategories nil)
     vl3dTruncated = nil
     vl3dStopWalk = nil
-    fprintf(out "# vl3d_layout_tsv_v5\n")
-    fprintf(out "SCHEMA\t5\n")
-    fprintf(out "CELL\t%s\t%s\t%s\t%L\t%s\n" safeLib safeCell safeView vl3dDbuPerUu vl3dBBoxString(cv~>bBox))
-    fprintf(out "TECH\t%s\n" vl3dTsvText(vl3dTechLibraryName(cv) ""))
-    vl3dEmitSource(out cv)
-    vl3dMasterId(cv)
-    ; Breadth first: a dump that hits its record limit has the upper levels.
-    let((pending id)
-      id = 0
-      pending = car(vl3dMasterQueue)
-      while(pending && !vl3dStopWalk
-        id = id + 1
-        vl3dEmitMaster(out car(pending) id)
-        pending = cdr(pending)
+    vl3dTechnology = technology
+    out = nil
+    foreach(id (roots || list(top))
+      cv = dbOpenCellViewByType(car(id) cadr(id) caddr(id) "" "r")
+      unless(cv
+        when(out close(out))
+        error("VL3D could not open %s/%s/%s read-only" car(id) cadr(id) caddr(id))
       )
+      opened = cons(cv opened)
+      when(refresh errset(dbRefreshCellView(cv)))
+      unless(out
+        out = outfile(path)
+        unless(out error("VL3D could not write %s" path))
+        vl3dDbuPerUu = float(vl3dSafe(cv~>DBUPerUU 1000))
+        fprintf(out "# vl3d_layout_tsv_v5\nSCHEMA\t5\n")
+        fprintf(out "CELL\t%s\t%s\t%s\t%L\t%s\n" car(top) cadr(top) caddr(top) vl3dDbuPerUu
+          if(roots then "" else vl3dBBoxString(cv~>bBox)))
+        fprintf(out "TECH\t%s\n" vl3dTsvText(vl3dTechLibraryName(cv) ""))
+      )
+      vl3dKnown[vl3dKey(car(id) cadr(id) caddr(id))] = nil
+      vl3dMasterId(cv "cell")
+    )
+    ; Breadth first: a dump that hits its record limit has the upper levels.
+    pending = car(vl3dMasterQueue)
+    while(pending && !vl3dStopWalk
+      item = car(pending)
+      vl3dEmitMaster(out cadr(item) car(item) caddr(item))
+      pending = cdr(pending)
     )
     fprintf(out "STATUS\t%L\t%L\t%L\n" vl3dTruncated vl3dMasterCount vl3dRecordCount)
-    fprintf(out "ENDCELL\t%s\t%s\t%s\t%L\n" safeLib safeCell safeView vl3dMasterCount)
+    fprintf(out "ENDCELL\t%s\t%s\t%s\t%L\n" car(top) cadr(top) caddr(top) vl3dMasterCount)
     close(out)
-    dbClose(cv)
-    printf("VL3D wrote %s: %L masters, %L records\n" path vl3dMasterCount vl3dRecordCount)
+    foreach(cv opened dbClose(cv))
+    vl3dMasterIds = nil
+    vl3dMasterQueue = nil
+    vl3dRecordCount
   )
-)
-
-procedure(vl3dMain()
-  let((libName viewName outDir)
-    libName = vl3dEnv("VL3D_LIB" "")
-    viewName = vl3dEnv("VL3D_VIEW" "layout")
-    outDir = vl3dEnv("VL3D_OUT_DIR" ".")
-    vl3dRecordLimit = atoi(vl3dEnv("VL3D_RECORD_LIMIT" "1000000"))
-    vl3dTextCache = makeTable('vl3dTextCache nil)
-    foreach(cellName parseString(vl3dEnv("VL3D_CELLS" "TOP") ",")
-      vl3dExportCell(libName cellName viewName outDir)
-    )
-    t
-  )
-)
-
-if(errset(vl3dMain() t) then
-  exit(0)
-else
-  exit(1)
 )

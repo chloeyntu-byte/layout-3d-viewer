@@ -5,7 +5,10 @@
 // When the page has a former reading of the file on screen it sends its fingerprints along, and gets only
 // what is new (layout-delta.js): only that is parsed, too.
 //
-// Request: { url | file, baseline?: prints of the former reading }
+// The exporter of OA layouts even writes down what it changed: with `deltaUrl` that is asked for first, and the
+// layout itself is not read at all (tools/oa_session.py, docs/LAYOUT_JSON.md).
+//
+// Request: { url | file, baseline?: prints of the former reading, deltaUrl? }
 // Messages to the page:
 //   { type: 'header', data, shapeCount, same }   the layout object with `shapes: null` (or the whole value
 //                                          when it is not an object with a shapes array); `same`: names of
@@ -94,9 +97,55 @@ function sendScanned(bytes, scan, baseline, timing) {
   self.postMessage({ type: 'prints', prints, timing }, [prints.first.buffer, prints.second.buffer]);
 }
 
+// Applies the changes an export wrote down; false when there are none that fit the former reading.
+async function sendWrittenDelta(request) {
+  const { baseline } = request;
+  let bytes;
+  const startedAt = performance.now();
+  try {
+    const response = await fetch(request.deltaUrl, { cache: 'no-store' });
+    if (response.status !== 200) return false;
+    bytes = new Uint8Array(await response.arrayBuffer());
+  } catch { return false; }
+  const readAt = performance.now();
+  const scan = scanLayout(bytes);
+  const part = scan?.parts.find(({ name }) => name === 'vl3dDelta');
+  if (!part) return false;
+  const text = (from, to) => new TextDecoder().decode(bytes.subarray(from, to));
+  const { schema, shapeCount, runs, removed, added, same, keys } = JSON.parse(text(part.from, part.to));
+  const kept = runs.reduce((sum, run) => sum + run[2], 0);
+  if (schema !== 'vl3d.layout-delta.v1' || kept + removed.length !== baseline.first.length || kept + added.length !== shapeCount || scan.shapes.count !== added.length) return false;
+  const idMap = new Int32Array(baseline.first.length).fill(-1);
+  const prints = { first: new Int32Array(shapeCount), second: new Int32Array(shapeCount), parts: {} };
+  for (const [from, to, count] of runs) {
+    for (let index = 0; index < count; index += 1) idMap[from + index] = to + index;
+    prints.first.set(baseline.first.subarray(from, from + count), to);
+    prints.second.set(baseline.second.subarray(from, from + count), to);
+  }
+  added.forEach((index, order) => { prints.first[index] = scan.shapes.first[order]; prints.second[index] = scan.shapes.second[order]; });
+  const parts = new Map(scan.parts.map((item) => [item.name, item]));
+  const data = {};
+  for (const name of keys) {
+    const item = name === 'shapes' ? null : parts.get(name);
+    if (!item && name !== 'shapes' && !same.includes(name)) return false;
+    data[name] = item ? JSON.parse(text(item.from, item.to)) : null;
+    if (name !== 'shapes') prints.parts[name] = item ? item.print : baseline.parts[name];
+  }
+  const items = added.length ? JSON.parse(`[${text(scan.shapes.from[0], scan.shapes.to[added.length - 1])}]`) : [];
+  const timing = { fetchMs: readAt - startedAt, scanMs: performance.now() - readAt, written: true };
+  self.postMessage({ type: 'header', data, shapeCount, same });
+  self.postMessage({ type: 'delta', idMap, added: Int32Array.from(added), removed: Int32Array.from(removed), items, ids: null }, [idMap.buffer]);
+  self.postMessage({ type: 'prints', prints, timing }, [prints.first.buffer, prints.second.buffer]);
+  return true;
+}
+
 self.onmessage = async (event) => {
   const request = event.data || {};
   try {
+    if (request.deltaUrl && request.baseline && await sendWrittenDelta(request)) {
+      self.postMessage({ type: 'done' });
+      return;
+    }
     const startedAt = performance.now();
     const bytes = await readSource(request);
     const readAt = performance.now();

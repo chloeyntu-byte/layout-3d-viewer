@@ -791,7 +791,7 @@ def profile_preferences(registry, selected_profile):
 
 def main(arguments):
     """Check profiles before anything slow starts. Exit status 0: usable, 2: not."""
-    files = [item for item in arguments if item != "--check"]
+    files = [item for item in arguments if item not in ("--check", "--quiet")]
     directories = []
     if not files:
         directories = [item for item in os.environ.get("VL3D_PDK_PROFILE_DIRS", "").split(os.pathsep) if item]
@@ -810,7 +810,7 @@ def main(arguments):
         problems.append(str(error))
     for problem in problems:
         print("VL3D-%s" % re.sub(r"^(E[0-9]{4}) ", r"\1: ", problem), file=sys.stderr)
-    if not problems and checked:
+    if not problems and checked and "--quiet" not in arguments:
         print("Profile %s is valid" % ", ".join(checked))
     return 2 if problems else 0
 

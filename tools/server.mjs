@@ -13,11 +13,13 @@ import {
   closeSync,
   constants,
   createReadStream,
+  existsSync,
   fsyncSync,
   lstatSync,
   mkdirSync,
   mkdtempSync,
   openSync,
+  readSync,
   readFileSync,
   readdirSync,
   realpathSync,
@@ -31,6 +33,7 @@ import { tmpdir } from 'node:os';
 import {
   basename,
   delimiter,
+  dirname,
   extname,
   isAbsolute,
   join,
@@ -72,7 +75,6 @@ import { USER_DATA_MAX_BYTES, UserDataStore } from './user_data.mjs';
 import { LayoutWatch, fileState, importStateFile, pathDigest } from './layout_watch.mjs';
 import { parseJsonBuffer, regularFileBuffer, runStageTask } from './layout_stage.mjs';
 
-const RAW_MAX_BYTES = 256 * 1024 * 1024;
 const JSON_MAX_BYTES = 384 * 1024 * 1024;
 const GZIP_MAX_BYTES = 128 * 1024 * 1024;
 const MANIFEST_MAX_BYTES = 4 * 1024 * 1024;
@@ -81,7 +83,6 @@ const ADOPT_MIN_BYTES = 1024 * 1024;
 const STREAM_REQUEST_MAX_BYTES = 128 * 1024;
 const LOCK_TIMEOUT_SECONDS = 60;
 const EXPORT_TIMEOUT_MS = 15 * 60 * 1000;
-const CONVERTER_TIMEOUT_MS = 5 * 60 * 1000;
 const PICKER_TIMEOUT_MS = 30 * 60 * 1000;
 const STREAM_TIMEOUT_MS = 15 * 60 * 1000;
 const CONTROL_LINE_MAX_BYTES = 1024;
@@ -171,12 +172,6 @@ if (opts.nativePrivate && (
 if (!opts.nativePrivate && (opts.authFd != null || opts.parentFd != null)) {
   throw new Error('--auth-fd and --parent-fd require --native-private');
 }
-if (opts.enableOa && typeof process.getuid === 'function' && process.getuid() === 0) {
-  const { error } = errorPayload(codedError(500, 'E3011', 'OA loading cannot be enabled in a viewer that runs as root'), 'E3011');
-  process.stderr.write(`${error.code}: ${error.message}\n${error.remedy}\n`);
-  process.exit(2);
-}
-
 const root = realpathSync(resolve(opts.root));
 const publicRoot = realpathSync(resolve(root, 'public'));
 const { config: startupConfig } = loadProjectConfig(root);
@@ -568,7 +563,7 @@ function accountForUid(uid) {
   try {
     for (const line of readFileSync('/etc/passwd', 'utf8').split(/\r?\n/)) {
       const fields = line.split(':');
-      if (Number(fields[2]) === uid) return { name: fields[0], home: fields[5] || tmpdir() };
+      if (Number(fields[2]) === uid) return { name: fields[0], gid: Number(fields[3]), home: fields[5] || tmpdir() };
     }
   } catch {
     // Minimal containers may not expose a conventional passwd file.
@@ -889,14 +884,6 @@ function classifyExporterError(error) {
   return codedError(code === 'E3007' ? 504 : 500, code, message, { phase: 'oa-export' });
 }
 
-function classifyConverterError(error) {
-  if (/^VL3D-E[1-9][0-9]{3}$/.test(String(error?.code || ''))) return error;
-  const message = error?.message || String(error);
-  const embedded = embeddedErrorCode(error);
-  const code = embedded || (/timed out|resource limit|too (?:large|many)/i.test(message) ? 'VL3D-E4004' : 'VL3D-E4002');
-  return codedError(/E4004$/.test(code) ? 413 : 500, code, message, { phase: 'conversion' });
-}
-
 const LOCK_HELPER = String.raw`
 import fcntl, os, stat, sys, time
 path = sys.argv[1]
@@ -968,18 +955,6 @@ async function withManifestLock(operation) {
   }
 }
 
-function validateRawDirectory(rawDirectory, expectedName) {
-  const metadata = lstatSync(rawDirectory);
-  if (metadata.isSymbolicLink() || !metadata.isDirectory()) {
-    throw new Error('Raw export path is not a real directory');
-  }
-  const names = readdirSync(rawDirectory).sort();
-  if (names.length !== 1 || names[0] !== expectedName) {
-    throw new Error(`OA exporter must produce exactly ${expectedName}`);
-  }
-  regularFileBuffer(join(rawDirectory, expectedName), RAW_MAX_BYTES, 'OA TSV');
-}
-
 function exactIdentity(value, expected) {
   return value?.library === expected.library
     && value?.cell === expected.cell
@@ -992,43 +967,9 @@ function layoutFileName(identity, extension = '.json') {
 
 const discardStage = (stage) => { for (const [temporary] of stage?.files || []) { try { unlinkSync(temporary); } catch { /* published or gone */ } } };
 
-async function validateStage(stageDirectory, expected, limits) {
-  const stageMetadata = lstatSync(stageDirectory);
-  if (stageMetadata.isSymbolicLink() || !stageMetadata.isDirectory()) {
-    throw new Error('Converter staging is not a real directory');
-  }
-  const safeName = layoutFileName(expected);
-  const expectedNames = [safeName, `${safeName}.gz`, 'manifest.json', 'manifest.json.gz'].sort();
-  const actualNames = readdirSync(stageDirectory).sort();
-  if (JSON.stringify(actualNames) !== JSON.stringify(expectedNames)) {
-    throw new Error(`Converter staging contains unexpected files: ${actualNames.join(', ')}`);
-  }
-  const manifestBuffer = regularFileBuffer(join(stageDirectory, 'manifest.json'), MANIFEST_MAX_BYTES, 'staged manifest');
-  const manifestGzipBuffer = regularFileBuffer(
-    join(stageDirectory, 'manifest.json.gz'), MANIFEST_MAX_BYTES, 'staged manifest gzip',
-  );
-  if (!gunzipSync(manifestGzipBuffer, { maxOutputLength: MANIFEST_MAX_BYTES }).equals(manifestBuffer)) {
-    throw new Error('Staged gzip sidecar does not match its JSON file');
-  }
-  const manifest = parseJsonBuffer(manifestBuffer, 'staged manifest');
-  const { layout, files } = await runStageTask('check', {
-    json: join(stageDirectory, safeName), gzip: join(stageDirectory, `${safeName}.gz`),
-    maxJsonBytes: JSON_MAX_BYTES, maxGzipBytes: GZIP_MAX_BYTES, directory: dataRoot,
-  });
-  try {
-    return { entry: checkedStageEntry(layout, manifest, expected, safeName, limits), safeName, files };
-  } catch (error) {
-    discardStage({ files });
-    throw error;
-  }
-}
-
-function checkedStageEntry(layout, manifest, expected, safeName, limits) {
-  if (!exactIdentity(layout, expected)) throw new Error('Layout JSON identity mismatch');
-  if (layout.sourceTsv !== layoutFileName(expected, '.tsv')) {
-    throw new Error('Layout JSON source TSV mismatch');
-  }
-  if (!Array.isArray(layout.sourceViews)) throw new Error('Layout JSON sourceViews must be an array');
+function checkedStageEntry(entry, expected, safeName, limits) {
+  if (!exactIdentity(entry, expected) || entry.path !== `data/${safeName}`) throw new Error('Layout identity mismatch');
+  if (!Array.isArray(entry.sourceViews)) throw new Error('Layout sourceViews must be an array');
   const highest = (name) => (limits.raisable?.includes(name) ? Math.max(limits[name], OA_RESOURCE_PRESETS.large[name]) : limits[name]);
   const countChecks = [
     ['shapeCount', highest('shapeLimit')],
@@ -1037,31 +978,23 @@ function checkedStageEntry(layout, manifest, expected, safeName, limits) {
     ['connectionCount', highest('connectionLimit')],
   ];
   for (const [countName, limit] of countChecks) {
-    if (layout[countName] > limit) throw new Error(`Layout JSON ${countName} is invalid`);
+    if (!Number.isInteger(entry[countName]) || entry[countName] > limit) throw new Error(`Layout ${countName} is invalid`);
   }
-  if (!layout.sourceViews.length || !layout.sourceViews.every((source) => (
+  if (!entry.sourceViews.length || !entry.sourceViews.every((source) => (
     source && [source.library, source.cell, source.view].every(validOaName)
-  ))) throw new Error('Layout JSON has unsafe source views');
-  if (!layout.sourceViews.some((source) => exactIdentity(source, expected))) {
-    throw new Error('Layout JSON omits the requested OA source');
+  ))) throw new Error('Layout has unsafe source views');
+  if (!entry.sourceViews.some((source) => exactIdentity(source, expected))) {
+    throw new Error('Layout omits the requested OA source');
   }
-  if (!manifest || manifest.schemaVersion !== 2 || !Array.isArray(manifest.cells)
-      || manifest.cells.length !== 1) {
-    throw new Error('Staged manifest must contain exactly one schema-v2 cell');
-  }
-  const entry = manifest.cells[0];
-  if (!exactIdentity(entry, expected) || entry.path !== `data/${safeName}`) {
-    throw new Error('Staged manifest identity or path mismatch');
-  }
-  for (const [countName] of countChecks) {
-    if (entry[countName] !== layout[countName]) throw new Error(`Manifest ${countName} mismatch`);
-  }
-  return entry;
 }
+
+const deltaName = (safeName) => safeName.replace(/\.json$/, '.delta.json');
 
 // Puts the checked files of a stage in place; the JSON last, so a reader never sees a new JSON with an old sidecar.
 function publishLayoutPair(safeName, stage) {
-  for (const [temporary, suffix] of [...stage.files].reverse()) renameSync(temporary, join(dataRoot, `${safeName}${suffix}`));
+  if (!stage.files.length) return;
+  if (!stage.files.some(([, suffix]) => suffix === '.delta')) rmSync(join(dataRoot, deltaName(safeName)), { force: true });
+  for (const [temporary, suffix] of [...stage.files].reverse()) renameSync(temporary, join(dataRoot, suffix === '.delta' ? deltaName(safeName) : `${safeName}${suffix}`));
 }
 
 function strictPublicManifest() {
@@ -1076,7 +1009,7 @@ function strictPublicManifest() {
 // Files a stage left behind when the server was stopped in the middle of it.
 function removeAbandonedStages() {
   for (const name of readdirSync(dataRoot)) {
-    if (!/^\.layout(?:\.gz)?\.tmp-[a-f0-9]{24}$/.test(name)) continue;
+    if (!/^\.layout(?:\.gz|\.delta)?\.tmp-[a-f0-9]{24}$/.test(name)) continue;
     try { if (Date.now() - statSync(join(dataRoot, name)).mtimeMs > 60 * 60 * 1000) unlinkSync(join(dataRoot, name)); } catch { /* gone */ }
   }
 }
@@ -1101,6 +1034,7 @@ function mergeAndPublish(catalog, expected, stage) {
     catalog.exportPolicy || exportPolicy,
     catalog.pdkProfiles,
   );
+  if (stage.readAt) entry.source.readAt = stage.readAt;
   const manifest = strictPublicManifest();
   const key = layoutKey(expected.library, expected.cell, expected.view);
   manifest.cells = manifest.cells.filter((candidate) => entryKey(candidate) !== key);
@@ -1463,9 +1397,9 @@ function streamChildOwner(source) {
   if (typeof process.getuid !== 'function' || process.getuid() !== 0 || source.metadata.uid <= 0) {
     const uid = typeof process.getuid === 'function' ? process.getuid() : source.metadata.uid;
     const gid = typeof process.getgid === 'function' ? process.getgid() : source.metadata.gid;
-    return { uid, gid, ...accountForUid(uid) };
+    return { ...accountForUid(uid), uid, gid };
   }
-  return { uid: source.metadata.uid, gid: source.metadata.gid, ...accountForUid(source.metadata.uid) };
+  return { ...accountForUid(source.metadata.uid), uid: source.metadata.uid, gid: source.metadata.gid };
 }
 
 function annotationSourceRecord(path) {
@@ -1784,21 +1718,16 @@ function cancelOperation(operation) {
   return true;
 }
 
-function selectExportOwner(catalog, layout) {
-  const libraryPath = catalog.libraries.get(layout.library);
-  const libraryOwner = statSync(libraryPath);
-  const effectiveOwner = typeof process.getuid === 'function' && process.getuid() > 0
-    ? { uid: process.getuid(), gid: process.getgid() }
-    : null;
-  const fallbackOwners = [catalog.cadenceEnv, catalog.cdsLib, ...catalog.libraries.values(), root]
-    .filter(Boolean)
-    .flatMap((candidate) => {
-      try { return [statSync(candidate)]; } catch { return []; }
-    });
-  const owner = [effectiveOwner, libraryOwner, ...fallbackOwners]
-    .find((candidate) => candidate?.uid > 0);
-  if (!owner) throw codedError(500, 'E3003', 'Refusing to run the OA exporter as root; no non-root owner was found');
-  return { uid: owner.uid, gid: owner.gid };
+// Who opens an OA library: the account the server runs as or, when that is root, the owner of the library
+// directory. Neither Virtuoso nor a site script is ever run as root, and no other file decides who that is.
+function libraryAccount(libraryPath) {
+  const uid = typeof process.getuid === 'function' ? process.getuid() : 0;
+  if (uid > 0) return { ...accountForUid(uid), uid, gid: process.getgid() };
+  const metadata = statSync(libraryPath);
+  const directory = metadata.isDirectory() ? metadata : statSync(dirname(libraryPath));
+  if (!(directory.uid > 0)) throw codedError(403, 'E3011', `${libraryPath} belongs to root`);
+  // Its own group; the group of the directory may be one it is not in.
+  return { gid: directory.uid, ...accountForUid(directory.uid), uid: directory.uid };
 }
 
 function sealTemporaryRoot(temporaryRoot) {
@@ -1808,55 +1737,6 @@ function sealTemporaryRoot(temporaryRoot) {
   } else {
     chmodSync(temporaryRoot, 0o700);
   }
-}
-
-function sealRootStage(stageDirectory) {
-  if (typeof process.getuid !== 'function' || process.getuid() !== 0) return;
-  function seal(path) {
-    const metadata = lstatSync(path);
-    if (metadata.isSymbolicLink()) throw new Error('Converter staging contains a symbolic link');
-    if (metadata.isDirectory()) {
-      for (const name of readdirSync(path)) seal(join(path, name));
-      chownSync(path, 0, 0);
-      chmodSync(path, 0o500);
-      return;
-    }
-    if (!metadata.isFile()) throw new Error('Converter staging contains a non-regular file');
-    chownSync(path, 0, 0);
-    chmodSync(path, 0o400);
-  }
-  seal(stageDirectory);
-}
-
-function createSessionCdsLib(temporaryRoot, catalog, owner) {
-  if (!catalog.sessionScoped || (!catalog.needsOverlay && catalog.cdsLib)) return catalog.cdsLib;
-  const selected = catalog.selectedLibrary;
-  if (!selected || !validOaName(selected.name)) throw codedError(400, 'E3010', 'Session library identity is invalid');
-  for (const [label, value] of [['cds.lib', catalog.cdsLib], ['library path', selected.path]]) {
-    if (value && /[\0\r\n#;]/.test(value)) throw codedError(400, 'E2010', `${label} contains unsupported cds.lib characters`);
-  }
-  const path = join(temporaryRoot, 'session-cds.lib');
-  const lines = [];
-  if (catalog.cdsLib) lines.push(`INCLUDE ${catalog.cdsLib}`);
-  lines.push(`DEFINE ${selected.name} ${selected.path}`);
-  const buffer = Buffer.from(`${lines.join('\n')}\n`);
-  const descriptor = openSync(path, constants.O_CREAT | constants.O_EXCL | constants.O_WRONLY, 0o600);
-  try {
-    writeSync(descriptor, buffer);
-    fsyncSync(descriptor);
-  } finally {
-    closeSync(descriptor);
-  }
-  if (typeof process.getuid === 'function' && process.getuid() === 0) chownSync(path, owner.uid, owner.gid);
-  return path;
-}
-
-function createEnvironmentDump(temporaryRoot, owner) {
-  const path = join(temporaryRoot, 'cadence-environment.bin');
-  const descriptor = openSync(path, constants.O_CREAT | constants.O_EXCL | constants.O_WRONLY, 0o600);
-  closeSync(descriptor);
-  if (typeof process.getuid === 'function' && process.getuid() === 0) chownSync(path, owner.uid, owner.gid);
-  return path;
 }
 
 function parseEnvironmentBuffer(buffer) {
@@ -1872,25 +1752,25 @@ function parseEnvironmentBuffer(buffer) {
   return environment;
 }
 
-function parseEnvironmentDump(path) {
-  return parseEnvironmentBuffer(regularFileBuffer(
-    path, 1024 * 1024, 'Cadence environment dump',
-  ));
-}
-
-async function captureCadenceEnvironment(cadenceEnv) {
+// The variables a site script sets. As root it runs with the account of the library it is needed for.
+async function captureCadenceEnvironment(cadenceEnv, account = null) {
   if (!cadenceEnv) return process.env;
+  if (!account && process.getuid?.() === 0) {
+    const script = statSync(cadenceEnv);
+    if (!(script.uid > 0)) return process.env;
+    account = { gid: script.uid, ...accountForUid(script.uid), uid: script.uid };
+  }
   const metadata = statSync(cadenceEnv);
-  const cacheKey = `${cadenceEnv}:${metadata.dev}:${metadata.ino}:${metadata.size}:${metadata.mtimeMs}`;
+  const cacheKey = `${account?.uid ?? ''}:${cadenceEnv}:${metadata.dev}:${metadata.ino}:${metadata.size}:${metadata.mtimeMs}`;
   if (cadenceEnvironmentCache.has(cacheKey)) return cadenceEnvironmentCache.get(cacheKey);
-  const uid = typeof process.getuid === 'function' ? process.getuid() : metadata.uid;
-  const account = accountForUid(uid);
+  account ||= accountForUid(typeof process.getuid === 'function' ? process.getuid() : metadata.uid);
   const output = await runBuffered('/bin/bash', [
     '--noprofile', '--norc', '-c',
     'set -e; source "$1" >/dev/null 2>&1; /usr/bin/env -0',
     'vl3d-load-environment', cadenceEnv,
   ], {
-    cwd: root,
+    cwd: '/',
+    ...childIdentity(account),
     env: cleanEnvironment(account, true),
   }, 30 * 1000);
   const environment = parseEnvironmentBuffer(Buffer.from(output, 'utf8'));
@@ -1932,146 +1812,110 @@ function validateSessionLayoutSource(catalog, layout) {
 
 const RAISE_NAMES = Object.freeze({ maxDepth: 'depth', shapeLimit: 'shapes', instanceLimit: 'instances', pinLimit: 'pins', connectionLimit: 'connections' });
 
-// A profile that cannot be used is found before Virtuoso is started, not after.
-async function checkPdkProfiles(pdkProfiles, account, identityOptions) {
-  if (!pdkProfiles?.profile && !pdkProfiles?.directories?.length) return;
-  try {
-    await runBuffered(pythonExecutable, [join(root, 'tools', 'pdk_profile.py'), '--check'], {
-      cwd: root, ...identityOptions,
+// Sessions of tools/oa_session.py this server has used: they are told to end with it.
+const oaSessions = new Map();
+const OA_SESSION_MINUTES = (() => {
+  const minutes = Number(process.env.VL3D_OA_SESSION_MINUTES || startupConfig.oaSessionMinutes || 10);
+  return Number.isFinite(minutes) && minutes >= 0 ? minutes : 10;
+})();
+let oaReadyUntil = 0;
+
+function sessionCommand(catalog, account) {
+  const define = catalog.sessionScoped && (catalog.needsOverlay || !catalog.cdsLib) ? catalog.selectedLibrary : null;
+  if (define && !validOaName(define.name)) throw codedError(400, 'E3010', 'Session library identity is invalid');
+  const common = ['--cds-lib', catalog.cdsLib || '', '--define', define ? `${define.name}=${define.path}` : '', '--cadence-env', catalog.cadenceEnv || ''];
+  // Homes may be closed to root (NFS), so what is exchanged with another account lies on this machine.
+  const state = process.getuid?.() === 0 ? join('/var/tmp', `vl3d-${account.uid}`) : stateRoot;
+  return {
+    common,
+    options: {
+      cwd: '/',
+      ...childIdentity(account),
       env: {
-        ...cleanEnvironment(account, false),
-        ...(pdkProfiles.profile ? { VL3D_PDK_PROFILE: pdkProfiles.profile } : {}),
-        VL3D_PDK_PROFILE_DIRS: (pdkProfiles.directories || []).join(delimiter),
+        ...cleanEnvironment(account, true),
+        PYTHONDONTWRITEBYTECODE: '1',
+        // Its files belong to the account that runs it: beside ours, or in a directory of that account.
+        VL3D_STATE_DIR: state,
+        ...(catalog.pdkProfiles?.profile ? { VL3D_PDK_PROFILE: catalog.pdkProfiles.profile } : {}),
+        VL3D_PDK_PROFILE_DIRS: (catalog.pdkProfiles?.directories || []).join(delimiter),
       },
-    }, CONVERTER_TIMEOUT_MS);
-  } catch (error) {
-    throw codedError(400, embeddedErrorCode(error) || 'E5005', String(error.message || error).replace(/^Child process failed \([^)]*\): (VL3D-E\d{4}: )?/, ''), { phase: 'layer-profile' });
-  }
+    },
+    stage: join(state, 'oa-stage',
+      createHash('sha256').update([dataRoot, ...common].join('\0')).digest('hex').slice(0, 12)),
+  };
 }
 
 async function exportOaLayout(catalog, layout) {
   validateSessionLayoutSource(catalog, layout);
-  const owner = selectExportOwner(catalog, layout);
-  const account = accountForUid(owner.uid);
-  const temporaryRoot = mkdtempSync(join(tmpdir(), 'vl3d-oa-'));
-  const rawDirectory = join(temporaryRoot, 'raw');
-  const stageDirectory = join(temporaryRoot, 'stage');
-  const runtimeDirectory = join(temporaryRoot, 'runtime');
-  const logPath = join(temporaryRoot, 'virtuoso.log');
-  for (const directory of [rawDirectory, stageDirectory, runtimeDirectory]) {
-    mkdirSync(directory, { mode: 0o700 });
-  }
-  if (typeof process.getuid === 'function' && process.getuid() === 0) {
-    for (const path of [temporaryRoot, rawDirectory, stageDirectory, runtimeDirectory]) {
-      chownSync(path, owner.uid, owner.gid);
-    }
-  }
+  const account = libraryAccount(catalog.libraries.get(layout.library));
+  const { common, options, stage } = sessionCommand(catalog, account);
   const identity = { library: layout.library, cell: layout.cell, view: layout.view };
-  const tsvName = layoutFileName(layout, '.tsv');
-  const identityOptions = childIdentity(owner);
+  const policy = catalog.exportPolicy;
+  const startedAt = Date.now();
+  let answer;
   try {
-    await checkPdkProfiles(catalog.pdkProfiles, account, identityOptions);
-    const effectiveCdsLib = createSessionCdsLib(temporaryRoot, catalog, owner);
-    const environmentDump = catalog.sessionScoped ? createEnvironmentDump(temporaryRoot, owner) : null;
-    const exporterArgs = [
-      join(root, 'tools', 'export_layouts.sh'),
-      '--lib', layout.library,
-      '--cells', layout.cell,
-      '--view', layout.view,
-      '--max-depth', String(catalog.exportPolicy.maxDepth),
-      '--shape-limit', String(catalog.exportPolicy.shapeLimit),
-      '--instance-limit', String(catalog.exportPolicy.instanceLimit),
-      '--pin-limit', String(catalog.exportPolicy.pinLimit),
-      '--connection-limit', String(catalog.exportPolicy.connectionLimit),
-      '--record-limit', String(catalog.exportPolicy.recordLimit),
-      '--cadence-env', catalog.sessionScoped ? '/dev/null' : catalog.cadenceEnv,
-      '--cds-lib', effectiveCdsLib,
-      '--raw-dir', rawDirectory,
-      '--runtime-dir', runtimeDirectory,
-      '--log', logPath,
-      '--raw-only',
-    ];
-    const commandArgs = catalog.sessionScoped
-      ? [
-        '--noprofile', '--norc', '-c',
-        'set -e; source "$1" >/dev/null; /usr/bin/env -0 > "$2"; shift 2; source "$@"',
-        'vl3d-cadence-env', catalog.cadenceEnv, environmentDump, ...exporterArgs,
-      ]
-      : exporterArgs;
-    try {
-      await runBuffered('/bin/bash', commandArgs, {
-        cwd: root,
-        ...identityOptions,
-        env: cleanEnvironment(account, true),
-      }, EXPORT_TIMEOUT_MS);
-    } catch (error) {
-      throw classifyExporterError(error);
+    const output = await runBuffered(pythonExecutable, [join(root, 'tools', 'oa_session.py'), 'export', ...common, '--json',
+      '--minutes', String(OA_SESSION_MINUTES), '--lib', layout.library, '--cells', layout.cell, '--view', layout.view, '--data-dir', stage,
+      '--max-depth', String(policy.maxDepth), '--max-shapes', String(policy.shapeLimit), '--max-instances', String(policy.instanceLimit),
+      '--max-pins', String(policy.pinLimit), '--max-connections', String(policy.connectionLimit), '--max-records', String(policy.recordLimit),
+      '--raise-limits', (policy.raisable || []).map((name) => RAISE_NAMES[name]).filter(Boolean).join(',')], options, EXPORT_TIMEOUT_MS);
+    answer = JSON.parse(output.split('\n').find((line) => line.startsWith('{')));
+  } catch (error) {
+    const line = String(error?.message || '').split('\n').map((text) => text.replace(/^Child process failed \([^)]*\): /, '')).find((text) => text.startsWith('{"error"'));
+    const text = line ? JSON.parse(line).error : String(error?.message || error).replace(/^Child process failed \([^)]*\): /, '');
+    if (process.getuid?.() === 0 && /can't open file|Permission denied/.test(text)) {
+      throw codedError(403, 'E3011', `${account.name}, the owner of the library, cannot run ${join(root, 'tools', 'oa_session.py')}: ${text.split('\n').pop()}`, { phase: 'oa-export' });
     }
-    if (catalog.sessionScoped) {
-      const cadenceEnvironment = parseEnvironmentDump(environmentDump);
-      const dependencyLibraries = catalog.cdsLib
-        ? parseCdsLibraries(catalog.cdsLib, { environment: cadenceEnvironment })
-        : new Map();
-      dependencyLibraries.set(catalog.selectedLibrary.name, catalog.selectedLibrary.path);
-      catalog.libraries = dependencyLibraries;
-    }
-    try {
-      validateRawDirectory(rawDirectory, tsvName);
-    } catch (error) {
-      throw codedError(500, 'E4002', error.message, { phase: 'oa-export-validation' });
-    }
-    const converterArgs = [
-      join(root, 'tools', 'convert_layout_tsv.py'),
-      '--input-dir', rawDirectory,
-      '--output-dir', stageDirectory,
-      '--manifest', join(stageDirectory, 'manifest.json'),
-      '--manifest-mode', 'replace',
-      '--no-manifest-lock',
-      '--expect-library', layout.library,
-      '--expect-cell', layout.cell,
-      '--expect-view', layout.view,
-      '--max-input-files', '1',
-      '--max-input-bytes', String(RAW_MAX_BYTES),
-      '--max-records', String(catalog.exportPolicy.recordLimit + 16),
-      '--max-shapes', String(catalog.exportPolicy.shapeLimit),
-      '--max-instances', String(catalog.exportPolicy.instanceLimit),
-      '--max-pins', String(catalog.exportPolicy.pinLimit),
-      '--max-connections', String(catalog.exportPolicy.connectionLimit),
-      '--max-depth', String(catalog.exportPolicy.maxDepth),
-      '--raise-limits', (catalog.exportPolicy.raisable || []).map((name) => RAISE_NAMES[name]).filter(Boolean).join(','),
-    ];
-    if (catalog.pdkProfiles?.profile) {
-      converterArgs.push('--pdk-profile', catalog.pdkProfiles.profile);
-    }
-    for (const directory of catalog.pdkProfiles?.directories || []) {
-      converterArgs.push('--pdk-profile-dir', directory);
-    }
-    try {
-      await runBuffered(pythonExecutable, converterArgs, {
-        cwd: root,
-        ...identityOptions,
-        env: cleanEnvironment(account, false),
-      }, CONVERTER_TIMEOUT_MS);
-    } catch (error) {
-      throw classifyConverterError(error);
-    }
-    let stage;
-    try {
-      sealTemporaryRoot(temporaryRoot);
-      sealRootStage(stageDirectory);
-      stage = await validateStage(stageDirectory, identity, catalog.exportPolicy);
-    } catch (error) {
-      throw codedError(500, 'E4002', error.message, { phase: 'conversion-validation' });
-    }
-    try {
-      return mergeAndPublish(catalog, identity, stage);
-    } catch (error) {
-      const code = error?.code === 'ENOSPC' ? 'E7005' : 'E4005';
-      throw codedError(500, code, error.message, { phase: 'cache-publish' });
-    } finally { discardStage(stage); }
-  } finally {
-    rmSync(temporaryRoot, { recursive: true, force: true });
+    const code = embeddedErrorCode(text);
+    if (code) throw codedError(/E5\d{3}$/.test(code) ? 400 : 500, code, text.replace(/^VL3D-E\d{4}: /, ''), { phase: 'oa-export' });
+    throw classifyExporterError(Object.assign(new Error(text), { code: undefined }));
   }
+  oaSessions.set(common.join('\0'), { common, options });
+  oaReadyUntil = Date.now() + OA_SESSION_MINUTES * 60 * 1000;
+  if (catalog.sessionScoped) {
+    const dependencyLibraries = catalog.cdsLib
+      ? parseCdsLibraries(catalog.cdsLib, { environment: await captureCadenceEnvironment(catalog.cadenceEnv, account) })
+      : new Map();
+    dependencyLibraries.set(catalog.selectedLibrary.name, catalog.selectedLibrary.path);
+    catalog.libraries = dependencyLibraries;
+  }
+  const safeName = layoutFileName(identity);
+  const [result] = answer.cells || [];
+  const exportedAt = Date.now();
+  let copied = { files: [] };
+  try {
+    if (!result?.entry || result.name !== safeName) throw new Error('Exporter returned no layout');
+    checkedStageEntry(result.entry, identity, safeName, policy);
+    // Somebody else may have written the served file since: tools/vl3d_push.il, or an export into the data directory.
+    const served = strictPublicManifest().cells.find((entry) => entryKey(entry) === layoutKey(identity.library, identity.cell, identity.view));
+    if (!result.entry.exportId || served?.exportId !== result.entry.exportId || !existsSync(join(dataRoot, safeName))) {
+      copied = await runStageTask('copy', { directory: dataRoot, uid: account.uid, files: [
+        { path: join(stage, safeName), maxBytes: JSON_MAX_BYTES, suffix: '', json: true },
+        { path: join(stage, `${safeName}.gz`), maxBytes: GZIP_MAX_BYTES, suffix: '.gz' },
+        { path: join(stage, deltaName(safeName)), maxBytes: JSON_MAX_BYTES, suffix: '.delta', json: true, optional: true },
+      ] });
+    }
+  } catch (error) {
+    throw codedError(500, 'E4002', error.message, { phase: 'conversion-validation' });
+  }
+  try {
+    const copiedAt = Date.now();
+    // readAt: a cell saved while Virtuoso was reading counts as newer than this export.
+    const entry = mergeAndPublish(catalog, identity, { readAt: new Date(startedAt).toISOString(), entry: result.entry, safeName, files: copied.files });
+    // Where the time went: Virtuoso, the layout put together and written, everything of the export, the copy, the manifest.
+    const timing = { describeMs: result.describeMs, writeMs: result.writeMs, exportMs: exportedAt - startedAt, copyMs: copiedAt - exportedAt, publishMs: Date.now() - copiedAt };
+    return { entry, timing, state: result.state };
+  } catch (error) {
+    const code = error?.code === 'ENOSPC' ? 'E7005' : 'E4005';
+    throw codedError(500, code, error.message, { phase: 'cache-publish' });
+  } finally { discardStage(copied); }
+}
+
+function stopOaSessions() {
+  for (const { common, options } of oaSessions.values()) {
+    try { spawn(pythonExecutable, [join(root, 'tools', 'oa_session.py'), 'stop', ...common], { ...options, detached: true, stdio: 'ignore' }).unref(); } catch { /* it ends by itself */ }
+  }
+  oaSessions.clear();
 }
 
 // Example layouts bundled in examples/ (read-only; served by id, never by a client path).
@@ -2161,8 +2005,24 @@ const layoutWatch = new LayoutWatch({
     const views = Array.isArray(entry.sourceViews) ? entry.sourceViews : [{ library: entry.library, cell: entry.cell, view: entry.view }];
     return views.slice(0, 512).map((view) => (libraries.get(view.library) ? resolveOaViewSource(libraries.get(view.library), view.cell, view.view)?.oaPath : null)).filter(Boolean);
   },
+  oaReady: () => Date.now() < oaReadyUntil,
   stateFile: importStateFile(stateRoot),
 });
+
+// The changes an export wrote beside a layout, when they start from the reading the page has.
+function layoutDeltaFile(key, from) {
+  const served = /^[a-f0-9]{8,64}$/.test(from) ? layoutSourceFile(key) : null;
+  if (!served) return null;
+  const path = served.replace(/\.json$/, '.delta.json');
+  try {
+    const descriptor = openSync(path, constants.O_RDONLY | constants.O_NOFOLLOW);
+    try {
+      const head = Buffer.alloc(1 << 20);
+      const length = readSync(descriptor, head, 0, head.length, 0);
+      return head.subarray(0, length).includes(`"from":"${from}"`) ? path : null;
+    } finally { closeSync(descriptor); }
+  } catch { return null; }
+}
 
 // Reload support: has the file behind an opened layout changed, and import a changed stream file again.
 async function handleReloadApi(req, res, pathname, search) {
@@ -2172,6 +2032,13 @@ async function handleReloadApi(req, res, pathname, search) {
     const state = key ? await layoutWatch.state(key, query.get('session') || '') : null;
     if (!state) sendApiError(res, 404, new Error(`No server-side layout file is known for ${key || 'an empty key'}`), 'E8006');
     else sendJson(res, 200, state);
+    return true;
+  }
+  if (pathname === '/api/layouts/delta' && req.method === 'GET') {
+    const query = new URLSearchParams(search || '');
+    const path = layoutDeltaFile(query.get('key') || '', query.get('from') || '');
+    if (path) send(res, 200, regularFileBuffer(path, JSON_MAX_BYTES, 'layout changes'), { 'content-type': 'application/json; charset=utf-8', 'cache-control': 'no-store' });
+    else sendEmpty(res, 204);
     return true;
   }
   if (pathname === '/api/layouts/reimport' && req.method === 'POST') {
@@ -2233,9 +2100,7 @@ async function handleExtensionApi(req, res, pathname, search) {
   return true;
 }
 
-const oaDisabled = () => (process.getuid?.() === 0
-  ? codedError(503, 'E3011', 'OA libraries are not opened in a viewer that runs as root')
-  : new Error('OA loading is disabled; start the server with --enable-oa'));
+const oaDisabled = () => new Error('OA loading is disabled; start the server with --enable-oa');
 
 async function handleApi(req, res, pathname, search = '') {
   if (!pathname.startsWith('/api/')) return false;
@@ -2416,7 +2281,7 @@ async function handleApi(req, res, pathname, search = '') {
     try {
       const body = await readJsonBody(req, 16 * 1024);
       const cadenceEnv = resolveSessionCadenceEnvironment(root, body);
-      const environment = await captureCadenceEnvironment(cadenceEnv);
+      const environment = await captureCadenceEnvironment(cadenceEnv, process.getuid?.() === 0 && existsSync(expandPath(body.path, root)) ? libraryAccount(expandPath(body.path, root)) : null);
       // The site script has the last word, but does not hide the settings the server was started with.
       const settings = { ...Object.fromEntries(Object.entries(process.env).filter(([name]) => name.startsWith('VL3D_'))), ...environment };
       const pdkProfiles = configuredPdkProfiles(root, startupConfig, settings, body.overrides);
@@ -2507,7 +2372,7 @@ async function handleApi(req, res, pathname, search = '') {
           if (layout.cacheState === 'ready' && body.refresh !== true) {
             return { cached: true, entry: layout.entry };
           }
-          return { cached: false, entry: await exportOaLayout(catalog, layout) };
+          return { cached: false, ...await exportOaLayout(catalog, layout) };
         });
         sendJson(res, 200, { ...result, elapsedMs: Date.now() - startedAt });
       } finally {
@@ -2694,6 +2559,7 @@ function beginShutdown(signal) {
   }
   shutdownState = { code, serverClosed: false, timer: null };
   extensionRegistry.stopAll();
+  stopOaSessions();
   if (serverListening) {
     server.close(() => {
       serverListening = false;
