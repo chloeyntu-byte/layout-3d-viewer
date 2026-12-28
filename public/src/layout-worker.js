@@ -29,7 +29,27 @@ const PARTS = ['instances', 'pins', 'connections', 'deviceScopes', 'labels', 'la
 const DELTA_LIMIT = 0.5;
 const DELTA_ALWAYS = 2000;
 
+// The browser drops the compiled scan when a few collections of memory pass without using it, and a reading of a large
+// file is just that; compiling it again takes longer than the scan. So some shapes of the last reading are scanned
+// now and then while the next one arrives.
+const SAMPLE_BYTES = 1 << 18, SAMPLE_EVERY_MS = 20;
+let sample = null;
+function keepSample(bytes, shapes) {
+  let count = 0;
+  while (count < shapes.count && shapes.to[count] - shapes.from[0] < SAMPLE_BYTES) count += 1;
+  if (!count) return;
+  const part = bytes.subarray(shapes.from[0], shapes.to[count - 1]), head = new TextEncoder().encode('{"shapes":[');
+  sample = new Uint8Array(head.length + part.length + 2);
+  sample.set(head);
+  sample.set(part, head.length);
+  sample.set([93, 125], head.length + part.length); // ]}
+}
 async function readSource(request) {
+  const timer = sample && setInterval(() => scanLayout(sample), SAMPLE_EVERY_MS);
+  try { return await readBytes(request); } finally { clearInterval(timer); }
+}
+
+async function readBytes(request) {
   if (request.url) {
     let response;
     try {
@@ -66,6 +86,7 @@ async function readSource(request) {
 function sendScanned(bytes, scan, baseline, timing) {
   const decoder = new TextDecoder();
   const { shapes, parts } = scan;
+  keepSample(bytes, shapes);
   const prints = { first: shapes.first, second: shapes.second, parts: Object.fromEntries(parts.map((part) => [part.name, part.print])) };
   const text = (from, to) => decoder.decode(bytes.subarray(from, to));
   const parse = (from, to) => JSON.parse(`[${text(shapes.from[from], shapes.to[to - 1])}]`);
