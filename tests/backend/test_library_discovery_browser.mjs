@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict';
-import { spawn } from 'node:child_process';
+import { execFileSync, spawn } from 'node:child_process';
 import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { dirname, join, resolve } from 'node:path';
@@ -18,9 +18,17 @@ for (const name of names) {
 writeFileSync(join(directory, 'cds.lib'), 'DEFINE LIB ./LIB\n');
 mkdirSync(join(directory, 'data'));
 writeFileSync(join(directory, 'data/manifest.json'), JSON.stringify({ schemaVersion: 2, cells: [] }));
+// The viewer opens no OA library as root (VL3D-E3011). Finding cells needs no layout tool, so as root the
+// server of this test simply runs as `nobody`, in a directory of its own.
+const asUser = {};
+if (process.getuid?.() === 0) {
+  const [uid, gid] = ['-u', '-g'].map((flag) => Number(execFileSync('id', [flag, 'nobody'], { encoding: 'utf8' })));
+  Object.assign(asUser, { uid, gid, env: { ...process.env, HOME: directory } });
+  execFileSync('chown', ['-R', `${uid}:${gid}`, directory]);
+}
 const child = spawn(process.execPath, [join(root, 'tools/server.mjs'), '--root', root,
   '--host', '127.0.0.1', '--port', '0', '--enable-oa', '--data-dir', join(directory, 'data'),
-  '--state-dir', join(directory, 'state')], { stdio: ['ignore', 'pipe', 'pipe'] });
+  '--state-dir', join(directory, 'state')], { ...asUser, stdio: ['ignore', 'pipe', 'pipe'] });
 const pause = (ms) => new Promise((done) => setTimeout(done, ms));
 let output = '', browser;
 child.stdout.on('data', (value) => { output += value; });
