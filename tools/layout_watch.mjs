@@ -164,4 +164,31 @@ export class LayoutWatch {
   }
 }
 
+/** The library request (path and settings) each OA layout was last exported with, so that a page opened later by its
+ *  address, or after a restart of the server, exports it in the same way. Private state, as the imports above. */
+export class ExportRequests {
+  constructor(stateRoot) {
+    this.file = join(stateRoot, 'oa-exports.json');
+    this.requests = new Map();
+    try {
+      const saved = JSON.parse(readFileSync(this.file, 'utf8'));
+      if (saved?.schema === 'vl3d.oa-exports.v1') this.requests = new Map(Object.entries(saved.requests || {}));
+    } catch { /* first start */ }
+  }
+
+  get(key) { return this.requests.get(key) || null; }
+
+  set(key, body) {
+    if (!body || JSON.stringify(sorted(body)) === JSON.stringify(sorted(this.get(key)))) return;
+    this.requests.delete(key);
+    this.requests.set(key, body);
+    while (this.requests.size > MAX_RECORDS) this.requests.delete(this.requests.keys().next().value);
+    const temporary = `${this.file}.${process.pid}.tmp`;
+    try {
+      writeFileSync(temporary, JSON.stringify({ schema: 'vl3d.oa-exports.v1', requests: Object.fromEntries(this.requests) }), { mode: 0o600 });
+      renameSync(temporary, this.file);
+    } catch { /* state directory not writable: works until the server stops */ }
+  }
+}
+
 export function importStateFile(stateRoot) { return join(stateRoot, 'stream-imports.json'); }

@@ -46,6 +46,9 @@ function show(state, text = 'Reload', title = 'Read the layout file again; view,
   button.title = title;
   button.disabled = state === 'loading';
 }
+// An OA export whose library the server cannot look at: what is on screen may be older than the library.
+const unseen = (state) => state?.kind === 'oa' && !state.sourceRevision;
+const UNSEEN = 'The OA library of this export is not available here: changes saved in it are not seen. Open it with Load, OA library, to export it again';
 const clock = () => new Date().toLocaleTimeString('en-GB');
 
 // ---- looking -------------------------------------------------------------------------------------------
@@ -89,7 +92,7 @@ async function noteLoaded() {
   early = null;
   if (!state || data !== S.currentData) return;
   Object.assign(watched, { key, known: state.revision, kind: state.kind });
-  show('idle');
+  show('idle', unseen(state) ? 'Read export again' : undefined, unseen(state) ? UNSEEN : undefined);
   schedule();
 }
 
@@ -158,10 +161,9 @@ async function readNew(state, signal) {
     entry = (await waitForImport(operation, () => !signal.aborted))?.entry;
   } else if (state.sourceChanged && state.kind === 'oa') {
     if (!record) throw codedError('E2015', 'Load the library again: this page no longer has its cell list');
-    if (S.oaApiAvailable) {
-      show('loading', 'exporting…'); // the scene stays usable
-      entry = await requestExport(record, true, signal);
-    }
+    // Also in a page opened by its address, without a library: the server knows how the layout was exported.
+    show('loading', 'exporting…'); // the scene stays usable
+    entry = await requestExport(record, true, signal);
   }
   if (!entry?.path) throw codedError('E8006', 'The layout is no longer listed by the server');
   mergeManifestEntry(entry);
@@ -233,7 +235,8 @@ export async function reloadLayout(known = null) {
     // An import that leaves the source as changed as it was is not repeated until the files change again.
     watched.failed = after?.sourceChanged && after.sourceRevision === state.sourceRevision ? stateId(after) : '';
     const cells = changed.cells.length;
-    show('reloaded', `reloaded ${clock()}`, `${cells ? `${cells} cell${cells === 1 ? '' : 's'} changed: ${changed.cells.slice(0, 8).join(', ')}${cells > 8 ? ', …' : ''}` : 'No shape changed'}. Click to reload again`);
+    if (unseen(state)) show('reloaded', `export read again ${clock()}`, UNSEEN);
+    else show('reloaded', `reloaded ${clock()}`, `${cells ? `${cells} cell${cells === 1 ? '' : 's'} changed: ${changed.cells.slice(0, 8).join(', ')}${cells > 8 ? ', …' : ''}` : 'No shape changed'}. Click to reload again`);
     return true;
   } catch (error) {
     watched.failed = stateId(state);

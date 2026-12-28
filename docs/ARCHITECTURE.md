@@ -274,6 +274,10 @@ What the scene needs for an update in place is `layoutDeltas.get(data)` in `view
 the changes came from. `data.shapes[to + i]` is the very object `former.shapes[from + i]` for every run.
 The server names its own process with every request. The export process looks once a second whether that one still runs and
 ends with it, Virtuoso and its log lock included, so no signal or goodbye has to arrive.
+For a push it is the Virtuoso above it and the servers that have a note in the data directory (`.viewer-<pid>`).
+Layouts written for a server lie in the state directory (`oa-stage/`) and are removed when the process ends.
+A layout is always exported through a library session: the one of the page or, for a page opened by its address,
+one made from the request it was last exported with (`sessionForLayout()` in `tools/server.mjs`).
 The process answers one user (peer credentials of a Unix socket in a private directory) and runs nothing but
 `oa_dump.il`. A server run as root starts it as the owner of the library directory; only regular files of that account
 are copied, and nothing is executed or written as root on the way.

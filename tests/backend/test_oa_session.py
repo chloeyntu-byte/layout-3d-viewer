@@ -19,8 +19,8 @@ HERE = os.path.dirname(os.path.abspath(__file__))
 ROOT = os.path.dirname(os.path.dirname(HERE))
 sys.path[:0] = [HERE, os.path.join(ROOT, "tools"), os.path.join(ROOT, "tests", "fixtures")]
 
-from oa_session import Exporter  # noqa: E402
-from stand_in_virtuoso import read, save, write_library  # noqa: E402
+from oa_session import Exporter, process_stamp  # noqa: E402
+from stand_in_virtuoso import export, read, save, write_library  # noqa: E402
 from test_layout_hierarchy import MOVES, masters, rect  # noqa: E402
 
 DUMP = "@".join(("SYNTH", "TOP", "layout"))
@@ -328,6 +328,59 @@ class OaSession(unittest.TestCase):
         self.tool("stop")
         self.assert_ended()
 
+    def test_push_ends_with_the_viewer_or_virtuoso(self):
+        """The process of a push knows its Virtuoso (a process above it) and the viewers of the data directory."""
+        shell = os.path.join(self.work, "bin", "virtuoso-shell")  # the name counts
+        shutil.copy("/bin/bash", shell)
+        dump = os.path.join(self.work, "push.tsv")
+        export(self.library, ("SYNTH", "TOP", "layout"), dump, ["TOP"], set(), False)
+
+        def push():
+            virtuoso = subprocess.Popen([shell, "-c", '"$@"; echo done; read line', "x", sys.executable, os.path.join(ROOT, "tools", "oa_session.py"), "push", "--cds-lib", self.cds,
+                                         "--dump", dump, "--top", TOP, "--data-dir", self.data], env=self.environment, stdin=subprocess.PIPE, stdout=subprocess.PIPE, universal_newlines=True)
+            self.addCleanup(virtuoso.stdout.close)
+            self.addCleanup(virtuoso.communicate)
+            said = ""
+            while "done" not in said:
+                line = virtuoso.stdout.readline()
+                self.assertTrue(line, said)
+                said += line
+            return virtuoso
+
+        os.mkdir(self.data, 0o700)
+        for closed in ("viewer", "virtuoso", "virtuoso alone"):
+            viewer = self.owner()
+            note = os.path.join(self.data, ".viewer-%d" % viewer.pid)
+            if closed != "virtuoso alone":
+                with open(note, "w") as handle:
+                    handle.write("%d %s\n" % tuple(process_stamp(viewer.pid)))
+            virtuoso = push()
+            time.sleep(1.5)
+            self.assertIsNotNone(json.loads(self.tool("status", "--json").stdout), closed)
+            (viewer if closed == "viewer" else virtuoso).kill()
+            limit = time.time() + 10
+            while json.loads(self.tool("status", "--json").stdout) is not None and time.time() < limit:
+                time.sleep(0.2)
+            self.assertIsNone(json.loads(self.tool("status", "--json").stdout), closed)
+            virtuoso.kill()
+
+    def test_layouts_handed_over_are_removed(self):
+        """What is written for a server lies in the state directory; the data directory of a user is left alone."""
+        stage = os.path.join(self.work, "state", "oa-stage", "0123456789ab")
+        viewer = self.owner()
+        self.export("--owner", str(viewer.pid), data=stage)
+        self.export("--owner", str(viewer.pid))
+        self.assertTrue(os.path.exists(os.path.join(stage, DUMP + ".json")))
+        viewer.kill()
+        self.assert_ended()
+        self.assertFalse(os.path.exists(stage))
+        self.layout()
+        self.export("--minutes", "0", data=stage)
+        self.assertEqual(self.tool("clean", "--data-dir", stage).returncode, 0)
+        self.assertEqual(self.tool("clean", "--data-dir", self.data).returncode, 0)
+        self.assertFalse(os.path.exists(stage))
+        self.layout()
+
     def test_errors_are_told_and_leave_the_files(self):
         self.export()
         before = self.layout()
@@ -346,7 +399,6 @@ class OaSession(unittest.TestCase):
 
     def push(self, cells, known, *options):
         """What tools/vl3d_push.il does after an edit, with the dump of the stand-in."""
-        from stand_in_virtuoso import export
         dump = os.path.join(self.work, "push.tsv")
         export(self.library, ("SYNTH", "TOP", "layout"), dump, cells, known, False)
         return self.tool("push", "--dump", dump, "--top", TOP, "--data-dir", self.data, "--manifest", os.path.join(self.data, "manifest.json"), *options)

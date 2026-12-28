@@ -6,6 +6,7 @@ import { existsSync, readFileSync, readdirSync, rmSync, statSync, writeFileSync 
 import { join } from 'node:path';
 import { asRoot, oaLibrary, other, rect } from '../fixtures/oa_library.mjs';
 
+let key = '';
 const { work, library, save, start, calls, giveAway, readable, ended, remove } = oaLibrary();
 try {
   if (asRoot) {
@@ -20,7 +21,7 @@ try {
   }
   if (readable) {
     const server = await start('served');
-    const key = encodeURIComponent('SYNTH/TOP/layout');
+    key = encodeURIComponent('SYNTH/TOP/layout');
     try {
       const sessionId = await server.session();
       assert.equal(typeof sessionId, 'string', JSON.stringify(sessionId));
@@ -75,6 +76,29 @@ try {
       assert.equal((await served()).exportId, after.exportId);
       assert.equal(calls().filter((line) => line === 'start').length, 1);
     } finally { await server.stop(); }
+    // A page opened by its address has no library session: it sees and exports the same changes, with a server that
+    // was started again, and with one that is only configured with a cds.lib.
+    await ended();
+    for (const [name, environment] of [['served', {}], ['configured', { VL3D_CDS_LIB: join(work, 'cds.lib'), VL3D_CADENCE_ENV: join(work, 'site.sh') }]]) {
+      save('UNIT', { shapes: [rect('M1', 0, 0, 330, 100)] });
+      const again = await start(name, environment);
+      try {
+        const bare = (refresh) => again.call('/api/layouts/prepare', { library: 'SYNTH', cell: 'TOP', view: 'layout', refresh });
+        if (name === 'configured') assert.equal((await bare(false)).status, 200);
+        const look = async () => (await again.call(`/api/layouts/watch?key=${key}`)).body;
+        const exportedBefore = JSON.stringify(await look());
+        await new Promise((done) => setTimeout(done, 50));
+        save('UNIT', { shapes: [rect('M1', 0, 0, 340, 100)] });
+        const seen = await look();
+        assert.deepEqual([seen.kind, seen.sourceChanged, Boolean(seen.sourceRevision)], ['oa', true, true], `${name} ${exportedBefore} ${JSON.stringify(seen)}`);
+        const taken = await bare(true);
+        assert.deepEqual([taken.status, taken.body.entry?.shapeCount], [200, 3], JSON.stringify(taken.body));
+        assert.equal((await look()).sourceChanged, false, name);
+        assert.equal((await again.call('/api/layouts/prepare', { sessionId: '0'.repeat(48), library: 'SYNTH', cell: 'TOP', view: 'layout', refresh: true })).status, 200, 'an expired session');
+        assert.equal((await again.call('/api/layouts/prepare', { library: 'SYNTH', cell: 'NONE', view: 'layout' })).status, 404);
+      } finally { await again.stop(); }
+      await ended();
+    }
     // Virtuoso ends with the server, however that ends.
     await ended();
     save('UNIT', { shapes: [rect('M1', 0, 0, 320, 100)] });

@@ -27,6 +27,7 @@ import {
   rmSync,
   statSync,
   unlinkSync,
+  writeFileSync,
   writeSync,
 } from 'node:fs';
 import { tmpdir } from 'node:os';
@@ -52,6 +53,7 @@ import {
   layoutKey,
   loadProjectConfig,
   OA_RESOURCE_PRESETS,
+  resolveCdsLib,
   parseCdsLibraries,
   resolveCadenceEnvironment,
   resolveOaExportPolicy,
@@ -72,7 +74,7 @@ import { errorPayload, getErrorDefinition } from './error_catalog.mjs';
 import { TraceService, TRACE_REQUEST_MAX_BYTES } from './trace_service.mjs';
 import { createExtensionRegistry } from './plugins.mjs';
 import { USER_DATA_MAX_BYTES, UserDataStore } from './user_data.mjs';
-import { LayoutWatch, fileState, importStateFile, pathDigest } from './layout_watch.mjs';
+import { ExportRequests, LayoutWatch, fileState, importStateFile, pathDigest } from './layout_watch.mjs';
 import { parseJsonBuffer, regularFileBuffer, runStageTask } from './layout_stage.mjs';
 
 const JSON_MAX_BYTES = 384 * 1024 * 1024;
@@ -1009,6 +1011,8 @@ function strictPublicManifest() {
 // Files a stage left behind when the server was stopped in the middle of it.
 function removeAbandonedStages() {
   for (const name of readdirSync(dataRoot)) {
+    const server = name.match(/^\.viewer-(\d+)$/);
+    if (server && !existsSync(`/proc/${server[1]}`)) try { unlinkSync(join(dataRoot, name)); } catch { /* gone */ }
     if (!/^\.layout(?:\.gz|\.delta)?\.tmp-[a-f0-9]{24}$/.test(name)) continue;
     try { if (Date.now() - statSync(join(dataRoot, name)).mtimeMs > 60 * 60 * 1000) unlinkSync(join(dataRoot, name)); } catch { /* gone */ }
   }
@@ -1906,7 +1910,11 @@ async function exportOaLayout(catalog, layout) {
   } catch (error) {
     const code = error?.code === 'ENOSPC' ? 'E7005' : 'E4005';
     throw codedError(500, code, error.message, { phase: 'cache-publish' });
-  } finally { discardStage(copied); }
+  } finally {
+    discardStage(copied);
+    // The process that stays ready needs its files for the next changes and removes them when it ends.
+    if (!OA_SESSION_MINUTES) await runBuffered(pythonExecutable, [join(root, 'tools', 'oa_session.py'), 'clean', ...common, '--data-dir', stage], options, 60 * 1000).catch(() => {});
+  }
 }
 
 // Example layouts bundled in examples/ (read-only; served by id, never by a client path).
@@ -1988,11 +1996,73 @@ async function handlePluginManager(req, res) {
   }
 }
 
+// ---- library sessions ----
+const exportRequests = new ExportRequests(stateRoot);
+const sessionRequests = new Map(); // session id -> the request it was made from
+const keySessions = new Map();     // layout key -> { id } or, after a failure, { retryAt }
+
+async function openLibrarySession(body) {
+  const cadenceEnv = resolveSessionCadenceEnvironment(root, body);
+  const environment = await captureCadenceEnvironment(cadenceEnv, process.getuid?.() === 0 && existsSync(expandPath(body.path, root)) ? libraryAccount(expandPath(body.path, root)) : null);
+  // The site script has the last word, but does not hide the settings the server was started with.
+  const settings = { ...Object.fromEntries(Object.entries(process.env).filter(([name]) => name.startsWith('VL3D_'))), ...environment };
+  const pdkProfiles = configuredPdkProfiles(root, startupConfig, settings, body.overrides);
+  let sessionExportPolicy;
+  try {
+    sessionExportPolicy = resolveOaExportPolicy(startupConfig, settings, body.overrides);
+  } catch (error) {
+    throw codedError(400, 'E2015', error.message);
+  }
+  const session = librarySessions.create(body, { cadenceEnv, environment, pdkProfiles, exportPolicy: sessionExportPolicy });
+  for (const id of sessionRequests.keys()) if (!librarySessions.sessions.has(id)) sessionRequests.delete(id);
+  sessionRequests.set(session.sessionId, { path: body.path, ...(body.overrides ? { overrides: body.overrides } : {}) });
+  return session;
+}
+
+// The library request for a layout nobody has exported here yet: from the cds.lib the server is configured with.
+async function configuredRequest(library) {
+  const environment = await captureCadenceEnvironment(startupCadenceEnv);
+  const cdsLib = resolveCdsLib(root, startupConfig, null, environment);
+  const path = existsSync(cdsLib) ? parseCdsLibraries(cdsLib, { environment }).get(library) : null;
+  return path ? { path, overrides: { cdsLib, ...(startupCadenceEnv ? { cadenceEnv: startupCadenceEnv } : {}) } } : null;
+}
+
+/**
+ * The library session a layout is exported with, or null. The page's own one when it has one; a page opened by its
+ * address has none, and gets the one the layout was exported with last. Both see and export the same changes.
+ */
+async function sessionForLayout({ library, cell, view }, sessionId = '') {
+  const usable = (id) => { try { const session = librarySessions.get(id); return session.library.name === library ? session : null; } catch { return null; } };
+  const own = sessionId ? usable(sessionId) : null;
+  if (own || !opts.enableOa) return own;
+  const key = layoutKey(library, cell, view);
+  const known = keySessions.get(key);
+  if (known?.opening) return known.opening;
+  const session = known?.id ? usable(known.id) : null;
+  if (session) return session;
+  if (known?.retryAt > Date.now()) return null;
+  const opening = (async () => {
+    try {
+      const request = exportRequests.get(key) || await configuredRequest(library);
+      const opened = request && usable((await openLibrarySession(request)).sessionId);
+      keySessions.set(key, opened ? { id: opened.id } : { retryAt: Date.now() + 10 * 1000 });
+      return opened || null;
+    } catch {
+      keySessions.set(key, { retryAt: Date.now() + 10 * 1000 }); // library or site script not there now
+      return null;
+    }
+  })();
+  keySessions.set(key, { opening });
+  return opening;
+}
+
 const layoutWatch = new LayoutWatch({
   servedFile: layoutSourceFile,
   entryOf: (key) => strictPublicManifest().cells.find((entry) => entryKey(entry) === key) || null,
   oaFiles: async (entry, sessionId) => {
-    const libraries = sessionId ? new Map(librarySessions.get(sessionId).libraries) : opts.enableOa ? (await currentCatalog()).libraries : new Map();
+    const session = await sessionForLayout(entry, sessionId);
+    if (!session) return [];
+    const libraries = new Map(session.libraries);
     const views = Array.isArray(entry.sourceViews) ? entry.sourceViews : [{ library: entry.library, cell: entry.cell, view: entry.view }];
     return views.slice(0, 512).map((view) => (libraries.get(view.library) ? resolveOaViewSource(libraries.get(view.library), view.cell, view.view)?.oaPath : null)).filter(Boolean);
   },
@@ -2271,23 +2341,7 @@ async function handleApi(req, res, pathname, search = '') {
     }
     try {
       const body = await readJsonBody(req, 16 * 1024);
-      const cadenceEnv = resolveSessionCadenceEnvironment(root, body);
-      const environment = await captureCadenceEnvironment(cadenceEnv, process.getuid?.() === 0 && existsSync(expandPath(body.path, root)) ? libraryAccount(expandPath(body.path, root)) : null);
-      // The site script has the last word, but does not hide the settings the server was started with.
-      const settings = { ...Object.fromEntries(Object.entries(process.env).filter(([name]) => name.startsWith('VL3D_'))), ...environment };
-      const pdkProfiles = configuredPdkProfiles(root, startupConfig, settings, body.overrides);
-      let sessionExportPolicy;
-      try {
-        sessionExportPolicy = resolveOaExportPolicy(startupConfig, settings, body.overrides);
-      } catch (error) {
-        throw codedError(400, 'E2015', error.message);
-      }
-      sendJson(res, 201, librarySessions.create(body, {
-        cadenceEnv,
-        environment,
-        pdkProfiles,
-        exportPolicy: sessionExportPolicy,
-      }));
+      sendJson(res, 201, await openLibrarySession(body));
     } catch (error) {
       sendApiError(res, error.status || 500, error, 'E3002');
     }
@@ -2330,7 +2384,9 @@ async function handleApi(req, res, pathname, search = '') {
         throw codedError(400, 'E3010', 'Invalid OA identity');
       }
       const key = layoutKey(library, cell, view);
-      let librarySession = sessionId ? librarySessions.get(sessionId) : null;
+      let librarySession = await sessionForLayout({ library, cell, view }, sessionId);
+      if (!librarySession && sessionId) librarySession = librarySessions.get(sessionId); // says why not
+      const usedSession = librarySession?.id;
       let catalog = librarySession ? librarySessions.catalog(librarySession) : await currentCatalog();
       let layout = catalog.layouts.find((candidate) => (
         candidate.key === key && candidate.sourceType === 'oa'
@@ -2353,7 +2409,7 @@ async function handleApi(req, res, pathname, search = '') {
       const startedAt = Date.now();
       try {
         const result = await withManifestLock(async () => {
-          librarySession = sessionId ? librarySessions.get(sessionId) : null;
+          librarySession = usedSession ? librarySessions.get(usedSession) : null;
           catalog = librarySession ? librarySessions.catalog(librarySession) : await currentCatalog();
           layout = catalog.layouts.find((candidate) => (
             candidate.key === key && candidate.sourceType === 'oa'
@@ -2365,6 +2421,7 @@ async function handleApi(req, res, pathname, search = '') {
           }
           return { cached: false, ...await exportOaLayout(catalog, layout) };
         });
+        if (usedSession && !result.cached) exportRequests.set(key, sessionRequests.get(usedSession));
         sendJson(res, 200, { ...result, elapsedMs: Date.now() - startedAt });
       } finally {
         activeExportKey = '';
@@ -2568,7 +2625,19 @@ function beginShutdown(signal) {
   finishShutdownIfReady();
 }
 
-process.on('exit', () => extensionRegistry.stopAll());
+// A push from another Virtuoso (tools/vl3d_push.il) keeps its helper process as long as a viewer shows the directory.
+const serverNote = join(dataRoot, `.viewer-${process.pid}`);
+function noteServerInDataDirectory() {
+  try {
+    const start = readFileSync('/proc/self/stat', 'utf8').split(')').pop().trim().split(/\s+/)[19];
+    writeFileSync(serverNote, `${process.pid} ${start}\n`, { mode: 0o600 });
+  } catch { /* a directory that is only read, or no /proc */ }
+}
+
+process.on('exit', () => {
+  extensionRegistry.stopAll();
+  try { unlinkSync(serverNote); } catch { /* was not written */ }
+});
 process.on('SIGINT', () => beginShutdown('SIGINT'));
 process.on('SIGTERM', () => beginShutdown('SIGTERM'));
 
@@ -2577,6 +2646,7 @@ server.listen(opts.port, opts.host, () => {
   listeningPort = typeof address === 'object' && address ? address.port : opts.port;
   updateAcceptedHosts(listeningPort);
   serverListening = true;
+  noteServerInDataDirectory();
   const displayHost = opts.host.includes(':') ? `[${opts.host}]` : opts.host;
   console.log(`VL3D_READY ${JSON.stringify({
     host: opts.host,

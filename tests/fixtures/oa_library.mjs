@@ -32,10 +32,10 @@ export function oaLibrary() {
   writeFileSync(join(bin, 'virtuoso'), `#!/bin/bash\nid -u >> ${library}/accounts\nexec python3 ${join(root, 'tests/fixtures/stand_in_virtuoso.py')} ${library} "$@"\n`);
   chmodSync(join(bin, 'virtuoso'), 0o755);
 
-  /** A server with its own data directory: { call, session, port, stop }. */
-  async function start(name) {
-    const server = spawn(process.execPath, [join(root, 'tools/server.mjs'), '--root', root, '--host', '127.0.0.1', '--port', '0', '--data-dir', join(work, name, 'data'), '--state-dir', join(work, name, 'state'), '--enable-oa'],
-      { stdio: ['ignore', 'pipe', 'pipe'], env: { ...process.env, VL3D_PYTHON: python, VL3D_OA_EXCHANGE_DIR: exchange } });
+  /** A server with its own data directory: { call, session, port, stop }. `more`: environment; oa: false without OA. */
+  async function start(name, { oa = true, ...more } = {}) {
+    const server = spawn(process.execPath, [join(root, 'tools/server.mjs'), '--root', root, '--host', '127.0.0.1', '--port', '0', '--data-dir', join(work, name, 'data'), '--state-dir', join(work, name, 'state'), ...(oa ? ['--enable-oa'] : [])],
+      { stdio: ['ignore', 'pipe', 'pipe'], env: { ...process.env, VL3D_PYTHON: python, VL3D_OA_EXCHANGE_DIR: exchange, ...more } });
     let log = '';
     const port = await new Promise((done, fail) => {
       server.stdout.on('data', (chunk) => { log += chunk; const line = log.split('\n').find((text) => text.startsWith('VL3D_READY ')); if (line) done(JSON.parse(line.slice(11)).port); });
@@ -75,6 +75,7 @@ export function oaLibrary() {
     while (running().length && Date.now() < limit) await new Promise((done) => setTimeout(done, 100));
     if (running().length) throw new Error(`Still running:\n${running().join('\n')}`);
     const left = readdirSync(work, { recursive: true }).filter((name) => /(^|\/)oa-sessions\/.*(\/lock|\/socket|\.cdslck)$/.test(name));
+    left.push(...readdirSync(work, { recursive: true }).filter((name) => /(^|\/)oa-stage\/.*\.json/.test(name)));
     if (left.length) throw new Error(`Left behind: ${left.join(', ')}`);
   }
 }

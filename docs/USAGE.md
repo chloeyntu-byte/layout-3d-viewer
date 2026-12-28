@@ -66,6 +66,10 @@ JSON 必须已归一化为微米。遇到 nm/dbu 等单位提示时，按 [Layou
 **View options → When the file changes** 可选 **Reload**（默认）、**Tell me**（只提示 `file changed — reload`，点击才重载）、
 **Do not look**（完全不查看）。状态栏的按钮随时可以手动重载。
 
+OA 版图从 **Load → OA library** 打开，还是用地址、书签打开，都一样跟随库里的改动：服务器记得每个版图上次是用哪个库、哪些设置
+导出的（私有状态目录），没有记录时用配置的 `cds.lib`。库在这台机器上已找不到时，状态栏按钮显示 `Read export again`，
+提示看不到库里的改动，不会显示“已重载”。
+
 重载只读入和处理变化的图形；插件会收到变化的图形清单（[EXTENSION_API.md](EXTENSION_API.md#what-changed-in-a-reload)），
 只重算受影响的部分。
 
@@ -114,11 +118,13 @@ vl3dPushSetup(?afterSave t)               保存后自动推送
 第一次推送要描述整个版图，这段时间 Virtuoso 无响应（17 万个图形约 6 秒）；以后只描述改过的 cell，约 1 秒。推送写入查看器的
 数据目录（默认 `~/.cache/vl3d/data`），打开着的页面自动重载。其他设置：`?dataDir`、`?cdsLib`（默认当前目录的
 `cds.lib`）、`?profile`、`?python`。脚本只读版图，不保存也不修改。
+推送用到一个辅助进程（不占 license，记住上次的版图）；查看器或这个 Virtuoso 退出后，它随即退出，否则 10 分钟无推送后退出。
 
 ### OA layouts as root
 
 Virtuoso 不以 root 身份启动。以 root 运行的查看器自动换成**库目录的属主**运行环境脚本、Virtuoso 和转换，结果检查后
-再复制进自己的数据目录；页面上的操作没有区别。那个账户的中间文件在 `/var/tmp/vl3d-<uid>`（环境变量 `VL3D_OA_EXCHANGE_DIR` 可换掉 `/var/tmp`），只有它自己和 root 能读。
+再复制进自己的数据目录；页面上的操作没有区别。那个账户的中间文件在 `/var/tmp/vl3d-<uid>`（环境变量 `VL3D_OA_EXCHANGE_DIR` 可换掉 `/var/tmp`），只有它自己和 root 能读；
+交接用的版图在待命进程退出时删掉。
 
 以下情况报 `VL3D-E3011`：库目录属于 root，或库的属主读不到 VL3D 的安装目录（例如装在 `/root` 下）。此时可以：
 

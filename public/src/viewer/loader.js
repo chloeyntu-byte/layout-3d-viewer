@@ -146,7 +146,6 @@ async function fetchLayoutOnPage(entry, signal) {
 
 /** Has the server export an OA layout, or find the export it has; returns the manifest entry. */
 export async function requestExport(record, refresh, signal, wanted = () => true) {
-  if (!S.oaApiAvailable) throw codedError('E3001', 'OA one-click loading is unavailable in this server mode');
   let response;
   try {
     response = await fetch(new URL('../../api/layouts/prepare', SRC_URL), {
@@ -182,7 +181,8 @@ export async function prepareSelectedLayout(record, refresh, generation, signal)
     if (record.entry) return record.entry;
     throw codedError('E7002', `${record.key} has no usable cache`);
   }
-  if (S.oaApiAvailable) showLoading(`${refresh ? 'Refreshing' : 'Exporting'} ${record.key}`);
+  if (!S.oaApiAvailable) throw codedError('E3001', 'OA one-click loading is unavailable in this server mode');
+  showLoading(`${refresh ? 'Refreshing' : 'Exporting'} ${record.key}`);
   const entry = await requestExport(record, refresh, signal, () => generation === S.loadGeneration && S.pendingLoadKey === record.key);
   if (entry) renderCatalogOptions(cellSearch?.value || '', record.key);
   return entry;

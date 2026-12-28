@@ -56,6 +56,37 @@ try {
     await pause(2000);
     assert.equal(await page.evaluate(() => window.changes.length), 2, 'and no more than that');
     assert.deepEqual(calls(), ['start', 'TOP UNIT', 'UNIT', 'TOP']);
+
+    // Opened by its address, without a library: the same way.
+    await page.close(); await server.stop();
+    server = await start('page');
+    const open = async () => {
+      const context = await browser.newContext({ viewport: { width: 1000, height: 700 } }), opened = await context.newPage();
+      opened.on('pageerror', (error) => errors.push(error.message));
+      await opened.goto(`http://127.0.0.1:${server.port}/public/index.html?library=SYNTH&cell=TOP&view=layout`);
+      await opened.waitForFunction(() => window.VL3D?.layout.info() && document.querySelector('#reloadStatus')?.hidden === false, undefined, { timeout: 120000 });
+      await opened.evaluate(() => { window.changes = []; window.VL3D.on('layout:reloaded', ({ changed }) => window.changes.push({ added: [...changed.shapes.added], removed: [...changed.shapes.removed] })); });
+      return opened;
+    };
+    const status = (view) => view.evaluate(() => { const { state } = document.querySelector('#reloadStatus').dataset, { textContent, title } = document.querySelector('#reloadStatus'); return { state, text: textContent, title }; });
+    const reached = (view, state) => view.waitForFunction((wanted) => document.querySelector('#reloadStatus').dataset.state === wanted, state, { timeout: 60000 }).catch(async () => { throw new Error(`${state}: ${JSON.stringify(await status(view))} ${calls()}`); });
+    const direct = await open();
+    save('UNIT', { shapes: [rect('M1', 0, 0, 350, 100), rect('M2', 0, 0, 90, 90)] });
+    await reached(direct, 'changed'); // Virtuoso does not run yet: starting it is left to the user
+    assert.equal((await status(direct)).text, 'source changed — refresh');
+    await direct.locator('#reloadStatus').click(); await reached(direct, 'reloaded');
+    assert.deepEqual(await direct.evaluate(() => window.changes), [{ added: [2], removed: [2] }]);
+    save('UNIT', { shapes: [rect('M1', 0, 0, 360, 100), rect('M2', 0, 0, 90, 90)] });
+    await direct.waitForFunction(() => window.changes.length === 2, undefined, { timeout: 60000 });
+    assert.deepEqual(await direct.evaluate(() => [window.changes[1], window.__VL3D_PERF.load.written, window.__VL3D_PERF.load.batches > 0]), [{ added: [2], removed: [2] }, true, true]);
+
+    // A server that cannot look at the library does not claim to be up to date.
+    await direct.close(); await server.stop();
+    server = await start('page', { oa: false });
+    const blind = await open();
+    assert.equal((await status(blind)).text, 'Read export again');
+    await blind.locator('#reloadStatus').click(); await reached(blind, 'reloaded');
+    assert.match((await status(blind)).text, /^export read again /); assert.match((await status(blind)).title, /changes saved in it are not seen/);
     assert.deepEqual(errors, []);
   } else console.log('SKIP: the checkout is not readable for another account');
 } finally {
