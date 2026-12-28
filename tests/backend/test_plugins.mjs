@@ -169,7 +169,7 @@ child.stderr.on('data', (value) => { output += value; });
 let port;
 function call(path, { method = 'GET', body, headers = {} } = {}) {
   return new Promise((resolveCall, rejectCall) => {
-    const req = request({ host: '127.0.0.1', port, path, method, headers: { host: `127.0.0.1:${port}`, ...(body ? { 'content-type': 'application/json' } : {}), ...headers } }, (res) => {
+    const req = request({ agent: false, host: '127.0.0.1', port, path, method, headers: { host: `127.0.0.1:${port}`, ...(body ? { 'content-type': 'application/json' } : {}), ...headers } }, (res) => {
       const chunks = [];
       res.on('data', (chunk) => chunks.push(chunk));
       res.on('end', () => { const text = Buffer.concat(chunks).toString(); let json = null; try { json = JSON.parse(text); } catch { json = null; } resolveCall({ status: res.statusCode, text, json }); });
