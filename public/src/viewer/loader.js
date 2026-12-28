@@ -191,6 +191,7 @@ export async function loadSelectedCell(refresh = false) {
     const entry = await prepareSelectedLayout(record, refresh, generation, prepareRequest.signal);
     if (S.prepareController === prepareRequest) S.prepareController = null;
     if (generation !== S.loadGeneration || S.pendingLoadKey !== key || !entry) return false;
+    if (record.sourceType === 'oa') app.noteLoadStart(key); // the file may be new since beginLayoutLoad()
     const controller = new AbortController();
     S.loadController = controller;
     showLoading(`Loading ${entry.library || ''}/${entry.cell}/${entry.view || ''}`);

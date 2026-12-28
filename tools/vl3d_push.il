@@ -111,7 +111,7 @@ procedure(vl3dPushDump(top keys short)
           " push --cds-lib " vl3dPushQuoted(vl3dPushState->cdsLib) " --dump " vl3dPushQuoted(path) " --top " vl3dPushQuoted(top)
           " --unsaved " vl3dPushQuoted(buildString(unsaved ",")) " --data-dir " vl3dPushQuoted(vl3dPushState->dataDir)
           " --manifest " vl3dPushQuoted(strcat(vl3dPushState->dataDir "/manifest.json")) " 2>&1")
-        "" 'vl3dPushData 'vl3dPushData 'vl3dPushDone)
+        "" 'vl3dPushData 'vl3dPushData 'vl3dPushDone "" 0) ; 0: as fast as Virtuoso itself, the default is nice 10
       t
     else
       when(isFile(path) deleteFile(path))

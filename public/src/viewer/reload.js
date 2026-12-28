@@ -84,7 +84,7 @@ async function noteLoaded() {
   show('hidden');
   if (!key) return;
   const data = S.currentData;
-  const state = await (early?.key === key ? early.state : lookAt(key));
+  const state = (early?.key === key && await early.state) || await lookAt(key);
   early = null;
   if (!state || data !== S.currentData) return;
   Object.assign(watched, { key, known: state.revision, kind: state.kind });
