@@ -117,7 +117,7 @@ ignored:
 
 | Key | Meaning |
 |---|---|
-| `electrical.material` | `"Cu"`, `"Al"`, `"Au"`, `"W"` or `"poly"` (also `"copper"`, `"aluminum"`, …). Sets the default conductivity and current limits; without it the viewer guesses from the layer name and conductivity and marks the value *assumed* |
+| `electrical.material` | `"Cu"`, `"Al"`, `"Au"`, `"W"` or `"poly"` (also `"copper"`, `"aluminum"`, …). Sets the default conductivity and current limits; without it the viewer guesses from the layer name and the conductivities of the whole stack and marks the value *assumed* |
 | `electrical.limits` | current limits. Metals, in mA/µm² of cross-section: `jAvgMaPerUm2`, `jRmsMaPerUm2`, `jPeakMaPerUm2`. Vias and contacts, in mA per cut: `iAvgMaPerCut`, `iRmsMaPerCut`, `iPeakMaPerCut`. Give any subset |
 
 ```json

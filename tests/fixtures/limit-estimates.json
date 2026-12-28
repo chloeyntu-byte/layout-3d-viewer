@@ -1,56 +1,149 @@
 {
- "note": "A made-up stack and the default current limits it must get: mA/um2 for lines, mA per cut for vias and contacts. The viewer and the Iprobe backend test themselves against the same file.",
- "substrate": { "zTopUm": 0.2 },
- "layers": [
-  { "name": "PO", "kind": "poly", "zBottomUm": 0.35, "zTopUm": 0.5, "sheetResistanceOhmSq": 12 },
-  { "name": "CT", "kind": "contact", "zBottomUm": 0.5, "zTopUm": 0.9, "cutSizeUm": [ 0.1, 0.1 ], "upperLayer": "M1" },
-  { "name": "M1", "kind": "metal", "zBottomUm": 0.9, "zTopUm": 1.1, "material": "Cu" },
-  { "name": "V1", "kind": "via", "zBottomUm": 1.1, "zTopUm": 1.4, "cutSizeUm": [ 0.14, 0.14 ], "lowerLayer": "M1", "upperLayer": "M2" },
-  { "name": "M2", "kind": "metal", "zBottomUm": 1.4, "zTopUm": 1.65, "conductivitySPerM": 44000000 },
-  { "name": "V2", "kind": "via", "zBottomUm": 1.65, "zTopUm": 2.2, "cutSizeUm": [ 0.3, 0.4 ], "lowerLayer": "M2", "upperLayer": "M3", "material": "W" },
-  { "name": "M3", "kind": "metal", "zBottomUm": 2.2, "zTopUm": 3.1, "material": "Cu", "conductivitySPerM": 52000000 },
-  { "name": "V3", "kind": "via", "zBottomUm": 3.1, "zTopUm": 3.9, "cutSizeUm": [ 0.5, 0.5 ], "lowerLayer": "M3", "upperLayer": "M4" },
-  { "name": "M4", "kind": "metal", "zBottomUm": 3.9, "zTopUm": 5.4, "conductivitySPerM": 34000000 },
-  { "name": "V4", "kind": "via", "zBottomUm": 5.4, "zTopUm": 6.2, "cutSizeUm": [ 2, 2 ], "lowerLayer": "M4", "upperLayer": "RDL" },
-  { "name": "RDL", "kind": "metal", "zBottomUm": 6.2, "zTopUm": 9 },
-  { "name": "TOPAU", "kind": "metal", "zBottomUm": 11, "zTopUm": 15, "material": "Au" }
- ],
- "cases": [
+ "note": "Made-up stacks and the materials and default current limits they must get: mA/um2 for lines, mA per cut for vias and contacts. The viewer and the Iprobe backend test themselves against the same file.",
+ "stacks": [
   {
-   "name": "defaults",
-   "assumptions": {},
-   "limits": {
-    "PO": { "material": "poly" },
-    "CT": { "material": "W", "iAvgMaPerCut": 0.1, "iRmsMaPerCut": 0.398, "iPeakMaPerCut": 0.398 },
-    "M1": { "material": "Cu", "jAvgMaPerUm2": 10, "jRmsMaPerUm2": 59.4, "jPeakMaPerUm2": 121 },
-    "V1": { "material": "Cu", "iAvgMaPerCut": 0.196, "iRmsMaPerCut": 0.97608, "iPeakMaPerCut": 1.36808 },
-    "M2": { "material": "Cu", "jAvgMaPerUm2": 10, "jRmsMaPerUm2": 41.4, "jPeakMaPerUm2": 121 },
-    "V2": { "material": "W", "iAvgMaPerCut": 1.2, "iRmsMaPerCut": 1.944, "iPeakMaPerCut": 3.924 },
-    "M3": { "material": "Cu", "jAvgMaPerUm2": 10, "jRmsMaPerUm2": 17.4, "jPeakMaPerUm2": 121 },
-    "V3": { "material": "W", "iAvgMaPerCut": 1.25, "iRmsMaPerCut": 2.5, "iPeakMaPerCut": 8.175 },
-    "M4": { "material": "Al", "jAvgMaPerUm2": 5, "jRmsMaPerUm2": 8.19, "jPeakMaPerUm2": 78.8 },
-    "V4": { "material": "W", "iAvgMaPerCut": 20, "iRmsMaPerCut": 32.2, "iPeakMaPerCut": 130.8 },
-    "RDL": { "material": "Al", "jAvgMaPerUm2": 5, "jRmsMaPerUm2": 5.05, "jPeakMaPerUm2": 78.8 },
-    "TOPAU": { "material": "Au", "jAvgMaPerUm2": 6, "jRmsMaPerUm2": 3.92, "jPeakMaPerUm2": 87.8 }
-   }
+   "name": "mixed",
+   "substrate": { "zTopUm": 0.2 },
+   "layers": [
+    { "name": "PO", "kind": "poly", "zBottomUm": 0.35, "zTopUm": 0.5, "sheetResistanceOhmSq": 12 },
+    { "name": "CT", "kind": "contact", "zBottomUm": 0.5, "zTopUm": 0.9, "cutSizeUm": [ 0.1, 0.1 ], "upperLayer": "M1" },
+    { "name": "M1", "kind": "metal", "zBottomUm": 0.9, "zTopUm": 1.1, "material": "Cu" },
+    { "name": "V1", "kind": "via", "zBottomUm": 1.1, "zTopUm": 1.4, "cutSizeUm": [ 0.14, 0.14 ], "lowerLayer": "M1", "upperLayer": "M2" },
+    { "name": "M2", "kind": "metal", "zBottomUm": 1.4, "zTopUm": 1.65, "conductivitySPerM": 44000000 },
+    { "name": "V2", "kind": "via", "zBottomUm": 1.65, "zTopUm": 2.2, "cutSizeUm": [ 0.3, 0.4 ], "lowerLayer": "M2", "upperLayer": "M3", "material": "W" },
+    { "name": "M3", "kind": "metal", "zBottomUm": 2.2, "zTopUm": 3.1, "material": "Cu", "conductivitySPerM": 52000000 },
+    { "name": "V3", "kind": "via", "zBottomUm": 3.1, "zTopUm": 3.9, "cutSizeUm": [ 0.5, 0.5 ], "lowerLayer": "M3", "upperLayer": "M4" },
+    { "name": "M4", "kind": "metal", "zBottomUm": 3.9, "zTopUm": 5.4, "conductivitySPerM": 34000000 },
+    { "name": "V4", "kind": "via", "zBottomUm": 5.4, "zTopUm": 6.2, "cutSizeUm": [ 2, 2 ], "lowerLayer": "M4", "upperLayer": "RDL" },
+    { "name": "RDL", "kind": "metal", "zBottomUm": 6.2, "zTopUm": 9 },
+    { "name": "TOPAU", "kind": "metal", "zBottomUm": 11, "zTopUm": 15, "material": "Au" }
+   ],
+   "cases": [
+    {
+     "name": "defaults",
+     "assumptions": {},
+     "limits": {
+      "PO": { "material": "poly" },
+      "CT": { "material": "W", "iAvgMaPerCut": 0.1, "iRmsMaPerCut": 0.398, "iPeakMaPerCut": 0.398 },
+      "M1": { "material": "Cu", "jAvgMaPerUm2": 10, "jRmsMaPerUm2": 59.4, "jPeakMaPerUm2": 121 },
+      "V1": { "material": "Cu", "iAvgMaPerCut": 0.196, "iRmsMaPerCut": 0.97608, "iPeakMaPerCut": 1.36808 },
+      "M2": { "material": "Cu", "jAvgMaPerUm2": 10, "jRmsMaPerUm2": 41.4, "jPeakMaPerUm2": 121 },
+      "V2": { "material": "W", "iAvgMaPerCut": 1.2, "iRmsMaPerCut": 1.944, "iPeakMaPerCut": 3.924 },
+      "M3": { "material": "Cu", "jAvgMaPerUm2": 10, "jRmsMaPerUm2": 17.4, "jPeakMaPerUm2": 121 },
+      "V3": { "material": "Cu", "iAvgMaPerCut": 2.5, "iRmsMaPerCut": 4.575, "iPeakMaPerCut": 17.45 },
+      "M4": { "material": "Cu", "jAvgMaPerUm2": 10, "jRmsMaPerUm2": 10.5, "jPeakMaPerUm2": 121 },
+      "V4": { "material": "W", "iAvgMaPerCut": 20, "iRmsMaPerCut": 32.2, "iPeakMaPerCut": 130.8 },
+      "RDL": { "material": "Al", "jAvgMaPerUm2": 5, "jRmsMaPerUm2": 5.05, "jPeakMaPerUm2": 78.8 },
+      "TOPAU": { "material": "Au", "jAvgMaPerUm2": 6, "jRmsMaPerUm2": 3.92, "jPeakMaPerUm2": 87.8 }
+     }
+    },
+    {
+     "name": "edited",
+     "assumptions": { "temperatureRiseK": 5, "operatingTemperatureC": 125, "dielectricWPerMK": 0.6, "referenceWidthUm": 4, "pulseNs": 20 },
+     "limits": {
+      "PO": { "material": "poly" },
+      "CT": { "material": "W", "iAvgMaPerCut": 0.1, "iRmsMaPerCut": 0.207, "iPeakMaPerCut": 0.506 },
+      "M1": { "material": "Cu", "jAvgMaPerUm2": 10, "jRmsMaPerUm2": 31.7, "jPeakMaPerUm2": 187 },
+      "V1": { "material": "Cu", "iAvgMaPerCut": 0.196, "iRmsMaPerCut": 0.52528, "iPeakMaPerCut": 2.1168 },
+      "M2": { "material": "Cu", "jAvgMaPerUm2": 10, "jRmsMaPerUm2": 22.7, "jPeakMaPerUm2": 187 },
+      "V2": { "material": "W", "iAvgMaPerCut": 1.2, "iRmsMaPerCut": 1.0704, "iPeakMaPerCut": 6.072 },
+      "M3": { "material": "Cu", "jAvgMaPerUm2": 10, "jRmsMaPerUm2": 9.87, "jPeakMaPerUm2": 187 },
+      "V3": { "material": "Cu", "iAvgMaPerCut": 2.5, "iRmsMaPerCut": 2.675, "iPeakMaPerCut": 27 },
+      "M4": { "material": "Cu", "jAvgMaPerUm2": 10, "jRmsMaPerUm2": 6.31, "jPeakMaPerUm2": 187 },
+      "V4": { "material": "W", "iAvgMaPerCut": 20, "iRmsMaPerCut": 19.92, "iPeakMaPerCut": 202.4 },
+      "RDL": { "material": "Al", "jAvgMaPerUm2": 5, "jRmsMaPerUm2": 3.19, "jPeakMaPerUm2": 122 },
+      "TOPAU": { "material": "Au", "jAvgMaPerUm2": 6, "jRmsMaPerUm2": 2.64, "jPeakMaPerUm2": 136 }
+     }
+    }
+   ]
   },
   {
-   "name": "edited",
-   "assumptions": { "temperatureRiseK": 5, "operatingTemperatureC": 125, "dielectricWPerMK": 0.6, "referenceWidthUm": 4, "pulseNs": 20 },
-   "limits": {
-    "PO": { "material": "poly" },
-    "CT": { "material": "W", "iAvgMaPerCut": 0.1, "iRmsMaPerCut": 0.207, "iPeakMaPerCut": 0.506 },
-    "M1": { "material": "Cu", "jAvgMaPerUm2": 10, "jRmsMaPerUm2": 31.7, "jPeakMaPerUm2": 187 },
-    "V1": { "material": "Cu", "iAvgMaPerCut": 0.196, "iRmsMaPerCut": 0.52528, "iPeakMaPerCut": 2.1168 },
-    "M2": { "material": "Cu", "jAvgMaPerUm2": 10, "jRmsMaPerUm2": 22.7, "jPeakMaPerUm2": 187 },
-    "V2": { "material": "W", "iAvgMaPerCut": 1.2, "iRmsMaPerCut": 1.0704, "iPeakMaPerCut": 6.072 },
-    "M3": { "material": "Cu", "jAvgMaPerUm2": 10, "jRmsMaPerUm2": 9.87, "jPeakMaPerUm2": 187 },
-    "V3": { "material": "W", "iAvgMaPerCut": 1.25, "iRmsMaPerCut": 1.4575, "iPeakMaPerCut": 12.65 },
-    "M4": { "material": "Al", "jAvgMaPerUm2": 5, "jRmsMaPerUm2": 4.9, "jPeakMaPerUm2": 122 },
-    "V4": { "material": "W", "iAvgMaPerCut": 20, "iRmsMaPerCut": 19.92, "iPeakMaPerCut": 202.4 },
-    "RDL": { "material": "Al", "jAvgMaPerUm2": 5, "jRmsMaPerUm2": 3.19, "jPeakMaPerUm2": 122 },
-    "TOPAU": { "material": "Au", "jAvgMaPerUm2": 6, "jRmsMaPerUm2": 2.64, "jPeakMaPerUm2": 136 }
-   }
+   "name": "copper with thin lines and a pad layer",
+   "substrate": { "zTopUm": 0 },
+   "layers": [
+    { "name": "CT", "kind": "contact", "zBottomUm": 0.3, "zTopUm": 0.6, "cutSizeUm": [ 0.1, 0.1 ], "upperLayer": "M1" },
+    { "name": "M1", "kind": "metal", "zBottomUm": 0.6, "zTopUm": 0.8, "conductivitySPerM": 34000000 },
+    { "name": "V1", "kind": "via", "zBottomUm": 0.8, "zTopUm": 1, "cutSizeUm": [ 0.1, 0.1 ], "lowerLayer": "M1", "upperLayer": "M2" },
+    { "name": "M2", "kind": "metal", "zBottomUm": 1, "zTopUm": 1.2, "conductivitySPerM": 36000000 },
+    { "name": "V2", "kind": "via", "zBottomUm": 1.2, "zTopUm": 1.4, "cutSizeUm": [ 0.1, 0.1 ], "lowerLayer": "M2", "upperLayer": "M3" },
+    { "name": "M3", "kind": "metal", "zBottomUm": 1.4, "zTopUm": 1.6, "conductivitySPerM": 36000000 },
+    { "name": "V3", "kind": "via", "zBottomUm": 1.6, "zTopUm": 2.2, "cutSizeUm": [ 0.4, 0.4 ], "lowerLayer": "M3", "upperLayer": "M4" },
+    { "name": "M4", "kind": "metal", "zBottomUm": 2.2, "zTopUm": 5.2, "conductivitySPerM": 54000000 },
+    { "name": "VP", "kind": "via", "zBottomUm": 5.2, "zTopUm": 6, "cutSizeUm": [ 3, 3 ], "lowerLayer": "M4", "upperLayer": "AP" },
+    { "name": "AP", "kind": "metal", "zBottomUm": 6, "zTopUm": 7.5, "conductivitySPerM": 30000000 }
+   ],
+   "cases": [
+    {
+     "name": "defaults",
+     "assumptions": {},
+     "limits": {
+      "CT": { "material": "W", "iAvgMaPerCut": 0.1, "iRmsMaPerCut": 0.459, "iPeakMaPerCut": 0.459 },
+      "M1": { "material": "Cu", "jAvgMaPerUm2": 10, "jRmsMaPerUm2": 63.9, "jPeakMaPerUm2": 121 },
+      "V1": { "material": "Cu", "iAvgMaPerCut": 0.1, "iRmsMaPerCut": 0.644, "iPeakMaPerCut": 0.698 },
+      "M2": { "material": "Cu", "jAvgMaPerUm2": 10, "jRmsMaPerUm2": 50.3, "jPeakMaPerUm2": 121 },
+      "V2": { "material": "Cu", "iAvgMaPerCut": 0.1, "iRmsMaPerCut": 0.535, "iPeakMaPerCut": 0.698 },
+      "M3": { "material": "Cu", "jAvgMaPerUm2": 10, "jRmsMaPerUm2": 43.2, "jPeakMaPerUm2": 121 },
+      "V3": { "material": "Cu", "iAvgMaPerCut": 1.6, "iRmsMaPerCut": 4.352, "iPeakMaPerCut": 11.168 },
+      "M4": { "material": "Cu", "jAvgMaPerUm2": 10, "jRmsMaPerUm2": 9.18, "jPeakMaPerUm2": 121 },
+      "VP": { "material": "W", "iAvgMaPerCut": 45, "iRmsMaPerCut": 72.45, "iPeakMaPerCut": 294.3 },
+      "AP": { "material": "Al", "jAvgMaPerUm2": 5, "jRmsMaPerUm2": 6.91, "jPeakMaPerUm2": 78.8 }
+     }
+    },
+    {
+     "name": "edited",
+     "assumptions": { "temperatureRiseK": 5, "operatingTemperatureC": 125, "dielectricWPerMK": 0.6, "referenceWidthUm": 4, "pulseNs": 20 },
+     "limits": {
+      "CT": { "material": "W", "iAvgMaPerCut": 0.1, "iRmsMaPerCut": 0.239, "iPeakMaPerCut": 0.506 },
+      "M1": { "material": "Cu", "jAvgMaPerUm2": 10, "jRmsMaPerUm2": 33.9, "jPeakMaPerUm2": 187 },
+      "V1": { "material": "Cu", "iAvgMaPerCut": 0.1, "iRmsMaPerCut": 0.345, "iPeakMaPerCut": 1.08 },
+      "M2": { "material": "Cu", "jAvgMaPerUm2": 10, "jRmsMaPerUm2": 27.3, "jPeakMaPerUm2": 187 },
+      "V2": { "material": "Cu", "iAvgMaPerCut": 0.1, "iRmsMaPerCut": 0.292, "iPeakMaPerCut": 1.08 },
+      "M3": { "material": "Cu", "jAvgMaPerUm2": 10, "jRmsMaPerUm2": 23.8, "jPeakMaPerUm2": 187 },
+      "V3": { "material": "Cu", "iAvgMaPerCut": 1.6, "iRmsMaPerCut": 2.416, "iPeakMaPerCut": 17.28 },
+      "M4": { "material": "Cu", "jAvgMaPerUm2": 10, "jRmsMaPerUm2": 5.23, "jPeakMaPerUm2": 187 },
+      "VP": { "material": "W", "iAvgMaPerCut": 45, "iRmsMaPerCut": 44.82, "iPeakMaPerCut": 455.4 },
+      "AP": { "material": "Al", "jAvgMaPerUm2": 5, "jRmsMaPerUm2": 4.35, "jPeakMaPerUm2": 122 }
+     }
+    }
+   ]
+  },
+  {
+   "name": "aluminium",
+   "substrate": { "zTopUm": 0 },
+   "layers": [
+    { "name": "CT", "kind": "contact", "zBottomUm": 0.4, "zTopUm": 1, "cutSizeUm": [ 0.3, 0.3 ], "upperLayer": "M1" },
+    { "name": "M1", "kind": "metal", "zBottomUm": 1, "zTopUm": 1.5, "conductivitySPerM": 32000000 },
+    { "name": "V1", "kind": "via", "zBottomUm": 1.5, "zTopUm": 2.3, "cutSizeUm": [ 0.3, 0.3 ], "lowerLayer": "M1", "upperLayer": "M2" },
+    { "name": "M2", "kind": "metal", "zBottomUm": 2.3, "zTopUm": 2.8, "conductivitySPerM": 33000000 },
+    { "name": "V2", "kind": "via", "zBottomUm": 2.8, "zTopUm": 3.6, "cutSizeUm": [ 0.4, 0.4 ], "lowerLayer": "M2", "upperLayer": "M3" },
+    { "name": "M3", "kind": "metal", "zBottomUm": 3.6, "zTopUm": 5.6, "conductivitySPerM": 36000000 }
+   ],
+   "cases": [
+    {
+     "name": "defaults",
+     "assumptions": {},
+     "limits": {
+      "CT": { "material": "W", "iAvgMaPerCut": 0.45, "iRmsMaPerCut": 2.538, "iPeakMaPerCut": 2.943 },
+      "M1": { "material": "Al", "jAvgMaPerUm2": 5, "jRmsMaPerUm2": 24.7, "jPeakMaPerUm2": 78.8 },
+      "V1": { "material": "W", "iAvgMaPerCut": 0.45, "iRmsMaPerCut": 1.188, "iPeakMaPerCut": 2.943 },
+      "M2": { "material": "Al", "jAvgMaPerUm2": 5, "jRmsMaPerUm2": 17.1, "jPeakMaPerUm2": 78.8 },
+      "V2": { "material": "W", "iAvgMaPerCut": 0.8, "iRmsMaPerCut": 1.616, "iPeakMaPerCut": 5.232 },
+      "M3": { "material": "Al", "jAvgMaPerUm2": 5, "jRmsMaPerUm2": 7.17, "jPeakMaPerUm2": 78.8 }
+     }
+    },
+    {
+     "name": "edited",
+     "assumptions": { "temperatureRiseK": 5, "operatingTemperatureC": 125, "dielectricWPerMK": 0.6, "referenceWidthUm": 4, "pulseNs": 20 },
+     "limits": {
+      "CT": { "material": "W", "iAvgMaPerCut": 0.45, "iRmsMaPerCut": 1.332, "iPeakMaPerCut": 4.554 },
+      "M1": { "material": "Al", "jAvgMaPerUm2": 5, "jRmsMaPerUm2": 13.4, "jPeakMaPerUm2": 122 },
+      "V1": { "material": "W", "iAvgMaPerCut": 0.45, "iRmsMaPerCut": 0.6579, "iPeakMaPerCut": 4.554 },
+      "M2": { "material": "Al", "jAvgMaPerUm2": 5, "jRmsMaPerUm2": 9.81, "jPeakMaPerUm2": 122 },
+      "V2": { "material": "W", "iAvgMaPerCut": 0.8, "iRmsMaPerCut": 0.9424, "iPeakMaPerCut": 8.096 },
+      "M3": { "material": "Al", "jAvgMaPerUm2": 5, "jRmsMaPerUm2": 4.28, "jPeakMaPerUm2": 122 }
+     }
+    }
+   ]
   }
  ]
 }

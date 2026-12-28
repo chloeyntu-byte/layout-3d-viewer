@@ -105,15 +105,28 @@ export function roleOf(layer) {
   return semantic === 'cut' ? 'contact' : semantic || 'other';
 }
 
-// Last resort for a metal without a material: aluminium for aluminium-looking names (a word starting with AL or
-// AP, or containing RDL) and for a profile conductivity below that of thin copper lines, else copper. Always
-// reported as assumed.
+// Last resort for metals without a material, always reported as assumed. Aluminium by name (a word starting with AL
+// or AP, or containing RDL: pads, redistribution). The others are judged together, from the profile alone, because
+// a thin copper line conducts no better than aluminium: a stack is copper unless every conductivity it gives for
+// them, that of wide lines where known, is one of aluminium, on at least one metal too thick for that size effect.
 const ALUMINIUM_BELOW = 3.8e7;
-function guessMetal(name, electrical, thicknessUm) {
-  if (upper(name).split(/[^A-Z0-9]+/).some((word) => /^(AL|AP)/.test(word) || word.includes('RDL'))) return 'Al';
+const NO_SIZE_EFFECT_UM = 0.25;
+const aluminiumName = (name) => upper(name).split(/[^A-Z0-9]+/).some((word) => /^(AL|AP)/.test(word) || word.includes('RDL'));
+function profileConductivity(layer) {
+  const electrical = layer.electrical || {};
   const sheet = positive(electrical.sheetResistanceOhmSq);
-  const conductivity = positive(electrical.conductivitySPerM) ?? (sheet && thicknessUm > 0 ? 1 / (sheet * thicknessUm * 1e-6) : null);
-  return conductivity != null && conductivity < ALUMINIUM_BELOW ? 'Al' : 'Cu';
+  const thickness = positive(layer.thicknessUm);
+  const rho = (Array.isArray(electrical.rhoVsWidth) ? electrical.rhoVsWidth : []).map((pair) => positive(pair?.[1])).filter((value) => value != null);
+  const unit = rho.length && Math.max(...rho) < 1e-4 ? 1 : 1e-6; // ohm um, or ohm m
+  const known = [positive(electrical.conductivitySPerM) ?? (sheet && thickness ? 1 / (sheet * thickness * 1e-6) : null), rho.length ? 1 / (Math.min(...rho) * unit) : null];
+  return Math.max(...known.map((value) => value ?? 0)) || null;
+}
+function guessStackMetal(layers) {
+  const metals = layers.filter((layer) => roleOf(layer) === 'metal' && !aluminiumName(layer.name));
+  const declared = metals.map((layer) => materialName(layer.electrical?.material));
+  if (declared.includes('Cu')) return 'Cu';
+  const known = metals.filter((layer, k) => !declared[k] && profileConductivity(layer) != null);
+  return known.every((layer) => profileConductivity(layer) < ALUMINIUM_BELOW) && known.some((layer) => layer.thicknessUm >= NO_SIZE_EFFECT_UM) ? 'Al' : 'Cu';
 }
 
 // Limits a layer profile declares: `electrical.limits`, or the older per-width / per-cut keys.
@@ -160,6 +173,7 @@ export function buildTechnology({ layers = [], edits = {}, dielectrics = [], sub
   const editsOf = (layer) => edits.layers?.[upper(layer.name)] || {};
   const EDITABLE = ['metal', 'poly', 'via', 'contact'];
   const ownThickness = (layer) => (EDITABLE.includes(roleOf(layer)) ? positive(editsOf(layer).thicknessUm) : null);
+  const stackMetal = guessStackMetal(layers);
   const heightOf = heightMap(layers, ownThickness);
   const rule = thickRule(layers.filter((layer) => roleOf(layer) === 'metal').map((layer) => ownThickness(layer) ?? (Number(layer.thicknessUm) || 0)));
   const thickThresholdUm = positive(edits.thickThresholdUm) ?? rule.thresholdUm;
@@ -188,7 +202,7 @@ export function buildTechnology({ layers = [], edits = {}, dielectrics = [], sub
     const declared = materialName(electrical.material);
     if (own.material) put('material', own.material, 'user');
     else if (declared) put('material', declared, 'profile');
-    else put('material', role === 'poly' ? 'poly' : isCut ? (role === 'contact' || beside?.material !== 'Cu' ? 'W' : 'Cu') : guessMetal(layer.name, electrical, thicknessUm), 'assumed');
+    else put('material', role === 'poly' ? 'poly' : isCut ? (role === 'contact' || beside?.material !== 'Cu' ? 'W' : 'Cu') : aluminiumName(layer.name) ? 'Al' : stackMetal, 'assumed');
     record.materialSource = sources.material;
 
     if (isCut) {

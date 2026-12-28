@@ -653,9 +653,12 @@ api.on('tech:changed', recompute);
   dielectrics: […], substrate: {…}|null }
 ```
 
-* **Material**: user, `electrical.material` of the profile, else assumed: aluminium for names starting with
-  `AL`/`AP` or containing `RDL` and for metals whose profile conductivity is below 3.8×10⁷ S/m, copper for other metals, tungsten for contacts and for vias under a metal that is
-  not copper.
+* **Material**: user, `electrical.material` of the profile, else assumed. Aluminium for names starting with `AL`/`AP` or
+  containing `RDL` (pads, redistribution). The other metals are judged together, because thin copper lines conduct no better than aluminium:
+  they are aluminium only when the technology gives conductivities, all of them (for the widest line where it has a table over width) are below
+  3.8×10⁷ S/m, and at least one of these metals is 0.25 µm thick or more. Otherwise, also without any data, they are copper.
+  Only the profile and the layers of the layout count, so an edit of one layer never changes the guess for another. Tungsten for contacts and for vias under a metal
+  that is not copper. The *Technology* window marks these values *assumed*; *Apply to* in its editor changes a whole class at once.
 * **Conductivity and sheet resistance** describe the same thing. The best source that gives one also gives the
   other through the thickness (`derived`). Changing the material drops the profile's conductivity for that layer.
 * **Thick or thin**: a metal is thick compared with the process's own routing metal, or as the user says. The threshold

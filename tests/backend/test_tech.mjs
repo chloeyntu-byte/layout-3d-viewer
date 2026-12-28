@@ -138,14 +138,17 @@ const by = (table, name) => table.layers.find((entry) => entry.name === name);
 {
   // The Iprobe backend tests itself against the same numbers.
   const shared = JSON.parse(readFileSync(new URL('../fixtures/limit-estimates.json', import.meta.url), 'utf8'));
-  const stack = shared.layers.map(({ name, kind, zBottomUm, zTopUm, lowerLayer, upperLayer, ...electrical }) => layer(name, kind, zBottomUm, zTopUm - zBottomUm, electrical, { lowerLayer, upperLayer }));
-  for (const { name, assumptions, limits } of shared.cases) {
-    const table = buildTechnology({ layers: stack, substrate: shared.substrate, edits: mergeEdits({}, { assumptions }) });
-    for (const [layerName, { material, ...expected }] of Object.entries(limits)) {
-      const got = by(table, layerName);
-      assert.equal(got.material, material, layerName);
-      assert.deepEqual(Object.keys(got.limits), Object.keys(expected), layerName);
-      for (const [key, value] of Object.entries(expected)) assert.ok(Math.abs(got.limits[key] / value - 1) < 1e-6, `${name} ${layerName} ${key}: ${got.limits[key]} is not ${value}`);
+  for (const { name: stackName, substrate, layers, cases } of shared.stacks) {
+    const stack = layers.map(({ name, kind, zBottomUm, zTopUm, lowerLayer, upperLayer, ...electrical }) => layer(name, kind, zBottomUm, zTopUm - zBottomUm, electrical, { lowerLayer, upperLayer }));
+    for (const { name, assumptions, limits } of cases) {
+      const table = buildTechnology({ layers: stack, substrate, edits: mergeEdits({}, { assumptions }) });
+      for (const [layerName, { material, ...expected }] of Object.entries(limits)) {
+        const got = by(table, layerName);
+        assert.equal(got.material, material, `${stackName} ${layerName}`);
+        assert.equal(got.materialSource, layers.find((entry) => entry.name === layerName).material ? 'profile' : 'assumed');
+        assert.deepEqual(Object.keys(got.limits), Object.keys(expected), layerName);
+        for (const [key, value] of Object.entries(expected)) assert.ok(Math.abs(got.limits[key] / value - 1) < 1e-6, `${stackName} ${name} ${layerName} ${key}: ${got.limits[key]} is not ${value}`);
+      }
     }
   }
   // By hand: 3 um of copper, 6 um above the substrate, 10 K over 105 C.
@@ -164,8 +167,14 @@ const by = (table, name) => table.layers.find((entry) => entry.name === name);
   assert.ok(by(after, 'MB').limits.jRmsMaPerUm2 < 0.72 * by(before, 'MB').limits.jRmsMaPerUm2);
   assert.deepEqual(mergeEdits(typed, { assumptions: { temperatureRiseK: null } }).assumptions, undefined, 'null undoes it');
   assert.deepEqual(editsFromDocument(JSON.parse(JSON.stringify(after))).assumptions, { temperatureRiseK: 5 }, 'an exported table without edits');
-  // No material given: a poor conductor is taken for aluminium.
-  assert.equal(by(buildTechnology({ layers: [layer('MX', 'metal', 1, 1, { conductivitySPerM: 3.4e7 })] }), 'MX').material, 'Al');
+  // No material given: the metals of a stack are judged together, and copper wins when in doubt.
+  const guess = (...metals) => buildTechnology({ layers: metals.map(([name, t, electrical], k) => layer(name, 'metal', 1 + 5 * k, t, electrical)) }).layers.map((entry) => entry.material).join();
+  assert.equal(guess(['MX', 1, { conductivitySPerM: 3.4e7 }]), 'Al');
+  assert.equal(guess(['MX', 0.2, { conductivitySPerM: 3.4e7 }], ['MY', 0.2, { sheetResistanceOhmSq: 0.14 }]), 'Cu,Cu', 'only thin lines: the size effect explains it');
+  assert.equal(guess(['MX', 0.5, { conductivitySPerM: 3.4e7, rhoVsWidth: [[0.1, 0.029], [5, 0.0215]] }]), 'Cu', 'its wide lines conduct like copper');
+  assert.equal(guess(['MX', 0.5, { rhoVsWidth: [[0.1, 3.2e-8], [5, 2.9e-8]] }]), 'Al', 'ohm m');
+  assert.equal(guess(['MX', 0.5, {}], ['AP', 1.5, { conductivitySPerM: 3.1e7 }]), 'Cu,Al', 'a pad layer says nothing about the wiring');
+  assert.equal(guess(['MX', 0.5, { conductivitySPerM: 3.4e7 }], ['MY', 3, { material: 'Cu' }]), 'Cu,Cu');
 }
 
 // ---- thickness --------------------------------------------------------------------------------------------------
