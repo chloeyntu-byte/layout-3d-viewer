@@ -106,7 +106,7 @@ OA loading is optional and needs your own environment. Provide, in *Load setup* 
 - your license setting (`CDS_LIC_FILE` / `LM_LICENSE_FILE`, passed through unchanged),
 - your technology profile as described above.
 
-OA libraries are opened read-only; results are cached under `$XDG_CACHE_HOME/vl3d`. Virtuoso is never started as root (see "OA layouts as root" in [docs/USAGE.md](docs/USAGE.md)). Start with OA disabled using `--no-oa`.
+OA libraries are opened read-only; results are cached under `$XDG_CACHE_HOME/vl3d`. After an export a `virtuoso -nograph` stays ready for 10 minutes, so that the next one takes seconds; it holds one license and can be switched off, and `tools/vl3d_push.il` sends layouts from your own Virtuoso instead. Virtuoso is never started as root ([docs/USAGE.md](docs/USAGE.md)). Start with OA disabled using `--no-oa`.
 
 ## CLI for agents
 

@@ -356,6 +356,8 @@ changed = {
 * `shapes`, `idMap`, `runs` and `parts` are `null` together when the pairing is not known: more than half of a
   large layout is new, or the page could not read the file in a worker. Then start over, as for another layout.
 * The arrays are shared by all listeners: read them, do not write.
+* For OA exports the list may come from the exporter instead of a comparison of the two files. It has the same form and
+  meaning; two shapes that say the same are then told apart by the instance they came with.
 * `runs` is short after an ordinary edit (two or three stretches for a hundred thousand shapes) and is the form to
   send to a backend, together with `added` and `removed`.
 
