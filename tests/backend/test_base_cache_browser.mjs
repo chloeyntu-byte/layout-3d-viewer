@@ -237,13 +237,16 @@ try {
   const declared = await page.evaluate(async () => {
     const focus = window.VL3D.overlay.focus('net', { indices: window.nets('A', 'B') });
     const first = (await window.update(() => window.VL3D.requestRender())).frame;
+    await window.update(() => window.heat(window.nets('A', 'B'), 1)); const coloured = (await window.update(() => window.VL3D.requestRender())).frame.triangles;
+    window.VL3D.overlay.clearShapes('heat'); const idle = (await window.update(() => window.VL3D.requestRender())).frame;
     await window.update(() => window.heat(window.nets('A'), 1));
     const subset = (await window.update(() => window.heat(window.nets('B'), 2))).frame;
     focus.remove(); window.VL3D.overlay.clearShapes('heat'); await window.update(() => window.VL3D.requestRender());
-    return { first, subset, meshes: [first.meshes, subset.meshes] };
+    return { first, subset, meshes: [first.meshes, subset.meshes], triangles: [first.triangles, coloured, idle.triangles], kept: idle.meshes };
   });
   assert.equal(declared.first.path, 'cached'); assert.equal(declared.subset.path, 'cached', 'any part of the declared shapes');
   assert.equal(declared.meshes[0], declared.meshes[1], 'the declared shapes keep their meshes');
+  assert.ok(declared.kept === declared.meshes[0] && declared.triangles[0] === declared.triangles[2] && declared.triangles[1] > declared.triangles[0], `kept ready, but not drawn before they are coloured: ${JSON.stringify(declared.triangles)}`);
   const cloud = await page.evaluate(async () => {
     const { THREE } = window.VL3D, group = window.VL3D.overlay.group('cloud');
     const points = new THREE.Points(new THREE.BufferGeometry().setAttribute('position', new THREE.Float32BufferAttribute(Array.from({ length: 3000 }, (_, i) => [((i * 37) % 80) - 40, (i % 9) * 0.6, ((i * 61) % 80) - 40]).flat(), 3)),

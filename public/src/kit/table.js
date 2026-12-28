@@ -324,6 +324,7 @@ export function createTable(container, options = {}) {
     const { group } = item;
     const open = !state.collapsed.has(group.key);
     const line = el('div', 'vl3d-kit-tr is-group');
+    line.dataset.group = String(group.key);
     line.setAttribute('aria-expanded', String(open));
     const label = el('div', 'vl3d-kit-td is-left');
     label.setAttribute('role', 'gridcell');
@@ -377,6 +378,22 @@ export function createTable(container, options = {}) {
     }
     return finishRow(line, index);
   }
+  // A click needs the same element under press and release. While a row is pressed the rows are not drawn anew, whatever
+  // arrives; letGo() makes up for it once the click has been handled.
+  let held = null; // { row, pending }
+  const RELEASES = ['pointerup', 'pointercancel', 'blur'];
+  const CLICK_MS = 60; // from the release to its click (touch: not in the same task)
+  function letGo(event) {
+    if (event?.type === 'blur' && event.target !== window) return; // an element lost the focus, not the window
+    for (const type of RELEASES) window.removeEventListener(type, letGo, true);
+    const mine = held;
+    setTimeout(() => { if (mine && held === mine) drawHeld(); }, CLICK_MS);
+  }
+  function drawHeld() {
+    const pending = held?.pending;
+    held = null;
+    if (pending) render();
+  }
   function finishRow(line, index) {
     line.setAttribute('role', 'row');
     line.id = `${id}-${index}`;
@@ -386,6 +403,7 @@ export function createTable(container, options = {}) {
   }
   function render() {
     if (state.destroyed) return;
+    if (held) { held.pending = true; return; }
     const range = virtualWindow(body.scrollTop, body.clientHeight || 400, state.flat.count);
     const lines = document.createDocumentFragment();
     const missing = [];
@@ -452,18 +470,42 @@ export function createTable(container, options = {}) {
     clearTimeout(keyTimer);
     keyTimer = setTimeout(() => { const row = api.selectedRow(); if (row) options.onSelect?.(row); }, 160);
   });
-  const itemOf = (event) => { const line = event.target.closest('.vl3d-kit-tr'); return line ? { index: Number(line.dataset.index), item: state.flat.at(Number(line.dataset.index)) } : null; };
+  // What the row element under an event stands for: { index, row } or { index, group }. The rows may have been sorted
+  // again since it was drawn, so its key counts, not its place; index -1: not among the loaded rows any more.
+  function hitOf(event) {
+    const line = event.target.closest('.vl3d-kit-tr');
+    if (!line) return null;
+    const index = Number(line.dataset.index), item = state.flat.at(index), { key, group } = line.dataset;
+    if (group !== undefined) return { group, index: item?.type === 'group' && String(item.group.key) === group ? index : -1 };
+    if (key === undefined) return null;
+    const known = (row) => row != null && String(rowKey(row)) === key;
+    if (item?.type === 'row' && known(rowAt(item.index))) return { index, row: rowAt(item.index) };
+    for (const [page, rows] of state.pages) {
+      const at = rows.findIndex(known);
+      if (at >= 0) return { index: state.flat.indexOfRow(page * PAGE_SIZE + at), row: rows[at] };
+    }
+    return { index: -1, row: known(held?.row) ? held.row : null };
+  }
+  rowsElement.addEventListener('pointerdown', (event) => {
+    if (event.button !== 0) return;
+    const pending = Boolean(held?.pending);
+    held = null;
+    held = { row: hitOf(event)?.row || null, pending };
+    for (const type of RELEASES) window.addEventListener(type, letGo, true);
+  });
   rowsElement.addEventListener('click', (event) => {
-    const hit = itemOf(event);
-    if (!hit?.item || event.target.closest('button, a, input')) return;
+    const hit = hitOf(event);
+    if (!hit || event.target.closest('button, a, input')) { drawHeld(); return; }
+    const pending = held?.pending;
+    held = null;
     body.focus({ preventScroll: true });
-    if (hit.item.type === 'group') { state.cursor = hit.index; toggleGroup(hit.item.group.key); return; }
-    const row = moveCursor(hit.index);
-    if (row) options.onSelect?.(row);
+    if (hit.group !== undefined) { state.cursor = hit.index; toggleGroup(state.flat.at(hit.index)?.group?.key ?? hit.group); return; }
+    if (hit.index >= 0) moveCursor(hit.index);
+    else if (hit.row) { state.cursor = -1; state.selected = rowKey(hit.row); state.selectedSignature = JSON.stringify(hit.row); render(); } else if (pending) render();
+    if (hit.row) options.onSelect?.(hit.row);
   });
   rowsElement.addEventListener('dblclick', (event) => {
-    const hit = itemOf(event);
-    const row = hit?.item?.type === 'row' ? rowAt(hit.item.index) : null;
+    const row = hitOf(event)?.row;
     if (row && !event.target.closest('button')) options.onActivate?.(row);
   });
   body.addEventListener('scroll', () => { head.scrollLeft = body.scrollLeft; schedule(); }, { passive: true });
@@ -615,6 +657,7 @@ export function createTable(container, options = {}) {
     focus() { body.focus(); },
     destroy() {
       state.destroyed = true;
+      letGo();
       for (const timer of [pollTimer, searchTimer, keyTimer]) clearTimeout(timer);
       if (frameRequest) cancelAnimationFrame(frameRequest);
       resize?.disconnect();

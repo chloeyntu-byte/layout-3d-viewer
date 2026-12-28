@@ -83,6 +83,8 @@ Export and import
 ### Fixed
 
 - The *Analysis* menu stays inside the window.
+- `kit.table`: a click is no longer lost, or given to another row, when results arrive between press and release.
+- Shapes that are only kept ready (`overlay.focus`), or left over from the last selection, are neither drawn nor looked at while nothing is selected or coloured.
 - *Undo* in the Technology window works after the window was closed.
 - Large point clouds and arrow fields no longer block the page while their coordinates are converted.
 - `window.__VL3D_STATE.idleRender` is false from the start of a camera flight until its final frame.

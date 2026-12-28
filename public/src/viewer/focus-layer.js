@@ -12,6 +12,7 @@ const EDGE_FACES = Array.from({ length: 12 }, (_, edge) => {
   const a = EDGES[edge * 2], b = EDGES[edge * 2 + 1];
   return ((a & 1) === (b & 1) ? (a & 1 ? PX : NX) : 0) | ((a & 2) === (b & 2) ? (a & 2 ? PY : NY) : 0) | ((a & 4) === (b & 4) ? (a & 4 ? PZ : NZ) : 0);
 });
+const STYLED = 64;         // of vl3dFlag, see colors.js
 const MIN_SIDE_PX = 0.75; // as options/screen-lod.js: side faces lower than this are not drawn
 
 export const focusRoot = new THREE.Group();
@@ -136,7 +137,7 @@ function setCount(geometry, count) {
 
 // The camera stands still for as long as this layer is used, so the index buffers hold only what it
 // can see: faces towards the camera of records inside the view and, with `seen` (one byte per record,
-// see inspectFocus), of records with at least one visible pixel.
+// see inspectFocus), of records with at least one visible pixel. Shapes that are only kept ready are not drawn.
 function selectVisible(group, camera, pixels, seen) {
   const { mesh, edge, batch, slots } = group, both = mesh.material.side !== THREE.FrontSide;
   const positions = mesh.geometry.getAttribute('position').array, faces = mesh.geometry.getIndex().array, lines = edge.geometry.getIndex().array;
@@ -150,7 +151,8 @@ function selectVisible(group, camera, pixels, seen) {
     const vertices = group.polygon ? batch.vertexCount[slot] : 8, ends = group.polygon ? batch.edgeCount[slot] : 24;
     vertex += vertices; line += ends;
     if (seen && !seen[group.first + which]) continue;
-    if (batch.fillArray[(batch.vertexStart ? batch.vertexStart[slot] : slot) * 3] < -1) continue; // hidden by module isolation
+    const own = batch.vertexStart ? batch.vertexStart[slot] : slot;
+    if (!(batch.flagArray[own] & STYLED) || batch.fillArray[own * 3] < -1) continue; // hidden by module isolation
     const p = v * 3;
     if (group.polygon) {
       const bbox = slotBox(positions, p, vertices);
@@ -218,7 +220,9 @@ export function focusMask() { return inspectTarget && inspectTarget.userData; }
 export function inspectFocus(renderer, camera, pixels, { depth, mask }) {
   const count = groups.reduce((sum, group) => sum + group.slots.length, 0);
   const outlined = mask && groups.some((group) => group.batch.outlineCount && group.mesh.visible);
-  const cull = count >= CULL_MIN_RECORDS && !S.shapeTransparency; // translucent shapes hide nothing
+  // The meshes may be left over from a former selection or only declared: what counts is how many are styled now. The
+  // answer has to wait for everything drawn before it, a new base included.
+  const cull = Math.min(count, S.styledRecords.size) >= CULL_MIN_RECORDS && !S.shapeTransparency; // translucent shapes hide nothing
   if (inspectTarget) inspectTarget.userData.outlined = false;
   if (!outlined && !cull) return;
   const width = renderer.domElement.width, height = renderer.domElement.height;

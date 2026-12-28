@@ -161,12 +161,13 @@ try {
     window.__panel.replaceChildren(host);
     window.__served = { rows: 40, slow: 0 };
     window.__table = window.__api.ui.kit.table(host, {
-      id: 'narrow', noun: 'net', rowKey: 'net', sort: { key: 'c', desc: true }, exports: [{ label: 'CSV (spreadsheet)', run() {} }, { label: 'JSON', run() {} }], pollMs: 60,
+      id: 'narrow', noun: 'net', rowKey: 'net', sort: { key: 'c', desc: true }, onSelect: (row) => { window.__chosen = row.net; }, exports: [{ label: 'CSV (spreadsheet)', run() {} }, { label: 'JSON', run() {} }], pollMs: 60,
       columns: [{ key: 'net', title: 'Net', fixed: true, width: 90, grow: true }, { key: 'c', title: 'C total', kind: 'cap' }, { key: 'r', title: 'R', kind: 'ohm', priority: 1 }, { key: 'layers', title: 'Layers', width: 150, priority: 2 }, { key: 'module', title: 'Module' }],
       source: { async page(request) {
         const total = window.__served.rows;
         if (request.locate) await new Promise((done) => setTimeout(done, 220)); // several refreshes happen meanwhile
         const rows = Array.from({ length: total }, (_, index) => ({ net: `NET_WITH_A_LONG_NAME_${index}`, c: total - index, r: index, layers: 'M1 M2 M3', module: 'TOP' }));
+        if (window.__served.turned) rows.reverse();
         const located = request.locate ? rows.findIndex((row) => row.net === request.locate.net) : undefined;
         return { total, rows, page: 0, located, pending: window.__served.pending ? 3 : 0 };
       } },
@@ -226,6 +227,25 @@ try {
     return { answer, chosen, later: window.__table.selectedRow()?.net };
   });
   assert.deepEqual(found, { answer: true, chosen: 'NET_WITH_A_LONG_NAME_30', later: 'NET_WITH_A_LONG_NAME_30' });
+  // Results arrive between press and release and put the rows in another order: the click is still for the row that was pressed.
+  await page.evaluate(() => { window.__served.rows = 40; window.__table.refresh(); document.querySelector('#inspectorModeSlot .vl3d-kit-body').scrollTop = 0; });
+  await page.waitForTimeout(300);
+  const rowNames = () => table.locator('.vl3d-kit-tr[data-key]').evaluateAll((lines) => lines.map((line) => line.dataset.key));
+  const pressedRow = table.locator('.vl3d-kit-tr[data-key]').nth(2), pressed = await pressedRow.getAttribute('data-key'), spot = await pressedRow.boundingBox();
+  await page.mouse.move(spot.x + 30, spot.y + spot.height / 2); await page.mouse.down();
+  await page.evaluate(() => { window.__chosen = ''; window.__served.turned = true; window.__table.refresh(); });
+  await page.waitForTimeout(300); const during = await rowNames();
+  await page.mouse.up(); await page.waitForTimeout(200);
+  assert.equal(during[2], pressed, 'the pressed row stays where it is');
+  assert.deepEqual(await page.evaluate(() => [window.__chosen, window.__table.selectedRow()?.net]), [pressed, pressed]);
+  assert.equal(await table.locator('.vl3d-kit-tr[aria-selected="true"]').getAttribute('data-key'), pressed);
+  // Released elsewhere: no click, and the rows that arrived are drawn.
+  await page.evaluate(() => { window.__chosen = ''; document.querySelector('#inspectorModeSlot .vl3d-kit-body').scrollTop = 0; }); await page.waitForTimeout(150);
+  const topRow = await table.locator('.vl3d-kit-tr[data-key]').first().boundingBox(), order = await rowNames();
+  await page.mouse.move(topRow.x + 30, topRow.y + topRow.height / 2); await page.mouse.down();
+  await page.evaluate(() => { window.__served.turned = false; window.__table.refresh(); }); await page.waitForTimeout(200); assert.deepEqual(await rowNames(), order);
+  await page.mouse.move(5, 5); await page.mouse.up(); await page.waitForTimeout(200);
+  assert.equal(await page.evaluate(() => window.__chosen), ''); assert.notDeepEqual(await rowNames(), order);
   await page.evaluate(() => window.VL3D.modes.deactivate());
 
   // ---- Technology: placeholder stack, thickness, profile ---------------------------------------------------------------
