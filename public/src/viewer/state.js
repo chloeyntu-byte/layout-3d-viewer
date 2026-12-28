@@ -87,9 +87,12 @@ export const S = {
   lastAutoRotateAt: 0,
   renderSerial: 0,
   // What the requested frame changes (requestRender's scope) and how the last one was drawn
-  // (options/base-cache.js: { path: 'direct'|'base'|'cached', reason, focus, ms }; null without the option).
+  // (options/base-cache.js: { path: 'direct'|'base'|'part'|'cached', reason, focus, ms }; null without the option).
   frameBase: true,
   frameColors: false,
+  frameBoxes: [],
+  viaGrid: 0, // the grid the vias on screen are merged on; 0 = one by one
+  drawParts: null, // while only parts of the picture are drawn: { rect: [x0, y0, x1, y1] around them in clip space, cells } (pictureParts)
   lastFrame: null,
   fastDraftLayerCount: 0,
   lastHierarchyRows: [],

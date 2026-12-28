@@ -4,6 +4,7 @@
 // Cost model: no listener, label, legend or overlay => every hook returns after one property check.
 import * as THREE from '../vendor/three.module.min.js';
 import { shapeFootprints } from './geometry.js';
+import { createChangeLog } from './layout-changes.js';
 import { mergeBBoxes } from './model.js';
 import { requestPhysicalTrace } from './trace-client.js';
 import {
@@ -61,6 +62,7 @@ overlayRoot.renderOrder = OVERLAY_RENDER_ORDER;
 let shapeLayer = null;
 let loadedKey = '';
 let layoutPresent = false;
+const changeLog = createChangeLog();
 let stackCache = null;
 let lastSelection = null;
 let lastCamera = new Float64Array(10).fill(Number.NaN);
@@ -858,6 +860,9 @@ function pointCloud(owner, name, data = {}, initial = {}) {
   let options = { ...initial };
   const cloud = createPointCloud({ positions, values: numberArray(data.values, 'values', positions.length / 3), options, texture: colormap(options.colormap || DEFAULT_COLORMAP).texture(), mapPoint });
   const { key, live } = mountPrimitive(owner, name, cloud, options);
+  // Behind metal unless asked otherwise, also while a focus or the selection shows through it (render-loop.js).
+  const showThrough = () => { overlayGroups.get(key).group.userData.xray = options.xray === true; };
+  showThrough();
   primitiveLegend(owner, name, options, cloud.range);
   requestRender();
   return Object.freeze({
@@ -875,6 +880,7 @@ function pointCloud(owner, name, data = {}, initial = {}) {
       }
       options = { ...options, ...rest };
       cloud.setOptions(options, colormap(options.colormap || DEFAULT_COLORMAP).texture());
+      showThrough();
       primitiveLegend(owner, name, options, cloud.range);
       requestRender();
     },
@@ -1395,6 +1401,8 @@ function createApi(owner, descriptor = {}) {
       instances: layoutInstances,
       labels: layoutLabels,
       sourcePath: layoutSourcePath,
+      revision: () => changeLog.revision,
+      changedSince: (revision) => (layoutPresent ? changeLog.since(revision) : null),
     }),
     stack: Object.freeze({
       layers: stackLayers,
@@ -1929,7 +1937,9 @@ function registerMode(owner, spec = {}) {
   });
 }
 
-function cleanupActivation(activation) {
+// `keepDocks`: another mode follows, or the same one after a reload. The docks stay, dimmed, until openDock() takes
+// them over: closing and opening one resizes the picture twice, and each time all of it is drawn.
+function cleanupActivation(activation, keepDocks = false) {
   const { owner, tracked } = activation;
   try { activation.controller.abort(); } catch { /* already aborted */ }
   safely(`mode ${activation.id} deactivate()`, () => activation.entry.impl?.deactivate());
@@ -1943,22 +1953,27 @@ function cleanupActivation(activation) {
   if (tracked.actions.size) renderSelectionActions();
   if (shapeLayer?.owner === owner) clearShapeLayer();
   if (tracked.opacity.size) { for (const key of tracked.opacity) opacityLayers.delete(key); applyOpacity(); }
-  for (const dock of activation.docks) dock.remove();
+  for (const dock of activation.docks) {
+    if (keepDocks && !dock.removed) { dock.element.classList.add('is-outdated'); keptDocks.push(dock); } else dock.remove();
+  }
   requestRender();
 }
 
 // Synchronous: used by layout changes and remove(); returns the id that was active.
-function deactivateModeNow() {
+function deactivateModeNow(keepDocks = false) {
   const activation = activeMode;
   if (!activation) return null;
   activeMode = null;
-  cleanupActivation(activation);
+  cleanupActivation(activation, keepDocks);
   return activation.id;
 }
+const keptDocks = [];
+function dropKeptDocks() { for (const dock of keptDocks.splice(0)) dock.remove(); }
 
 function deactivateMode() {
   return enqueueMode(async () => {
     const previous = deactivateModeNow();
+    dropKeptDocks();
     pendingReactivate = null;
     if (previous) emit('mode:changed', { id: null, previous });
     renderModeSwitcher();
@@ -1975,9 +1990,21 @@ function openDock(activation, options = {}) {
   if (!viewport) return null;
   const existing = activation.docks.find((dock) => !dock.removed);
   if (existing) { if (options.title) existing.setTitle(options.title); return existing.body; }
-  const key = `${activation.id}.${options.position === 'right' ? 'right' : 'bottom'}`;
-  const dock = createDock({ viewport, title: options.title || modeHeading(activation.entry), position: options.position, size: options.size,
-    remembered: dockSizes()[key], onResize: (size) => { try { globalScope.localStorage?.setItem(DOCK_STORE, JSON.stringify({ ...dockSizes(), [key]: size })); } catch { /* not remembered */ } } });
+  const side = options.position === 'right' ? 'right' : 'bottom', title = options.title || modeHeading(activation.entry);
+  const remembered = dockSizes()[`${activation.id}.${side}`];
+  // The dock of the mode before, or of this one before a reload, is taken over: the picture keeps its size.
+  const kept = keptDocks.findIndex((candidate) => candidate.side === side);
+  let dock;
+  if (kept >= 0) {
+    [dock] = keptDocks.splice(kept, 1);
+    dock.element.classList.remove('is-outdated');
+    dock.setTitle(title);
+    dock.renew();
+    dock.fit(options.size, remembered);
+  } else {
+    dock = createDock({ viewport, title, position: side, size: options.size, remembered,
+      onResize: (size) => { try { globalScope.localStorage?.setItem(DOCK_STORE, JSON.stringify({ ...dockSizes(), [`${dock.element.dataset.mode}.${side}`]: size })); } catch { /* not remembered */ } } });
+  }
   dock.element.dataset.mode = activation.id;
   activation.docks.push(dock);
   return dock.body;
@@ -1985,54 +2012,57 @@ function openDock(activation, options = {}) {
 
 function activateMode(id, params = {}) {
   return enqueueMode(async () => {
-    let entry = modeEntries.get(String(id));
-    if (!entry) throw codedError('E9003', `Unknown analysis mode: ${id}`);
-    if (!entry.impl) {
-      await loadLazyExtension(entry.extension);
-      entry = modeEntries.get(String(id));
-      if (!entry?.impl) {
-        if (entry) entry.failed = `Extension ${entry.extension} did not register this mode`;
-        renderModeSwitcher();
-        throw codedError('E8011', `Extension ${entry?.extension || '?'} did not register mode ${id}`);
-      }
-    }
-    if (layoutPresent && bootFinished) await Promise.race([userDataReady, new Promise((resolveWait) => setTimeout(resolveWait, 1500))]); // the user's technology and passives
-    const availability = modeAvailability(entry);
-    if (!availability.available) throw codedError('E9003', `${entry.title} is not available: ${availability.reason}`);
-    const previous = deactivateModeNow();
-    const controller = new AbortController();
-    const activation = {
-      id: entry.id, owner: entry.extension, entry, params: { ...(params || {}) }, controller, docks: [],
-      tracked: { opacity: new Set(), groups: new Set(), labels: new Set(), legends: new Set(), panels: new Set(), toolbar: new Set(), actions: new Set(), unsubscribe: new Set() },
-    };
-    activeMode = activation;
-    const panel = hasDocument ? createPanel(entry.extension, { id: `mode-${entry.id}`, title: modeHeading(entry), location: 'inspector', order: 5, open: true }) : null;
-    if (panel) {
-      const section = panel.closest('details');
-      section?.setAttribute('data-mode', entry.id);
-      // The active mode's panel sits at the top of the inspector when the viewer offers a slot.
-      const slot = bridge?.inspectorModeSlot?.();
-      if (slot && section) slot.append(section);
-      bridge?.analysisMode?.(true, { entered: true });
-    }
-    const ctx = Object.freeze({
-      panel,
-      params: Object.freeze({ ...activation.params }),
-      signal: controller.signal,
-      dock: (options) => openDock(activation, options || {}),
-    });
-    try {
-      await entry.impl.activate(ctx);
-    } catch (error) {
-      if (activeMode === activation) { activeMode = null; cleanupActivation(activation); }
-      renderModeSwitcher();
-      if (previous) emit('mode:changed', { id: null, previous });
-      throw error;
-    }
-    pendingReactivate = null;
-    emit('mode:changed', { id: entry.id, previous });
-    renderModeSwitcher();
+    try { await activateModeNow(id, params); } finally { dropKeptDocks(); } // what the mode did not take over again
   });
+}
+async function activateModeNow(id, params) {
+  let entry = modeEntries.get(String(id));
+  if (!entry) throw codedError('E9003', `Unknown analysis mode: ${id}`);
+  if (!entry.impl) {
+    await loadLazyExtension(entry.extension);
+    entry = modeEntries.get(String(id));
+    if (!entry?.impl) {
+      if (entry) entry.failed = `Extension ${entry.extension} did not register this mode`;
+      renderModeSwitcher();
+      throw codedError('E8011', `Extension ${entry?.extension || '?'} did not register mode ${id}`);
+    }
+  }
+  if (layoutPresent && bootFinished) await Promise.race([userDataReady, new Promise((resolveWait) => setTimeout(resolveWait, 1500))]); // the user's technology and passives
+  const availability = modeAvailability(entry);
+  if (!availability.available) throw codedError('E9003', `${entry.title} is not available: ${availability.reason}`);
+  const previous = deactivateModeNow(true);
+  const controller = new AbortController();
+  const activation = {
+    id: entry.id, owner: entry.extension, entry, params: { ...(params || {}) }, controller, docks: [],
+    tracked: { opacity: new Set(), groups: new Set(), labels: new Set(), legends: new Set(), panels: new Set(), toolbar: new Set(), actions: new Set(), unsubscribe: new Set() },
+  };
+  activeMode = activation;
+  const panel = hasDocument ? createPanel(entry.extension, { id: `mode-${entry.id}`, title: modeHeading(entry), location: 'inspector', order: 5, open: true }) : null;
+  if (panel) {
+    const section = panel.closest('details');
+    section?.setAttribute('data-mode', entry.id);
+    // The active mode's panel sits at the top of the inspector when the viewer offers a slot.
+    const slot = bridge?.inspectorModeSlot?.();
+    if (slot && section) slot.append(section);
+    bridge?.analysisMode?.(true, { entered: true });
+  }
+  const ctx = Object.freeze({
+    panel,
+    params: Object.freeze({ ...activation.params }),
+    signal: controller.signal,
+    dock: (options) => openDock(activation, options || {}),
+  });
+  try {
+    await entry.impl.activate(ctx);
+  } catch (error) {
+    if (activeMode === activation) { activeMode = null; cleanupActivation(activation); }
+    renderModeSwitcher();
+    if (previous) emit('mode:changed', { id: null, previous });
+    throw error;
+  }
+  pendingReactivate = null;
+  emit('mode:changed', { id: entry.id, previous });
+  renderModeSwitcher();
 }
 
 async function loadLazyExtension(extensionId) {
@@ -2150,7 +2180,7 @@ function onLayoutCleared() {
   // An active mode is stopped for the old layout and re-activated with the same params for the new one.
   if (activeMode) {
     const params = modeParamsNow(activeMode); // [engine-render]
-    const id = deactivateModeNow();
+    const id = deactivateModeNow(true);
     pendingReactivate = { id, params };
     emit('mode:changed', { id: null, previous: id });
   }
@@ -2173,13 +2203,15 @@ function changeDetails(changed) {
   return {
     cells: [...(changed.cells || [])], layers: [...(changed.layers || [])],
     shapes: changed.shapes ? { added: changed.shapes.added, removed: changed.shapes.removed } : null,
-    idMap: changed.idMap || null, runs: changed.runs || null, parts: changed.parts ? { ...changed.parts } : null, recentred: changed.recentred !== false,
+    nets: changed.nets ? [...changed.nets] : null, idMap: changed.idMap || null, runs: changed.runs || null, parts: changed.parts ? { ...changed.parts } : null, recentred: changed.recentred !== false,
   };
 }
 
 function onLayoutLoaded(changed = null) {
   layoutPresent = true;
   loadedKey = bridge.loadKey() || bridge.layoutKey();
+  changeLog.note(changed);
+  passivesService.load(changed); techService.load(changed);
   stackCache = null;
   lastSelection = null;
   labelsDirty = true;
@@ -2193,16 +2225,15 @@ function onLayoutLoaded(changed = null) {
     pendingReactivate = null;
     const entry = modeEntries.get(id);
     if (entry && modeAvailability(entry).available) activateMode(id, params).catch((error) => warn(`mode ${id} could not be re-activated`, error));
+    else dropKeptDocks();
   }
   maybeDeepLink();
 }
 
 // [engine-render] The file of the opened layout changed and its new content is on screen, with view and
-// selection as before. Follows 'layout:loaded', after the active mode was activated again.
+// selection as before. Follows 'layout:loaded' at once: the viewer does not wait for any mode or plugin.
 function onLayoutReloaded(details) {
-  enqueueMode(async () => {
-    emit('layout:reloaded', () => ({ info: layoutInfo(), changed: changeDetails(details?.changed || {}) }));
-  });
+  emit('layout:reloaded', () => ({ info: layoutInfo(), changed: changeDetails(details?.changed || {}) }));
 }
 // [engine-render] A mode may say with which parameters it wants to be activated again after a reload.
 function modeParamsNow(activation) {

@@ -202,7 +202,7 @@ function netRecordOf(shapes) {
   return record;
 }
 
-function normalizeShape(shape, shapeIndex) {
+export function normalizeShape(shape, shapeIndex) {
   shape.shapeIndex = shapeIndex;
   shape.hierPath = normalizedText(shape.hierPath);
   shape.layer = normalizedLayer(shape.layer);
@@ -234,6 +234,9 @@ function patchedShapeLists(shapes, former) {
       list.sort((first, second) => first.shapeIndex - second.shapeIndex);
       if (list.length) result.set(key, list); else result.delete(key);
     }
+    if (former.reordered) for (const [key, list] of result) {
+      if (list.some((shape, position) => position && shape.shapeIndex < list[position - 1].shapeIndex)) result.set(key, [...list].sort((first, second) => first.shapeIndex - second.shapeIndex));
+    }
     return { result, keys: [...touched.keys()] };
   };
   const byNet = lists(index.shapesByNet, (shape) => shape.netKey);
@@ -242,28 +245,32 @@ function patchedShapeLists(shapes, former) {
     const list = byNet.result.get(key);
     if (list) nets.set(key, netRecordOf(list)); else nets.delete(key);
   }
-  return { shapesByNet: byNet.result, shapesByScopeLayer: lists(index.shapesByScopeLayer, scopeLayerKey).result, nets };
+  return { shapesByNet: byNet.result, shapesByScopeLayer: lists(index.shapesByScopeLayer, scopeLayerKey).result, nets, touchedNets: byNet.keys };
 }
 
 // Same index, built as a generator that yields progress every few thousand shapes so a caller can
 // spread a large layout over several event-loop turns. The generator's return value is the index.
-// `former` (a reload, viewer/loader.js): { index, added, removedShapes, inPlace } of the layout this one was
-// read again from. All shapes but data.shapes[added] are indexed records of it, and with `inPlace` they
-// also kept their numbers.
+// `former` (a reload, viewer/loader.js): { index, added, removedShapes, inPlace, same } of the layout this one
+// was read again from. All shapes but data.shapes[added] are indexed records of it, and with `inPlace` they are
+// the very objects its lists hold, under their present numbers (`reordered`: not in the order they were in). `same`: names of the parts that did not change.
 export function* buildLayoutIndexSteps(data, former = null) {
   const startedAt = performance.now();
   const instances = Array.isArray(data.instances) ? data.instances : [];
   const shapes = Array.isArray(data.shapes) ? data.shapes : [];
-  const instancesByPath = new Map();
-  const childrenByPath = new Map();
+  const kept = (part) => Boolean(former?.same?.includes(part));
+  const instancesKept = kept('instances');
+  const instancesByPath = instancesKept ? former.index.instancesByPath : new Map();
+  const childrenByPath = instancesKept ? former.index.childrenByPath : new Map();
   let shapesByNet = new Map();
   let shapesByScopeLayer = new Map();
-  const pinsByPath = new Map();
-  const connectionsByOccurrence = new Map();
-  const netGraph = new Map();
+  const pinsKept = kept('pins') && Array.isArray(data.pins), connectionsKept = kept('connections');
+  const pinsByPath = pinsKept ? former.index.pinsByPath : new Map();
+  const connectionsByOccurrence = connectionsKept ? former.index.connectionsByOccurrence : new Map();
+  const netGraph = connectionsKept ? former.index.netGraph : new Map();
   let nets = new Map();
+  let touchedNets = null;
 
-  for (const instance of instances) {
+  if (!instancesKept) for (const instance of instances) {
     instance.hierPath = normalizedText(instance.hierPath || instance.path);
     instance.parentPath = normalizedText(instance.parentPath || parentHierarchyPath(instance.hierPath));
     instance.depth = hierarchyDepth(instance.hierPath);
@@ -273,7 +280,7 @@ export function* buildLayoutIndexSteps(data, former = null) {
 
   if (former?.inPlace) {
     for (const shapeIndex of former.added) normalizeShape(shapes[shapeIndex], shapeIndex);
-    ({ shapesByNet, shapesByScopeLayer, nets } = patchedShapeLists(shapes, former));
+    ({ shapesByNet, shapesByScopeLayer, nets, touchedNets } = patchedShapeLists(shapes, former));
   } else {
     const fresh = former ? new Set(former.added) : null;
     for (let shapeIndex = 0; shapeIndex < shapes.length; shapeIndex += 1) {
@@ -286,24 +293,24 @@ export function* buildLayoutIndexSteps(data, former = null) {
     for (const [key, list] of shapesByNet) nets.set(key, netRecordOf(list));
   }
 
-  const explicitPins = (Array.isArray(data.pins) ? data.pins : [])
+  const explicitPins = pinsKept ? former.index.pins : (Array.isArray(data.pins) ? data.pins : [])
     .map((pin, index) => normalizedPin(pin, index))
     .filter(Boolean);
   // An explicit empty array is authoritative, including terminal-free OA cells.
   const pins = Array.isArray(data.pins) ? explicitPins : inferPins(data, shapesByScopeLayer);
-  for (const pin of pins) {
+  if (!pinsKept) for (const pin of pins) {
     const inferred = /geometric|stream/i.test(pin.source);
     pin.netKey = scopedNetKey(pin.hierPath, pin.net || (!inferred ? pin.terminal : ''));
     addMapList(pinsByPath, pin.hierPath, pin);
   }
 
-  const explicitConnections = (Array.isArray(data.connections) ? data.connections : [])
+  const explicitConnections = connectionsKept ? former.index.connections : (Array.isArray(data.connections) ? data.connections : [])
     .map((connection, index) => normalizedConnection(connection, index))
     .filter(Boolean);
   // Bounding-box proximity cannot prove electrical contact (holes, bends and
   // overlapping layers are common). Only exported terminal mappings join scopes.
   const connections = explicitConnections;
-  for (const connection of connections) {
+  if (!connectionsKept) for (const connection of connections) {
     connection.parentNetKey = scopedNetKey(connection.parentPath, connection.parentNet);
     connection.childNetKey = scopedNetKey(connection.occurrencePath, connection.childFormalNet || connection.terminal);
     addMapList(connectionsByOccurrence, connection.occurrencePath, connection);
@@ -312,17 +319,24 @@ export function* buildLayoutIndexSteps(data, former = null) {
     }
   }
 
-  const netRows = [...nets.values()].map((record) => ({
+  const rowOf = (record) => ({
     ...record,
     layers: [...record.layers].sort(),
     connectionCount: netGraph.get(record.key)?.size || 0,
-  })).sort((first, second) => (
+  });
+  let netRows;
+  if (touchedNets && connectionsKept) {
+    const touched = new Set(touchedNets);
+    netRows = former.index.netRows.filter((row) => !touched.has(row.key));
+    for (const key of touched) if (nets.has(key)) netRows.push(rowOf(nets.get(key)));
+  } else netRows = [...nets.values()].map(rowOf);
+  netRows.sort((first, second) => (
     second.shapeCount - first.shapeCount
     || first.net.localeCompare(second.net)
     || first.path.localeCompare(second.path)
   ));
 
-  const maxDepth = instances.reduce((maximum, instance) => Math.max(maximum, instance.depth), 0);
+  const maxDepth = instancesKept ? former.index.maxDepth : instances.reduce((maximum, instance) => Math.max(maximum, instance.depth), 0);
   const explicitConnectivity = connections.some((connection) => !/geometric/i.test(connection.source));
   const explicitPinData = pins.some((pin) => !/geometric|stream/i.test(pin.source));
   return {

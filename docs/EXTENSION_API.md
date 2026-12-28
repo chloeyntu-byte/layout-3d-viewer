@@ -196,7 +196,7 @@ is loaded. API objects are frozen; event handlers run inside `try/catch`.
 | Type | Payload | When |
 |---|---|---|
 | `layout:loaded` | `{ info, changed }` | after a layout is built (see `layout.info()`). `changed` is `null` when a layout was opened, and says [what changed](#what-changed-in-a-reload) when the file of the opened one was read again (1.3.0) |
-| `layout:reloaded` | `{ info, changed }` | the file of the opened layout changed and its new content is on screen, with camera, layers, selection and section as before. Follows `layout:cleared` and `layout:loaded`, after the active mode was activated again. The same [`changed`](#what-changed-in-a-reload). Added in 1.3.0 |
+| `layout:reloaded` | `{ info, changed }` | the file of the opened layout changed and its new content is on screen, with camera, layers, selection and section as before. Follows `layout:cleared` and `layout:loaded` at once: the viewer waits for no plugin, and an active mode is activated again right after it. The same [`changed`](#what-changed-in-a-reload). Added in 1.3.0 |
 | `layout:cleared` | `{}` | before the next layout replaces the current one; per-layout overlays are already gone |
 | `selection:changed` | `{ selection }` | nets, modules, pin or physical-trace result changed (same object as `selection.get()`) |
 | `pick` | `{ shapeIndex, layer, netKey, hierPath, point:{x,y,zUm}, button, shiftKey, altKey, ctrlKey, pin, clientX, clientY, pickMs }` | click without drag on the canvas (left or right button). Hit fields are `null` on empty space; `pin` is set when the click selected a pin marker; `clientX/clientY` are the pointer position (pass them to `camera.ray()` to hit your own 3D objects) |
@@ -208,7 +208,7 @@ is loaded. API objects are frozen; event handlers run inside `try/catch`.
 | `mode:changed` | `{ id, previous }` | the active analysis mode changed (`id: null` = Off) |
 | `excitation:changed` | `{ source }` | the excitation document was set (`source` of the document) or cleared (`null`) |
 | `plugins:changed` | `{ plugins }` | a plugin was switched, found or lost, or a backend state seen by the page changed (`plugins.list()`) |
-| `passives:changed` | `{ reason, layout }` | the user's list (`reason: 'user'` or `'import'`) or the word table (`'patterns'`) of `api.passives` changed; call `list()` again |
+| `passives:changed` | `{ reason, layout }` | the user's list (`reason: 'user'` or `'import'`) or the word table (`'patterns'`) of `api.passives` changed; call `list()` again. Not sent when a layout is loaded or reloaded: use `layout:loaded` |
 | `tech:changed` | `{ technologyId, source }` | a technology value was edited (`source: 'user'`), imported (`'import'`) or reset (`'reset'`). Not sent when a layout loads: use `layout:loaded` |
 
 ### `api.layout`
@@ -225,6 +225,8 @@ is loaded. API objects are frozen; event handlers run inside `try/catch`.
 | `instances(filter?)` | `[{ hierPath, name, masterCell, masterLibrary, bbox, depth }]` from the layout index. `filter.hierPath` selects that occurrence and its subtree (`hierPathExact: true` for the occurrence only); `filter.master` matches the master cell or `library/cell` |
 | `labels(filter?)` | text labels of stream imports (`labels` in the layout JSON, see [LAYOUT_JSON.md](LAYOUT_JSON.md#optional-text-labels)): `[{ text, layer, x, y, hierPath, mapped, … }]`, `[]` when the layout has none. `filter.layer` (case-insensitive name, or `"<layer>/<datatype>"` for unmapped ones), `filter.text` (exact string or a `RegExp`) |
 | `devices()` | `[{ hierPath, kind, cell, bbox }]`; `kind` from `deviceScopes` (`mos`, `bipolar`, `diode`, `capacitor`, `resistor`, `inductor`) or `unknown`; module/geometry scopes are left out |
+| `revision()` | number of the reading on screen; keep it with a result (1.3.0) |
+| `changedSince(revision)` | what the reloads since then changed, or `null`: see [What changed in a reload](#what-changed-in-a-reload) (1.3.0) |
 | `sourcePath()` | promise of the server-side file path, or `null` (browser file, static demo) |
 
 ### `api.stack`
@@ -291,9 +293,9 @@ Picks behind the section plane or inside a hidden module are skipped by the view
 | `shapeColors(name, { indices, colors }, { dimOthers? })` | explicit colours (`0xRRGGBB`, `'#rrggbb'` or any `THREE.Color` input). Returns `{ applied }` |
 | `clearShapes(name?)` | restores normal colours if the caller owns the active colouring (and the name matches when given), and removes the caller's `shapeOpacity` of that name (all of them without a name) |
 | `shapeOpacity(name, { indices, opacity })` | opacity of existing shapes, 0–1, one number or one per index; `0` hides a shape and takes it out of picking. Independent of the shape colouring. Several names add up: the lowest opacity wins. In-between values are drawn as an ordered pixel pattern (63 steps), so there is no blending order to care about and overlays inside a faded shape stay visible. A merged via cluster is as opaque as its most opaque via. Returns `{ applied }` |
-| `points(name, { positions, values }, opts?)` | one point per `x, y, zUm` triple, coloured and sized by value, one draw call, hidden by metal in front of it. `opts`: `colormap`, `min`, `max`, `log`, `sizePx` (number or `[min, max]` from the lowest to the highest value), `opacity`, `threshold` (points below it are not drawn), `legend: { title, unit }`, `hideWhileMoving`. Returns `{ update(patch), remove(), pick(clientX, clientY, radiusPx?), count, range }`. `update` takes new `positions`, `values` or any option; options alone only change uniforms, so sliders are cheap. `pick` returns `{ index, value, at: { x, y, zUm }, distancePx }` of the nearest drawn point or `null` (metal in front is not considered) |
+| `points(name, { positions, values }, opts?)` | one point per `x, y, zUm` triple, coloured and sized by value, one draw call, hidden by metal in front of it. `opts`: `colormap`, `min`, `max`, `log`, `sizePx` (number or `[min, max]` from the lowest to the highest value), `opacity`, `threshold` (points below it are not drawn), `legend: { title, unit }`, `hideWhileMoving`, `xray` (`true`: not hidden by metal while a `focus` with `xray` is shown). Returns `{ update(patch), remove(), pick(clientX, clientY, radiusPx?), count, range }`. `update` takes new `positions`, `values` or any option; options alone only change uniforms, so sliders are cheap. `pick` returns `{ index, value, at: { x, y, zUm }, distancePx }` of the nearest drawn point or `null` (metal in front is not considered) |
 | `arrows(name, { at, dir, values? }, opts?)` | one arrow per triple in `at`, one instanced draw call. `dir` is the arrow in µm; with `opts.lengthUm` only its direction counts and all arrows are equally long, whatever the Z scale. `opts`: `lengthUm`, `widthUm` (head width, default a third of the length), `anchor` (`'center'`, `'tail'`, `'tip'`), `color` or with `values` `colormap`, `min`, `max`, `log`, `legend`; `opacity`, `hideWhileMoving`. Returns `{ update(patch), remove(), count, range }`; new `values` only rewrite colours. Without a GPU every arrow costs about as much as a via: keep it to a few thousand |
-| `focus(name, { indices, xray?, others?: { color?, dim? \| opacity? } } \| null)` | the shapes an analysis is about. `xray: true` draws them in front of whatever covers them, coloured or in their layer colours, so an inner net stays visible under supply metal or a coil; among themselves they still hide each other. `others` fades the rest as `dimOthers` does (`dim` 0–1, or `opacity` = 1 − `dim`; a `dimOthers` of the active colouring wins). Neither sorts nor blends anything, so both are cheap without a GPU. The meshes are kept ready for shapes that are coloured in turns; for speed alone a focus is not needed. Returns `{ update(patch), remove() }`; several names add up. Forgotten when the mode ends and on layout changes. Overlay groups drawn while a focus shows through are not hidden by the layout either. Added in 1.3.0 |
+| `focus(name, { indices, xray?, others?: { color?, dim? \| opacity? } } \| null)` | the shapes an analysis is about. `xray: true` draws them in front of whatever covers them, coloured or in their layer colours, so an inner net stays visible under supply metal or a coil; among themselves they still hide each other, and so do several names. `others` fades the rest as `dimOthers` does (`dim` 0–1, or `opacity` = 1 − `dim`; a `dimOthers` of the active colouring wins). Neither sorts nor blends anything, so both are cheap without a GPU. The meshes are kept ready for shapes that are coloured in turns; for speed alone a focus is not needed. Returns `{ update(patch), remove() }`; several names add up. Forgotten when the mode ends and on layout changes. Overlay groups drawn while a focus shows through are not hidden by the layout either, except point clouds and groups with `userData.xray = false`. Added in 1.3.0 |
 | `shapeLayer()` | `{ owner, name, count }` of the active shape colouring, or `null` |
 | `label(name, { at:{x,y,zUm}, text, kind?, anchor?, offsetPx? })` | screen-space HTML label that follows the 3D point; `text` may contain `\n` for several lines; `kind` `info`/`value`/`warn`, `anchor` `top` (above the point, with a pointer) or `center`; `offsetPx: [dx, dy]` shifts it on screen (pixels, +y down). One label per name; returns `{ update(patch), remove() }`. Labels are re-placed only when the camera, viewport or Z mapping changes |
 | `legend(name, { title, unit, min, max, colormap, log?, marks? } \| null)` | colour bar in the lower-right corner of the viewport, labelled at both ends and at round values between them. `marks: [{ value, label? }]` draws a line across the bar for each threshold inside the range, with its label above. The `legend` option of `shapeScalars`, `points` and `arrows` takes `marks` too. `null` removes it |
@@ -338,6 +340,7 @@ keep what is still right and work out only the rest:
 ```ts
 changed = {
   cells: string[], layers: string[],   // master cells and layers that have a shape that came or went
+  nets: string[] | null,               // keys of the nets that have one
   shapes: { added: Int32Array, removed: Int32Array } | null,   // new indices; indices of the former layout
   idMap: Int32Array | null,            // former shape index -> index now, -1 when the shape is gone
   runs: [from, to, count][] | null,    // idMap as stretches: from+i -> to+i for i < count
@@ -353,7 +356,7 @@ changed = {
 * `parts.stack`: the layer stack is different (height, role or electrical data of a layer, dielectrics, the profile).
   Results that use it are then out of date even if no shape changed. Shape counts do not matter, and neither does a
   new layer as long as the file gives all heights.
-* `shapes`, `idMap`, `runs` and `parts` are `null` together when the pairing is not known: more than half of a
+* `nets`, `shapes`, `idMap`, `runs` and `parts` are `null` together when the pairing is not known: more than half of a
   large layout is new, or the page could not read the file in a worker. Then start over, as for another layout.
 * The arrays are shared by all listeners: read them, do not write.
 * For OA exports the list may come from the exporter instead of a comparison of the two files. It has the same form and
@@ -373,6 +376,28 @@ api.on('layout:loaded', ({ changed }) => {
   // changed.shapes.added may touch other results: test them against the new shapes.
 });
 ```
+
+An analysis that is switched off keeps its results and asks when it is used again, however many reloads later:
+
+```js
+const kept = { revision: api.layout.revision(), net, shapes: indices, bbox, value };   // when it was worked out
+// later
+const since = api.layout.changedSince(kept.revision);   // null: another layout, or too long ago: start over
+if (since && !since.touches({ nets: [kept.net], bbox: kept.bbox, margin: 5 })) {
+  kept.shapes = since.map(kept.shapes);                 // still right; its shapes under their present numbers
+  kept.revision = since.revision;
+}
+```
+
+| `changedSince(revision)` | |
+|---|---|
+| `same` | nothing at all changed |
+| `touches({ nets?, shapes?, bbox?, margin?, layers? })` | `true` if one of these nets has a shape that came or went, one of these shapes (numbers as of `revision`) is gone, or a shape came or went within `margin` µm of `bbox` (on `layers`, if given). Always `true` when the layer stack changed |
+| `map(indices)` | `Int32Array` of the present numbers, `-1` for a shape that is gone |
+| `nets` | `Set` of the net keys with a changed shape |
+| `parts` | as above |
+
+It covers the last 12 reloads. Nothing is computed until it is asked.
 
 ## UI kit
 
@@ -551,7 +576,7 @@ const passive = await api.passives.containing(shapeIndex);   // null for a shape
 | Member | Notes |
 |---|---|
 | `list({ signal?, onProgress? })` | all passives of the layout, computed once and shared by all callers. `progress.stage` is `'match'`, `'collect'` or `'recognise'`. Aborting one caller does not stop the others; a rejected promise is an `AbortError` |
-| `containing(shapeIndex, { signal? })` | the passive whose windings or shields include the shape, or `null`. A miss costs the shape's hierarchy depth (microseconds on any layout); a hit groups that one module's conductors and is cached |
+| `containing(shapeIndex, { signal? })` | the passive whose windings or shields include the shape, or `null`. A miss costs the shape's hierarchy depth (microseconds on any layout); a hit groups that one module's conductors and is cached. After a reload results go on, under the new shape numbers, for every module without a changed conductor or pin |
 | `moduleOf(hierPath)` | synchronous, name rules only: `{ id, hierPath, kind, source, matched }` or `null` |
 | `add(hierPath \| shapeIndices, kind, { label? })` | marks a module, or a set of shapes (a net, a trace result), as `'inductor'` or `'transformer'`; returns its id. Overrides the name rules |
 | `remove(id)` | not a passive any more. A module that still matches by name is excluded; `remove('exclude:<path>')` lifts that. Returns whether anything changed |
@@ -701,7 +726,7 @@ table and clears it.
 
 * Layout: micrometres, the coordinates of `data().shapes`.
 * World: `X = x − centerX`, `Y` = visual height, `Z = −(y − centerY)`, where `center` is the
-  middle of the layout bounding box. `Y` is exaggerated by the Z-scale slider and is not linear
+  middle of the layout bounding box when it was opened (a reload may keep it although the box grew). `Y` is exaggerated by the Z-scale slider and is not linear
   in `zUm` in general. Always convert with `api.stack.toWorld` and listen to `view:changed`.
 * Physical heights (`zUm`) are the viewer's resolved stack: calibrated profile heights when the
   layout carries them, otherwise an approximate stack (`approximate: true`).

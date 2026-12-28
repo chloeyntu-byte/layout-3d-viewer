@@ -5,6 +5,8 @@
 // frame. While this option is active every instanced batch is drawn through merged, non-instanced
 // meshes that hold the same boxes:
 //   * spatial tiles (~4 000 boxes), so zooming in really skips what is outside the view;
+//   * of a tile that reaches out of the view (or, after a reload, out of the part that is drawn again) only the
+//     boxes inside it;
 //   * per tile only the faces that can face the camera (the others would be culled one by one);
 //   * metals thinner than MIN_SIDE_PX on screen are drawn as their top faces only;
 //   * optionally (`lod.via-size` > 0) so are vias/contacts narrower than that many pixels. Off by
@@ -19,10 +21,12 @@ import { renderer } from '../renderer.js';
 import { camera } from '../scene-graph.js';
 import { createEdgeMaterial } from '../materials.js';
 import { requestRender } from '../render-loop.js';
+import { reachesParts } from '../base-cache-state.js';
 import { addHook, defineOption, getOption, preHooks, removeHook, softwareRendererName } from '../option-registry.js';
 
 const TILE_BOXES = 4096;       // aim
 const MAX_TILE_BOXES = 8191;   // 8 corners each, 16-bit indices
+const LINE_REACH = 0.004;      // in clip space: an outline reaches a pixel or two over its box
 const MIN_SIDE_PX = 0.75;      // a side face lower than this on screen is not drawn
 const toHalf = THREE.DataUtils.toHalfFloat;
 
@@ -47,7 +51,7 @@ function faceSet(key) {
   let set = faceSets.get(key);
   if (!set) {
     const pattern = key.split(' ').flatMap((name) => FACES[name]);
-    set = { index: sharedIndex(key, pattern), perBox: pattern.length };
+    set = { index: sharedIndex(key, pattern), pattern, perBox: pattern.length };
     faceSets.set(key, set);
   }
   return set;
@@ -59,11 +63,12 @@ let viaPixels = 0; // `lod.via-size`, read once per frame
 const attached = new Set(); // batches with a `softLod` record
 
 // A geometry whose dispose() leaves the shared index buffers alone while other tiles use them; only
-// turning the option off releases those too.
+// turning the option off releases those too. `ownIndex`: the one for some of its boxes (useBoxes).
 let releaseIndices = false;
 function tileGeometry() {
   const geometry = new THREE.BufferGeometry();
-  geometry.dispose = function dispose() { if (!releaseIndices) this.index = null; THREE.BufferGeometry.prototype.dispose.call(this); };
+  geometry.ownIndex = null;
+  geometry.dispose = function dispose() { if (this.ownIndex) this.index = this.ownIndex; else if (!releaseIndices) this.index = null; THREE.BufferGeometry.prototype.dispose.call(this); };
   return geometry;
 }
 
@@ -218,8 +223,67 @@ function ensureLines(batch, tile) {
   original.add(tile.lines);
 }
 
+// Draws only `boxes` (numbers within the tile) of a tile's geometry: an index buffer of its own.
+function useBoxes(geometry, boxes, boxCount, pattern, room) {
+  if (!geometry.ownIndex || geometry.ownIndex.array.length < boxCount * pattern.length) {
+    if (geometry.ownIndex) { const { index } = geometry; geometry.index = geometry.ownIndex; THREE.BufferGeometry.prototype.dispose.call(geometry); geometry.index = index; }
+    geometry.ownIndex = new THREE.BufferAttribute(new Uint16Array(Math.min(room, Math.ceil(boxCount * 1.5)) * pattern.length), 1);
+    geometry.ownIndex.setUsage(THREE.DynamicDrawUsage);
+  }
+  const { array } = geometry.ownIndex, used = boxCount * pattern.length;
+  for (let box = 0, at = 0; box < boxCount; box += 1) { const first = boxes[box] * 8; for (let corner = 0; corner < pattern.length; corner += 1) array[at++] = first + pattern[corner]; }
+  geometry.ownIndex.clearUpdateRanges();
+  if (used) geometry.ownIndex.addUpdateRange(0, used);
+  geometry.ownIndex.needsUpdate = true;
+  geometry.setIndex(geometry.ownIndex);
+  geometry.setDrawRange(0, used);
+}
+
+// Does the box whose corners start at array[p] reach into one of the parts that are drawn (S.drawParts)?
+const partClip = new THREE.Matrix4();
+function inParts(array, p) {
+  const m = partClip.elements;
+  let x0 = Infinity, y0 = Infinity, x1 = -Infinity, y1 = -Infinity;
+  for (let corner = 0; corner < 8; corner += 1) {
+    const at = p + corner * 3, x = array[at], y = array[at + 1], z = array[at + 2];
+    const w = m[3] * x + m[7] * y + m[11] * z + m[15];
+    if (!(w > 1e-9)) return true;
+    const px = (m[0] * x + m[4] * y + m[8] * z + m[12]) / w, py = (m[1] * x + m[5] * y + m[9] * z + m[13]) / w;
+    if (px < x0) x0 = px; if (px > x1) x1 = px; if (py < y0) y0 = py; if (py > y1) y1 = py;
+  }
+  return reachesParts(S.drawParts.cells, x0 - LINE_REACH, y0 - LINE_REACH, x1 + LINE_REACH, y1 + LINE_REACH);
+}
+
+// The boxes of a tile that reach into the view: their count, numbers in `inside`; -1 when (nearly) all do.
+const inside = new Uint16Array(MAX_TILE_BOXES);
+const localView = new THREE.Frustum();
+const localClip = new THREE.Matrix4();
+function boxesInView(tile, matrixWorld) {
+  const cuts = [];
+  localView.setFromProjectionMatrix(localClip.multiplyMatrices(viewProjection, matrixWorld));
+  const { min, max } = tile.box;
+  for (const { normal: n, constant } of localView.planes) { // planes the whole tile is inside of do not matter
+    if (Math.min(n.x * min.x, n.x * max.x) + Math.min(n.y * min.y, n.y * max.y) + Math.min(n.z * min.z, n.z * max.z) + constant < 0) cuts.push([n.x, n.y, n.z, constant]);
+  }
+  if (!cuts.length && !S.drawParts) return -1;
+  if (S.drawParts) partClip.multiplyMatrices(camera.projectionMatrix, camera.matrixWorldInverse).multiply(matrixWorld);
+  const { array } = tile.position;
+  let count = 0;
+  for (let box = 0, p = 0; box < tile.count; box += 1, p += 24) {
+    let seen = true;
+    for (let index = 0; index < cuts.length; index += 1) {
+      const cut = cuts[index], [x, y, z] = cut;
+      if ((x > 0 ? array[p + 21] : array[p]) * x + (y > 0 ? array[p + 22] : array[p + 1]) * y + (z > 0 ? array[p + 23] : array[p + 2]) * z + cut[3] < 0) { seen = false; break; }
+    }
+    if (seen && S.drawParts) seen = inParts(array, p);
+    if (seen) { inside[count] = box; count += 1; }
+  }
+  return count > tile.count * 0.9 ? -1 : count;
+}
+
 const frustum = new THREE.Frustum();
 const viewProjection = new THREE.Matrix4();
+const partMatrix = new THREE.Matrix4();
 const eye = new THREE.Vector3();
 
 // Which faces of a tile can be seen from the camera, and whether its sides are worth drawing.
@@ -271,16 +335,28 @@ function syncBatch(batch, pixels) {
     tile.worldBox.copy(tile.box).applyMatrix4(mesh.matrixWorld);
     const inView = frustum.intersectsBox(tile.worldBox);
     tile.mesh.visible = inView;
+    const boxes = inView && !S.fastMode ? boxesInView(tile, mesh.matrixWorld) : -1;
     if (inView && mesh.visible) {
       const faces = facesFor(tile, batch, pixels);
-      if (faces !== tile.faces) {
+      if (boxes >= 0) {
+        tile.faces = '';
+        useBoxes(tile.mesh.geometry, inside, boxes, faceSet(faces).pattern, tile.count);
+      } else if (faces !== tile.faces) {
         const set = faceSet(faces);
         tile.faces = faces;
         tile.mesh.geometry.setIndex(set.index);
         tile.mesh.geometry.setDrawRange(0, tile.count * set.perBox);
       }
     }
-    if (edgeObject?.visible) { if (inView) ensureLines(batch, tile); if (tile.lines) tile.lines.visible = inView; }
+    if (!edgeObject?.visible) continue;
+    if (inView) ensureLines(batch, tile);
+    if (!tile.lines) continue;
+    tile.lines.visible = inView;
+    if (boxes >= 0) { useBoxes(tile.lines.geometry, inside, boxes, EDGES, tile.count); tile.someLines = true; } else if (inView && tile.someLines) {
+      tile.lines.geometry.setIndex(sharedIndex('edges', EDGES));
+      tile.lines.geometry.setDrawRange(0, tile.count * EDGES.length);
+      tile.someLines = false;
+    }
   }
 }
 
@@ -288,7 +364,12 @@ function beforeFrame() {
   if (wireframeToggle?.checked) { for (const batch of [...attached]) detach(batch); return; } // wireframe draws the originals
   for (const batch of attached) if (batch.disposed) detach(batch);
   camera.updateMatrixWorld();
-  frustum.setFromProjectionMatrix(viewProjection.multiplyMatrices(camera.projectionMatrix, camera.matrixWorldInverse));
+  viewProjection.multiplyMatrices(camera.projectionMatrix, camera.matrixWorldInverse);
+  if (S.drawParts) { // only a part of the picture is drawn: the view through it
+    const [x0, y0, x1, y1] = S.drawParts.rect;
+    viewProjection.premultiply(partMatrix.set(2 / (x1 - x0), 0, 0, -(x1 + x0) / (x1 - x0), 0, 2 / (y1 - y0), 0, -(y1 + y0) / (y1 - y0), 0, 0, 1, 0, 0, 0, 0, 1));
+  }
+  frustum.setFromProjectionMatrix(viewProjection);
   eye.setFromMatrixPosition(camera.matrixWorld);
   viaPixels = getOption('lod.via-size');
   const pixels = renderer.domElement.height / (2 * Math.tan(THREE.MathUtils.degToRad(camera.fov) / 2));

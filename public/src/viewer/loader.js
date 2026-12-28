@@ -1,6 +1,5 @@
 // Layout loading pipeline: worker read, decode, prepare, activate.
 import { buildLayoutIndexSteps } from '../model.js';
-import { buildSearchIndex } from '../search-index.js';
 import { SRC_URL } from './dom.js';
 import { S, app } from './state.js';
 import { loadPhases, viewHistory } from './state.js';
@@ -23,12 +22,15 @@ import { updateHighlightOptions, updateLayerPanel } from './panels/layers.js';
 import { updateHierarchyPanel } from './panels/hierarchy.js';
 import { updateNetPanel } from './panels/nets.js';
 import { updateInspector } from './panels/inspector.js';
+import { scheduleSearchIndex } from './find.js';
+import { updateLayout } from './layout-update.js';
 import { beginLayoutLoad, entryKey, finishLayoutLoad, hideLoading, mergeManifestEntry, renderCatalogOptions, selectTypedRecord, showLoading } from './load-ui.js';
 
 let lastFetchTiming = null;
 let workerTiming = null;
 // Fingerprints of the readings of server files, for the next reading of the same file (layout-delta.js).
 const printsOf = new WeakMap();
+let idleReader = null; // the worker of the last reading: its code is compiled, which is most of the time of the next one
 
 // Reads and parses a layout in a module worker (public/src/layout-worker.js); the page receives the
 // shapes in slices, each deserialised in its own task, instead of one long JSON.parse. Resolves to
@@ -37,9 +39,10 @@ const printsOf = new WeakMap();
 // result has the unchanged shapes and parts of `former` in it, and its delta is in `layoutDeltas`.
 export const layoutDeltas = new WeakMap(); // raw layout -> { idMap, added, removed, ids, same, former }
 function readLayoutInWorker(request, signal, onProgress, former = null) {
-  let worker;
+  let worker = idleReader;
+  idleReader = null;
   try {
-    worker = new Worker(new URL('./layout-worker.js', SRC_URL), { type: 'module' });
+    worker ||= new Worker(new URL('./layout-worker.js', SRC_URL), { type: 'module' });
   } catch (cause) {
     return Promise.reject(Object.assign(new Error(cause.message), { workerUnavailable: true }));
   }
@@ -49,8 +52,9 @@ function readLayoutInWorker(request, signal, onProgress, former = null) {
     let received = 0;
     let started = false;
     let same = [];
-    const finish = (settle, value) => {
-      worker.terminate();
+    const finish = (settle, value, reuse = false) => {
+      worker.onmessage = worker.onerror = null;
+      if (reuse && !idleReader) idleReader = worker; else worker.terminate();
       signal?.removeEventListener('abort', abort);
       settle(value);
     };
@@ -87,7 +91,7 @@ function readLayoutInWorker(request, signal, onProgress, former = null) {
         received += items.length;
         onProgress?.(received, shapes.length);
       } else if (message.type === 'done') {
-        finish(resolve, data);
+        finish(resolve, data, true);
       } else if (message.type === 'error') {
         finish(reject, Object.assign(new Error(message.message), { stage: message.stage, status: message.status }));
       }
@@ -309,12 +313,26 @@ export async function activateLayout(rawData, sourceName, generation, startedAt,
   lastFetchTiming = null;
   let phaseAt = performance.now();
   const phase = (name) => { const now = performance.now(); phases[name] = (phases[name] || 0) + now - phaseAt; phaseAt = now; };
+  const delta = layoutDeltas.get(rawData)?.former === S.currentElectricalData ? layoutDeltas.get(rawData) : null;
+  if (delta && options.changed) {
+    const current = () => generation === S.loadGeneration;
+    try {
+      const updated = await updateLayout(rawData, delta, { startedAt, phases, changed: options.changed, ready: () => options.beforeCommit?.(), current });
+      if (updated) options.afterLoaded?.(true);
+      if (updated !== null) return updated;
+    } catch (error) { // half-way: the long way below replaces everything
+      console.warn('The layout could not be updated in place; it is built anew', error);
+      if (delta.ids) rawData.shapes.forEach((shape, index) => { shape.id = delta.ids[index]; });
+      layoutDeltas.delete(rawData);
+      return activateLayout(rawData, sourceName, generation, startedAt, options);
+    }
+    phaseAt = performance.now();
+  }
   // Everything up to the commit below is prepared off to the side: the live layout stays intact (and
   // is kept on cancel), and long passes run in slices so the page keeps painting and stays cancelable.
   S.layoutBuilding = true;
   try {
     let shapes = rawData.shapes;
-    const delta = layoutDeltas.get(rawData)?.former === S.currentElectricalData ? layoutDeltas.get(rawData) : null;
     if (Array.isArray(rawData.shapes)) {
       shapes = new Array(rawData.shapes.length);
       if (!(await runBuildSliced(copyInputRecords(rawData.shapes, shapes, delta, S.currentData?.shapes), generation))) return false;
@@ -380,7 +398,7 @@ export async function activateLayout(rawData, sourceName, generation, startedAt,
     ]));
     rebuildLayerMeta();
     S.currentIndex = index;
-    S.searchIndex = buildSearchIndex(S.currentIndex, app.searchExtras());
+    scheduleSearchIndex();
     if (findInput) { findInput.disabled = false; findInput.value = ''; }
     app.closeFindResults();
     S.selectedHierarchyPaths = new Set();
@@ -394,7 +412,7 @@ export async function activateLayout(rawData, sourceName, generation, startedAt,
       hierarchyDepthInput.max = String(S.currentIndex.maxDepth);
       hierarchyDepthInput.value = String(Math.min(S.currentIndex.maxDepth, 3));
     }
-    phase('searchIndexMs');
+    phase('stateMs');
     const buildStartedAt = performance.now();
     window.clearTimeout(S.fastModeTimer);
     S.fastMode = false;

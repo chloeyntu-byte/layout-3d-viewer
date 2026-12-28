@@ -62,7 +62,7 @@ export function bindEvents() {
   traceMode?.addEventListener('change', () => {
     cancelPhysicalTrace(true);
     if (traceScope) traceScope.disabled = !physicalMode();
-    if (S.currentData) { buildConnectorGeometry(); requestRender(); }
+    if (S.currentData) { buildConnectorGeometry(); updateMaterialState(); } // new vias: outlines and opacity as chosen
     S.selectedNetKeys.clear();
     if (S.selectedRenderRecord?.kind === 'pin') selectPin(S.selectedRenderRecord.pin, false);
     else updateAllColors();
@@ -212,9 +212,8 @@ export function bindEvents() {
   });
   viaMerge?.addEventListener('change', () => {
     buildConnectorGeometry();
-    updateWireframeVisibility();
+    updateMaterialState();
     updateAllColors();
-    requestRender();
   });
   fovScale?.addEventListener('input', () => {
     camera.fov = Number(fovScale.value || 50);

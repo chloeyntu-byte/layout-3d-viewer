@@ -119,7 +119,7 @@ order there is the panel order), and make the core feature start from nothing in
 ## How a frame is drawn
 
 ```
-requestRender(scope)          scope: 'overlay' | 'colors' | none (= anything may have changed)
+requestRender(scope)          scope: 'overlay' | 'colors' | { boxes } | none (= anything may have changed)
       |
   renderFrame ---- moving? --------------> motion preview   draft outlines of the top layers, 1x pixels
       |
@@ -131,6 +131,8 @@ requestRender(scope)          scope: 'overlay' | 'colors' | none (= anything may
       |
       |-- base ----> layout in its plain colours --> colour + depth target           about one full frame,
       |                                                      |                        leaves the target behind
+      |-- part ----> the same, only in the rectangles where    --->|
+      |              shapes came or went (after a reload)     |
       '-- cached --------------------------------------------+
                                                              v
                  target -> canvas (colour and depth), faded there around a selection or a heat map;
@@ -161,9 +163,13 @@ does not change: another net is selected, a heat map gets new values, a slider f
   `materials.js`), so the copy can mix in the target colour as the shaders would have lit it. Only the tone
   mapping makes a small difference.
 * **In front.** With `focus({ xray })` or *Selection in front* the stored depth is left out: the copy writes
-  the far plane, so the overlay pass covers the layout and only its own parts hide each other.
+  the far plane, so the overlay pass covers the layout and only its own parts hide each other. Overlay groups with
+  `userData.xray = false` (point clouds by default) are drawn before that, against the stored depth.
 * **Same bytes.** Without fading, the target gives what the canvas would show: it has the canvas's sample count
   and is flagged like an XR target, for which three.js uses the canvas's tone mapping and colour space.
+* **Parts of it.** After a reload `requestRender({ boxes })` names the world boxes in which shapes came or went.
+  `pictureParts()` makes small rectangles of them (a long wire is taken in pieces). They are cleared and marked in the
+  stencil buffer of the target, and one pass draws what reaches into them (`S.drawParts`). The result is that of a new base, to one step of 255.
 * **When the target is reused.** Every caller of `requestRender()` that does not state a scope invalidates it.
   With a scope, camera, drawing-buffer size and `S.plainColorSerial` must match.
 
@@ -187,35 +193,52 @@ through `updateAllColors()`, must call `requestRender()` without a scope.
 
 ## Reload when the file changes
 
-`viewer/reload.js` asks `GET /api/layouts/watch?key=` every second while the page is visible (0.15 s while a
+`viewer/reload.js` asks `GET /api/layouts/watch?key=` every half second while the page is visible (0.1 s while a
 change settles). The server only looks at size, time and inode of the files behind the layout
 (`tools/layout_watch.mjs`), so nothing runs when no viewer asks. New data is read and compared beside
-the running scene and swapped in by `activateLayout()` in one step; view, selection and mode are restored
-before the first new frame.
+the running scene. A layout that differs in a few shapes is then taken over in place by `updateLayout()`
+(`viewer/layout-update.js`); any other goes through `activateLayout()`, which builds the scene anew off to the side,
+swaps it in and restores view and selection before the first new frame.
 
 ```
 file changed -> layout-worker.js     bytes, scanLayout(): place and 64-bit print of every shape and part
                     |                alignShapes(prints of the reading on screen, new prints) -> idMap, added, removed
                     v                parse and send only the added shapes and the parts that differ
+                    |                (an OA export writes this pairing down itself; then the layout file is not read)
              loader.js               new raw layout = former shapes by reference + added ones  (layoutDeltas)
-                    |                display records: kept (same number), or copied with the new number
-                    v
+                    |
+                    v                in place, one short step on the page
+             layout-update.js        the former shape objects under their new numbers
              model.js                buildLayoutIndexSteps(data, former): only touched nets and scopes are listed again
+             scene-patch.js          only the batches with a shape that came or went are packed again
+             base-cache.js           only those rectangles of the stored picture are drawn again
                     |
                     v
-             scene-build.js          the scene, still built from all shapes
-                    |
-                    v
-             extension-host.js       'layout:loaded' / 'layout:reloaded' with `changed`
+             extension-host.js       'layout:loaded' { changed }, 'layout:reloaded' { changed }; then the active mode starts
+                                     again, for which nothing above waits
 ```
 
 The first reading of a layout uses the same scan: the worker parses and sends the shapes in pieces and keeps no
-copy, and the page stores the prints (`printsOf`, 8 bytes per shape) for the next reading.
-**Rebuilding only the changed geometry** can start in `activateLayout()` (`viewer/loader.js`): at the commit
-`delta` (`{ idMap, added, removed }`) and `options.changed` (`recentred`, `parts.stack`) are at hand, the former
-scene is still complete, and unchanged shapes in `normalized.shapes` are the very objects the former records point
-to (`record.shape`) as long as their number did not change. When `recentred` or `parts.stack` is true, positions
-or heights of everything differ.
+copy, and the page stores the prints (`printsOf`, 8 bytes per shape) for the next reading. The worker stays for that
+reading, too: with its code compiled the scan takes a fraction of the time.
+
+What `scene-patch.js` keeps and what it makes again:
+
+| Kept as it is | Made again |
+|---|---|
+| records, GPU buffers, merged tiles and pick grid of every batch without a change | batches (one layer, at most 65 536 boxes) with a changed shape: matrices, colours, tiles, pick grid; their materials go on |
+| vertices of the unchanged polygons (copied into the new batch) | prisms of new polygons |
+| merged vias without a changed member | merged vias that lost or gained one |
+| camera, section, layer visibility, selection, hierarchy panel | layer counts, net list, statistics |
+
+A new shape joins the batch whose tile it lies in. The middle of the scene stays where it was when the layout was
+opened, so nothing moves when the layout grows a little on one side. `updateReason()` (`viewer/reload-state.js`) lists
+what goes the long way: more than a fifth of all shapes (and 4000) changed, heights or roles of layers differ, a layer
+more or less, another cell, or the middle of the layout moved by more than 5 %. The same way is taken when something in
+the short one fails. `window.__VL3D_PERF.load` has the times; `rebuilt` there says why a reload took the long way.
+
+`tests/backend/test_reload_in_place_browser.mjs` compares every kind of edit with a scene built from the same file,
+record by record, and the picture with a full redraw.
 
 ## Export and import
 

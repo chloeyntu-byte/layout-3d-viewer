@@ -50,7 +50,7 @@ export function clearLayoutScene() {
   S.selectedRenderRecord = null;
 }
 
-function addRecordToPathIndex(index, path, record) {
+export function addRecordToPathIndex(index, path, record) {
   let list = index.get(path);
   if (!list) { list = []; index.set(path, list); }
   if (list[list.length - 1] !== record) list.push(record);
@@ -97,7 +97,7 @@ function instanceMatrix(record, target = new THREE.Matrix4()) {
 }
 
 // Splits large record lists into spatially coherent tiles (frustum culling granularity).
-function tileRecords(records) {
+export function tileRecords(records) {
   if (records.length <= TILE_SPLIT_THRESHOLD) return [records];
   let minX = Infinity, minY = Infinity, maxX = -Infinity, maxY = -Infinity;
   for (const record of records) {
@@ -141,7 +141,7 @@ function preparedBatch(kind, layer, records, fillLength, edgeLength, fillBase, e
   return batch;
 }
 
-function boxTile(records, plan, span, kind, layer) {
+export function boxTile(records, plan, span, kind, layer) {
   const matrices = new Float32Array(records.length * 16);
   const height = span ? Math.max(0.01, span.top - span.bottom) : 1;
   const y = span ? span.bottom + height / 2 : 0.5;
@@ -163,7 +163,7 @@ function boxTile(records, plan, span, kind, layer) {
   return { records, matrices, bounds, batch };
 }
 
-function createInstancedEdges(mesh, records, connector, colorArray, flag) {
+function createInstancedEdges(mesh, records, connector, colorArray, flag, material) {
   const geometry = new THREE.InstancedBufferGeometry();
   geometry.setAttribute('position', new THREE.Float32BufferAttribute(BOX_EDGE_POSITIONS, 3));
   geometry.setAttribute('instanceMatrix', mesh.instanceMatrix);
@@ -173,7 +173,7 @@ function createInstancedEdges(mesh, records, connector, colorArray, flag) {
   geometry.setAttribute('vl3dFlag', flag);
   geometry.instanceCount = records.length;
   geometry.boundingSphere = mesh.boundingSphere ? mesh.boundingSphere.clone() : null;
-  const edgeObject = new THREE.LineSegments(geometry, createEdgeMaterial(true));
+  const edgeObject = new THREE.LineSegments(geometry, material);
   edgeObject.frustumCulled = Boolean(geometry.boundingSphere);
   edgeObject.userData.records = records;
   edgeObject.userData.edgeObject = true;
@@ -199,17 +199,18 @@ function preparedInstancedMesh(geometry, material, matrices, count, bounds = nul
   return mesh;
 }
 
-function createInstancedBatch(tile, layerName, kind) {
+// `from`: a retired batch of the layer whose materials the new one goes on with (scene-patch.js).
+export function createInstancedBatch(tile, layerName, kind, from = null) {
   const { batch, records } = tile;
   if (!records.length) return null;
   const geometry = new THREE.BoxGeometry(1, 1, 1);
-  const material = createSurfaceMaterial(layerName);
+  const material = from?.mesh.material || createSurfaceMaterial(layerName);
   const mesh = preparedInstancedMesh(geometry, material, tile.matrices, records.length, tile.bounds, batch.fillArray);
   mesh.userData = { kind, records };
   batch.flag = new THREE.InstancedBufferAttribute(batch.flagArray, 1, true);
   batch.flag.setUsage(THREE.DynamicDrawUsage);
   geometry.setAttribute('vl3dFlag', batch.flag);
-  const edgeObject = createInstancedEdges(mesh, records, kind === 'connector-batch', batch.edgeArray, batch.flag);
+  const edgeObject = createInstancedEdges(mesh, records, kind === 'connector-batch', batch.edgeArray, batch.flag, from?.edgeObject.material || createEdgeMaterial(true));
   batch.mesh = mesh;
   batch.edgeObject = edgeObject;
   batch.fill = mesh.instanceColor;
@@ -218,7 +219,7 @@ function createInstancedBatch(tile, layerName, kind) {
 }
 
 // One merged mesh (and one outline object) for every non-rectangular footprint on a layer.
-function createPolygonBatch(layerName, polygon) {
+export function createPolygonBatch(layerName, polygon, from = null) {
   const { batch, positions, normals, edges } = polygon;
   const records = batch.records;
   if (!records.length) return null;
@@ -232,7 +233,7 @@ function createPolygonBatch(layerName, polygon) {
   batch.flag.setUsage(THREE.DynamicDrawUsage);
   geometry.setAttribute('vl3dFlag', batch.flag);
   geometry.computeBoundingSphere();
-  const material = createSurfaceMaterial(layerName);
+  const material = from?.mesh.material || createSurfaceMaterial(layerName);
   material.vertexColors = true;
   const mesh = new THREE.Mesh(geometry, material);
   mesh.userData = { kind: 'polygon-batch', records };
@@ -245,7 +246,7 @@ function createPolygonBatch(layerName, polygon) {
   batch.edgeFlag.setUsage(THREE.DynamicDrawUsage);
   edgeGeometry.setAttribute('vl3dFlag', batch.edgeFlag);
   edgeGeometry.computeBoundingSphere();
-  const edgeObject = new THREE.LineSegments(edgeGeometry, createEdgeMaterial(false));
+  const edgeObject = new THREE.LineSegments(edgeGeometry, from?.edgeObject.material || createEdgeMaterial(false));
   edgeObject.userData.edgeObject = true;
   edgeObject.userData.records = records;
   S.edgeObjects.push(edgeObject);
@@ -253,7 +254,7 @@ function createPolygonBatch(layerName, polygon) {
   return batch;
 }
 
-function ensureLayerGroup(root, groups, layerName) {
+export function ensureLayerGroup(root, groups, layerName) {
   const normalized = normalizedLayerName(layerName);
   if (groups.has(normalized)) return groups.get(normalized);
   const group = new THREE.Group();
@@ -293,8 +294,9 @@ function planLayerClass(plan, rawLayer) {
   return value;
 }
 
-export function* prepareRoutingRecords(plan) {
-  const shapes = plan.data.shapes || [];
+// Records of `shapes` (indexed shapes of plan.data) by layer: { rects: layer -> records, polygons: layer -> [{ record, buffers }] };
+// they are entered in plan.shapeRecordIndex and plan.routingRecordsByPath.
+export function* collectRoutingRecords(plan, shapes) {
   const rects = new Map();
   const polygons = new Map();
   const wx = (value) => value - plan.centerX;
@@ -366,53 +368,63 @@ export function* prepareRoutingRecords(plan) {
       addRecord(record, shape.shapeIndex);
     });
   }
+  return { rects, polygons };
+}
+
+export function* prepareRoutingRecords(plan) {
+  const { rects, polygons } = yield* collectRoutingRecords(plan, plan.data.shapes || []);
   for (const [layer, records] of rects) {
     yield { label: 'Packing routing batches', done: 0, total: 1 };
     plan.rectTiles.set(layer, tileRecords(records).map((tile) => boxTile(tile, plan, null, 'shape-batch', layer)));
   }
   for (const [layer, entries] of polygons) {
     yield { label: 'Merging polygons', done: 0, total: 1 };
-    let vertexTotal = 0;
-    let edgeTotal = 0;
-    for (const entry of entries) {
-      vertexTotal += entry.buffers.positions.length;
-      edgeTotal += entry.buffers.edges.length;
-    }
-    const records = entries.map((entry) => entry.record);
-    const base = records[0]?.baseColor;
-    const batch = preparedBatch('polygon-batch', layer, records, vertexTotal, edgeTotal, plan.fillColors.get(layer) || base, base);
-    Object.assign(batch, {
-      vertexStart: new Uint32Array(entries.length),
-      vertexCount: new Uint32Array(entries.length),
-      edgeStart: new Uint32Array(entries.length),
-      edgeCount: new Uint32Array(entries.length),
-    });
-    const merged = {
-      batch,
-      positions: new Float32Array(vertexTotal),
-      normals: new Float32Array(vertexTotal),
-      edges: new Float32Array(edgeTotal),
-      vertexStart: batch.vertexStart,
-      vertexCount: batch.vertexCount,
-      edgeStart: batch.edgeStart,
-      edgeCount: batch.edgeCount,
-    };
-    let vertexOffset = 0;
-    let edgeOffset = 0;
-    entries.forEach((entry, slot) => {
-      const { positions, normals, edges } = entry.buffers;
-      merged.positions.set(positions, vertexOffset);
-      merged.normals.set(normals, vertexOffset);
-      merged.edges.set(edges, edgeOffset);
-      merged.vertexStart[slot] = vertexOffset / 3;
-      merged.vertexCount[slot] = positions.length / 3;
-      merged.edgeStart[slot] = edgeOffset / 3;
-      merged.edgeCount[slot] = edges.length / 3;
-      vertexOffset += positions.length;
-      edgeOffset += edges.length;
-    });
-    plan.polygons.set(layer, merged);
+    plan.polygons.set(layer, mergedPolygons(entries, plan, layer));
   }
+}
+
+// One batch of `entries`, [{ record, buffers: { positions, normals, edges } }], with its vertex arrays.
+export function mergedPolygons(entries, plan, layer) {
+  let vertexTotal = 0;
+  let edgeTotal = 0;
+  for (const entry of entries) {
+    vertexTotal += entry.buffers.positions.length;
+    edgeTotal += entry.buffers.edges.length;
+  }
+  const records = entries.map((entry) => entry.record);
+  const base = records[0]?.baseColor;
+  const batch = preparedBatch('polygon-batch', layer, records, vertexTotal, edgeTotal, plan.fillColors.get(layer) || base, base);
+  Object.assign(batch, {
+    vertexStart: new Uint32Array(entries.length),
+    vertexCount: new Uint32Array(entries.length),
+    edgeStart: new Uint32Array(entries.length),
+    edgeCount: new Uint32Array(entries.length),
+  });
+  const merged = {
+    batch,
+    positions: new Float32Array(vertexTotal),
+    normals: new Float32Array(vertexTotal),
+    edges: new Float32Array(edgeTotal),
+    vertexStart: batch.vertexStart,
+    vertexCount: batch.vertexCount,
+    edgeStart: batch.edgeStart,
+    edgeCount: batch.edgeCount,
+  };
+  let vertexOffset = 0;
+  let edgeOffset = 0;
+  entries.forEach((entry, slot) => {
+    const { positions, normals, edges } = entry.buffers;
+    merged.positions.set(positions, vertexOffset);
+    merged.normals.set(normals, vertexOffset);
+    merged.edges.set(edges, edgeOffset);
+    merged.vertexStart[slot] = vertexOffset / 3;
+    merged.vertexCount[slot] = positions.length / 3;
+    merged.edgeStart[slot] = edgeOffset / 3;
+    merged.edgeCount[slot] = edges.length / 3;
+    vertexOffset += positions.length;
+    edgeOffset += edges.length;
+  });
+  return merged;
 }
 
 export function commitRoutingPlan(plan) {
@@ -473,10 +485,10 @@ function connectorRecordFromInstance(instance) {
   };
 }
 
-function collectConnectorRecords(plan = null) {
+export function collectConnectorRecords(plan = null, shapes = (plan?.data || S.currentData).shapes || []) {
   const records = [];
   const metaMap = plan?.meta || S.layerMeta;
-  for (const shape of (plan?.data || S.currentData).shapes || []) {
+  for (const shape of shapes) {
     const connector = plan ? planLayerClass(plan, shape.layer) === 'connector' : layerIsConnector(shape.layer);
     if (!connector || !shape.bbox || excludedShape(shape, metaMap.get(normalizedLayerName(shape.layer)) || {})) continue;
     records.push(connectorRecordFromShape(shape));
@@ -491,6 +503,12 @@ export function viaMergeSize() {
 export function currentLayoutKey() {
   if (!S.currentData) return '';
   return `${S.currentData.library || ''}/${S.currentData.cell || ''}/${S.currentData.view || 'layout'}`;
+}
+
+/** Which cluster a via belongs to: aggregateConnectorRecords() merges those with the same key. */
+export function clusterKey(record, grid) {
+  const { bbox } = record;
+  return `${Math.floor(((bbox.min[0] + bbox.max[0]) / 2) / grid)}|${Math.floor(((bbox.min[1] + bbox.max[1]) / 2) / grid)}|${record.layer}|${record.netKey || record.masterCell || record.ownerCell || 'connector'}`;
 }
 
 function layoutKeyOf(data) {
@@ -526,10 +544,10 @@ export function applyAutomaticViaLod() {
   viaMerge.value = String(automaticViaLodFor(S.currentData, S.layerMeta));
 }
 
-function aggregateConnectorRecords(records, grid = viaMergeSize(), physical = app.physicalMode()) {
+export function aggregateConnectorRecords(records, grid = viaMergeSize(), physical = app.physicalMode()) {
   if (physical) return records;
   if (grid <= 0) return records;
-  // layer|semantic -> numeric grid cell -> cluster (no per-record key strings).
+  // layer|semantic -> numeric grid cell -> cluster (no per-record key strings); see clusterKey().
   const scopes = new Map();
   const clusters = [];
   for (const record of records) {
@@ -618,6 +636,7 @@ function clearConnectorGeometry() {
 export function commitConnectorPlan(plan) {
   clearConnectorGeometry();
   const prepared = plan.connector;
+  S.viaGrid = prepared.physical ? 0 : prepared.grid;
   // A full load adopts the plan's index (connector entries already in it); a connector-only
   // rebuild copies its entries into the live index.
   if (plan.shapeRecordIndex !== S.shapeRecordIndex) {
@@ -734,7 +753,7 @@ export function buildInstanceGeometry() {
   });
 }
 
-function updateRoutingLayerTransforms() {
+export function updateRoutingLayerTransforms() {
   for (const [layer, group] of S.routingLayerGroups) {
     group.position.y = layerBaseY(layer);
     group.scale.y = layerVisualHeight(layer);

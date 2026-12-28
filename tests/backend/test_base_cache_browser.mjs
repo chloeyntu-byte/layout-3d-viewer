@@ -214,6 +214,25 @@ try {
   assert.ok(through.styled[1] > 0 && through.styled[2] === 0, 'a focus with xray needs no colouring of its own');
   console.log(`  net in front: ${through.covered} -> ${through.front} pixels of it visible`);
 
+  // ---- points under metal stay hidden there while the net in front shows through it, unless asked otherwise ----
+  const under = await page.evaluate(async () => {
+    const { overlay } = window.VL3D, orange = (frame) => { let count = 0; for (let i = 0; i < frame.pixels.length; i += 4) if (frame.pixels[i] > 150 && frame.pixels[i + 1] > 60 && frame.pixels[i + 1] < frame.pixels[i] * 0.75 && frame.pixels[i + 2] < 60) count += 1; return count; };
+    const { minX, minY, maxX, maxY } = window.VL3D.layout.info().bounds, positions = [], values = [];
+    for (let i = 0; i < 900; i += 1) { positions.push(minX + (i % 30 + 0.5) * (maxX - minX) / 30, minY + (Math.floor(i / 30) + 0.5) * (maxY - minY) / 30, 0.05); values.push(1); }
+    const cloud = overlay.points('under', { positions, values }, { sizePx: 6, colormap: ['#ff8800', '#ff8800'], min: 0, max: 1 });
+    const alone = await window.update(() => window.VL3D.requestRender(), true);
+    const focus = overlay.focus('net', { indices: window.nets('x60'), xray: true });
+    const covered = await window.update(() => window.VL3D.requestRender(), true);
+    const asked = await window.update(() => cloud.update({ xray: true }), true);
+    window.cache('off'); const plainAsked = await window.update(() => window.VL3D.requestRender(), true); const plain = await window.update(() => cloud.update({ xray: false }), true);
+    window.cache('on'); await window.update(() => {}); cloud.remove(); focus.remove(); await window.update(() => window.VL3D.requestRender());
+    return { alone: orange(alone), covered: orange(covered), asked: orange(asked), plain: orange(plain), plainAsked: orange(plainAsked), path: covered.frame.path };
+  });
+  assert.equal(under.path, 'cached');
+  assert.ok(under.covered <= under.alone * 1.02 && under.asked > under.covered * 1.2, `points and metal: ${JSON.stringify(under)}`);
+  assert.ok(Math.abs(under.plain - under.covered) <= under.asked * 0.03 && Math.abs(under.plainAsked - under.asked) <= under.asked * 0.03, `also without the stored picture: ${JSON.stringify(under)}`);
+  console.log(`  points under metal: ${under.alone} px alone, ${under.covered} beside a net in front, ${under.asked} when asked to show through`);
+
   // ---- declared focus and overlay objects ----
   const declared = await page.evaluate(async () => {
     const focus = window.VL3D.overlay.focus('net', { indices: window.nets('A', 'B') });

@@ -36,11 +36,23 @@ try {
     await next(1);
     assert.deepEqual(await page.evaluate(() => window.changes[0]), { added: [1, 3], removed: [1, 3], cells: ['UNIT'] });
     assert.deepEqual(await page.evaluate(() => [window.__VL3D_PERF.load.reader, window.__VL3D_PERF.load.written]), ['worker-delta', true]);
+    // The changes the export wrote down are taken over in place (viewer/layout-update.js), and give what a fresh page reads.
+    const inPlace = () => page.evaluate(() => { const { batches, rebuilt } = window.__VL3D_PERF.load; return [batches > 0, rebuilt || '']; });
+    assert.deepEqual(await inPlace(), [true, '']);
+    const contentOf = (view) => view.evaluate(() => JSON.stringify([window.VL3D.layout.nets(), window.VL3D.layout.shapes().map(({ index, layer, netKey, hierPath, bbox }) => [index, layer, netKey, hierPath, bbox]), window.VL3D.layout.pins(), window.VL3D.layout.instances()]));
+    const asFresh = async () => {
+      const fresh = await browser.newPage({ viewport: { width: 800, height: 600 } });
+      await fresh.addInitScript((id) => sessionStorage.setItem('vl3d.librarySession.v1', JSON.stringify({ sessionId: id })), sessionId);
+      await fresh.goto(page.url()); await fresh.waitForFunction(() => window.VL3D?.layout.info(), undefined, { timeout: 120000 });
+      const same = await contentOf(fresh) === await contentOf(page); await fresh.close(); return same;
+    };
+    assert.equal(await asFresh(), true, 'the layout in place is the exported one');
     assert.deepEqual(await page.evaluate(() => [window.covered, window.told.has('exporting…')]), [0, true], 'the scene is not covered');
     await pause(500);
     save('TOP', { shapes: [rect('M1', 0, 0, 9000, 200), rect('M3', 0, 0, 500, 500)], instances: [['A', 'UNIT', 0, 500, 'R0']] });
     await next(2);
     assert.equal(await page.evaluate(() => window.VL3D.layout.info().shapeCount), 4);
+    assert.equal(await page.evaluate(() => window.__VL3D_PERF.load.written), true); assert.equal(await asFresh(), true, 'fewer instances');
     await pause(2000);
     assert.equal(await page.evaluate(() => window.changes.length), 2, 'and no more than that');
     assert.deepEqual(calls(), ['start', 'TOP UNIT', 'UNIT', 'TOP']);

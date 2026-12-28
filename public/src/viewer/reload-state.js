@@ -20,6 +20,23 @@ export function reloadStep({ mode, state, known, failed = '', busy = false }) {
 
 export function stateId(state) { return `${state?.revision || ''}:${state?.sourceRevision || ''}`; }
 
+// Above this many changed shapes, or this share of them, everything is built anew: off to the side, in slices.
+const MANY = 4000, MANY_SHARE = 0.2;
+const DRIFT = 0.05; // how far the middle of the layout may be from the middle of the scene, in sizes of the layout
+
+/**
+ * Why a new reading of the layout cannot be taken over in place (layout-update.js); '' when it can. `shown`, `next`:
+ * the layouts; `before`: the bounds of the scene, `after`: those of the new layout; `stack`: heights or roles differ.
+ */
+export function updateReason({ delta, shown, next, before, after, stack }) {
+  if (delta.added.length + delta.removed.length > Math.max(MANY, MANY_SHARE * next.shapes.length)) return 'many shapes changed';
+  if (['cell', 'library', 'view', 'units'].some((name) => (shown[name] || '') !== (next[name] || ''))) return 'another cell';
+  if (stack) return 'layer stack';
+  if (shown.layers.length !== next.layers.length || shown.layers.some((layer, index) => layer.name !== next.layers[index].name)) return 'layers';
+  if (Math.max(Math.abs(after.centerX - before.centerX), Math.abs(after.centerY - before.centerY)) > DRIFT * Math.max(after.sizeX, after.sizeY)) return 'the middle moved';
+  return '';
+}
+
 /** World position under the same layout point after the layout's centre moved from `before` to `after`. */
 export function recentred(position, before, after) {
   return [position[0] + before.centerX - after.centerX, position[1], position[2] - before.centerY + after.centerY];

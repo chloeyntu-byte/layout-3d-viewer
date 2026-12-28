@@ -47,32 +47,42 @@ export function updateCameraClipping() {
 }
 
 // `scope` says what changed when it is less than everything: 'overlay' = only objects of extension
-// overlay groups or screen labels, 'colors' = only record colours. Any other call may have changed the
-// whole picture, so a cached still frame (options/base-cache.js) is not reused.
+// overlay groups or screen labels, 'colors' = only record colours, { boxes } = only what is in these world
+// boxes. Any other call may have changed the whole picture, so a cached still frame (options/base-cache.js) is not reused.
 export function requestRender(scope) {
-  if (scope === 'colors') S.frameColors = true; else if (scope !== 'overlay') S.frameBase = true;
+  if (scope === 'colors') S.frameColors = true;
+  else if (scope?.boxes) for (const box of scope.boxes) S.frameBoxes.push(box);
+  else if (scope !== 'overlay') S.frameBase = true;
   S.pickCache = null; // anything that re-renders may change what is under the cursor
   if (S.renderPending) return;
   S.renderPending = true;
   requestAnimationFrame(renderFrame);
 }
 
+/** Overlay groups that metal hides even while styled shapes are drawn in front of it (`group.userData.xray = false`). */
+export function coveredOverlays() {
+  return scene.children.filter((child) => child.userData.extensionRoot === true)
+    .flatMap((root) => root.children.filter((group) => group.visible && group.userData.xray === false && group.children.length));
+}
+
 // The layout, then its styled shapes over it with a fresh depth buffer, then everything else.
 function drawInFront() {
+  const covered = coveredOverlays();
   const others = scene.children.filter((child) => child !== layoutRoot && child !== gridRoot && !child.isLight && !child.isCamera);
+  const early = others.flatMap((child) => (child.userData.extensionRoot === true ? child.children.filter((group) => !covered.includes(group)) : [child]));
   const draw = (hidden) => {
     const shown = hidden.filter((object) => object.visible);
     for (const object of shown) object.visible = false;
     try { renderer.render(scene, camera); } finally { for (const object of shown) object.visible = true; }
   };
   const { autoClear } = renderer;
-  draw([...others, pinRoot]);
+  draw([...early, pinRoot]);
   renderer.clearDepth();
   renderer.autoClear = false;
   fadeUniforms.onlyStyled.value = 1;
   try { draw([...others, gridRoot, pinRoot, instanceRoot]); } finally { fadeUniforms.onlyStyled.value = 0; }
   scene.add(pinRoot); // pins live under the layout root
-  try { draw([layoutRoot, gridRoot]); } finally { layoutRoot.add(pinRoot); renderer.autoClear = autoClear; }
+  try { draw([layoutRoot, gridRoot, ...covered]); } finally { layoutRoot.add(pinRoot); renderer.autoClear = autoClear; }
 }
 
 function drawScene() {
@@ -101,9 +111,10 @@ function renderFrame() {
     if (S.fastMode) endFastModeSoon(180);
   }
   S.extensionHooks.beforeRender(S.fastMode); // extension-host hook: hides opted-in overlay groups in fast mode
-  const baseDirty = S.frameBase, colorsTouched = S.frameColors;
+  const baseDirty = S.frameBase, colorsTouched = S.frameColors, boxes = S.frameBoxes;
   S.frameBase = S.frameColors = false;
-  if (!mainPass.run || !mainPass.run(baseDirty, colorsTouched)) drawScene();
+  S.frameBoxes = [];
+  if (!mainPass.run || !mainPass.run(baseDirty, colorsTouched, boxes)) drawScene();
   // The 2D overlays depend only on the camera, the viewport and the theme: skip them on frames that
   // re-render for other reasons (selection, colours, visibility).
   const cameraMoved = overlayNeedsRedraw();

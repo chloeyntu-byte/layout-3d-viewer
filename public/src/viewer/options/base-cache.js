@@ -10,13 +10,14 @@ import * as THREE from '../../../vendor/three.module.min.js';
 import { S } from '../state.js';
 import { alphaScale, wireframeToggle, xrayToggle } from '../dom.js';
 import { currentTheme } from '../theme.js';
+import { stackHeight } from '../layers.js';
 import { renderer } from '../renderer.js';
 import { axisRoot, camera, gridRoot, instanceRoot, layoutRoot, pinRoot, scene } from '../scene-graph.js';
 import { addIndexedRecords, allColorBatches, currentFade, styledInFront, uploadPendingColors, writeRecordColor, writeUnstyled } from '../colors.js';
 import { fadeUniforms } from '../shader-state.js';
 import { buildFocus, disposeFocus, focusAlive, focusGroups, focusRoot, inspectFocus, releaseFocus, syncFocusColors, syncFocusView } from '../focus-layer.js';
-import { decideFrame, focusCovers } from '../base-cache-state.js';
-import { requestRender } from '../render-loop.js';
+import { decideFrame, focusCovers, pictureParts } from '../base-cache-state.js';
+import { coveredOverlays, requestRender } from '../render-loop.js';
 import { defineOption, mainPass, on, preHooks, sceneHooks, softwareRendererName } from '../option-registry.js';
 
 const BASE_ROOTS = new Set([layoutRoot, gridRoot, axisRoot]);
@@ -28,6 +29,7 @@ let focus = null;             // Set of records the overlay pass has meshes for
 let focusKey = [];            // what `focus` was made for (focusSource)
 let inFront = false;          // did the last frame draw the styled shapes in front of everything?
 const size = new THREE.Vector2();
+const viewProjection = new THREE.Matrix4();
 
 // ---- what is drawn on top ------------------------------------------------------------------------------
 const focusSource = () => [S.styledSerial, S.focusSerial, S.shapeRecordIndex, S.connectorBatches];
@@ -43,9 +45,9 @@ function wantedFocus() {
   return wanted;
 }
 
-let recordCount = { serial: -1, count: 0 };
+let recordCount = { serial: -1, source: null, count: 0 };
 function records() {
-  if (recordCount.serial !== S.pickIndexSerial) recordCount = { serial: S.pickIndexSerial, count: allColorBatches().reduce((sum, batch) => sum + batch.records.length, 0) };
+  if (recordCount.serial !== S.pickIndexSerial || recordCount.source !== S.shapeRecordIndex) recordCount = { serial: S.pickIndexSerial, source: S.shapeRecordIndex, count: allColorBatches().reduce((sum, batch) => sum + batch.records.length, 0) };
   return recordCount.count;
 }
 
@@ -86,7 +88,8 @@ function ensureTarget() {
       // As many samples as the canvas has, so edges are smoothed the same way.
       samples: Math.min(gl.getParameter(gl.SAMPLES) || 0, gl.getParameter(gl.MAX_SAMPLES) || 0),
       minFilter: THREE.NearestFilter, magFilter: THREE.NearestFilter, generateMipmaps: false,
-      depthTexture: new THREE.DepthTexture(width, height, THREE.UnsignedIntType),
+      // With a stencil buffer, which marks the parts that are drawn again.
+      stencilBuffer: true, depthTexture: new THREE.DepthTexture(width, height, THREE.UnsignedInt248Type, undefined, undefined, undefined, undefined, undefined, undefined, THREE.DepthStencilFormat),
     });
     // three.js draws linear, untone-mapped colours into render targets, except into those of an XR
     // session: those get exactly the canvas's output. Same shaders, same bytes as on the canvas.
@@ -174,13 +177,13 @@ function compositeQuad() {
   return quad;
 }
 
-// The stored picture, ready to be drawn into the bound framebuffer.
-function stageQuad() {
+// The stored picture, ready to be drawn into the bound framebuffer. `flat`: without its depth.
+function stageQuad(flat) {
   const stage = compositeQuad(), { uniforms } = stage.material;
   [uniforms.tColor.value, uniforms.tShade.value] = target.textures;
   uniforms.tDepth.value = target.depthTexture;
   uniforms.unproject.value.multiplyMatrices(camera.matrixWorld, camera.projectionMatrixInverse);
-  uniforms.inFront.value = !cache.whole && styledInFront() ? 1 : 0;
+  uniforms.inFront.value = flat ? 1 : 0;
   const { selection, shape } = cache.whole ? {} : currentFade();
   uniforms.shape.value.set(...(shape ? [shape.color.r, shape.color.g, shape.color.b, shape.amount] : [0, 0, 0, 0]));
   uniforms.shapeGain.value = shape?.gain ?? 1;
@@ -198,26 +201,62 @@ function drawWithout(objects) {
   S.lastRenderCalls += renderer.info.render.calls;
   S.lastRenderTriangles += renderer.info.render.triangles;
 }
+function layoutBox() {
+  const { minX, minY, maxX, maxY, centerX, centerY } = S.currentBounds;
+  return { min: { x: minX - centerX, y: 0, z: centerY - maxY }, max: { x: maxX - centerX, y: stackHeight(), z: centerY - minY } };
+}
 const isRig = (object) => object.isLight || object.isCamera;
 const pixelScale = () => renderer.domElement.height / (2 * Math.tan(THREE.MathUtils.degToRad(camera.fov) / 2));
 
 // `whole`: the picture as it is, for overlays over a see-through layout; else every shape in its plain colour.
-function drawBase(whole) {
+// `parts` (pictureParts): only these rectangles of it; the rest of the stored picture stays.
+function drawBase(whole, parts = null) {
   cameraSame(true);
   cache.whole = whole;
   cache.plain = S.plainColorSerial;
   if (!whole) for (const record of S.styledRecords) if (record.batch?.flagArray && !record.batch.disposed) writeUnstyled(record);
+  const gl = renderer.getContext(), { width, height } = target;
+  // Clears a rectangle of the target, or all of it, and marks it in the stencil buffer.
+  const clear = (rect) => {
+    target.scissorTest = Boolean(rect);
+    if (rect) target.scissor.set(rect[0], rect[1], rect[2] - rect[0], rect[3] - rect[1]);
+    renderer.setRenderTarget(target);
+    renderer.clear(true, true, false);
+    gl.clearBufferfv(gl.COLOR, 1, [0, 0, 0, 0]);
+    gl.clearBufferiv(gl.STENCIL, 0, [1]);
+  };
+  if (parts) {
+    // Two pixels more than is drawn: the outline of a box just outside reaches in.
+    const [x0, y0, x1, y1] = parts.bounds;
+    S.drawParts = { rect: [(x0 - 2) / width * 2 - 1, (y0 - 2) / height * 2 - 1, (x1 + 2) / width * 2 - 1, (y1 + 2) / height * 2 - 1], cells: parts.cells };
+  }
   for (let index = 0; index < preHooks.length; index += 1) preHooks[index].run();
   uploadPendingColors();
   fadeUniforms.on.value = whole ? 1 : 0;
   const { autoClear } = renderer;
-  renderer.setRenderTarget(target);
-  renderer.clear(true, true, false);
-  renderer.getContext().clearBufferfv(renderer.getContext().COLOR, 1, [0, 0, 0, 0]);
   renderer.autoClear = false;
+  renderer.state.buffers.stencil.setMask(0xff);
+  renderer.state.disable(gl.STENCIL_TEST);
   try {
+    if (parts) {
+      const [x0, y0, x1, y1] = parts.bounds;
+      target.scissorTest = true;
+      target.scissor.set(x0, y0, x1 - x0, y1 - y0);
+      renderer.setRenderTarget(target);
+      gl.clearBufferiv(gl.STENCIL, 0, [0]);
+      for (const rect of parts.rects) clear(rect);
+      target.scissor.set(x0, y0, x1 - x0, y1 - y0);
+      renderer.setRenderTarget(target);
+      // Behind the back of three.js, which knows no such test and would switch it off with every material.
+      gl.enable(gl.STENCIL_TEST);
+      gl.stencilFunc(gl.EQUAL, 1, 0xff);
+      gl.stencilOp(gl.KEEP, gl.KEEP, gl.KEEP);
+    } else clear(null);
     drawWithout([...scene.children.filter((child) => !BASE_ROOTS.has(child) && !isRig(child)), pinRoot, instanceRoot]);
   } finally {
+    gl.disable(gl.STENCIL_TEST);
+    S.drawParts = null;
+    target.scissorTest = false;
     renderer.autoClear = autoClear;
     renderer.setRenderTarget(null);
     fadeUniforms.on.value = 1;
@@ -226,7 +265,8 @@ function drawBase(whole) {
 }
 
 function drawOverlay() {
-  const { scene: quadScene, camera: quadCamera } = stageQuad();
+  const showThrough = !cache.whole && styledInFront(), covered = showThrough ? coveredOverlays() : [];
+  const { scene: quadScene, camera: quadCamera } = stageQuad(showThrough && !covered.length);
   const autoClear = renderer.autoClear;
   renderer.autoClear = false;
   focusRoot.visible = !cache.whole && focusGroups().length > 0;
@@ -235,7 +275,11 @@ function drawOverlay() {
   scene.add(pinRoot);
   try {
     renderer.render(quadScene, quadCamera);
-    drawWithout([layoutRoot, gridRoot, axisRoot]);
+    if (covered.length) { // against the depth of the layout, before the styled shapes come over it
+      drawWithout(scene.children.filter((child) => !isRig(child)).flatMap((child) => (child.userData.extensionRoot === true ? child.children.filter((group) => !covered.includes(group)) : [child])));
+      renderer.clearDepth();
+    }
+    drawWithout([layoutRoot, gridRoot, axisRoot, ...covered]);
   } finally {
     layoutRoot.add(pinRoot);
     focusRoot.visible = false;
@@ -245,7 +289,7 @@ function drawOverlay() {
 }
 
 // The render loop's main pass (option-registry.js `mainPass`): true when the frame is on the canvas.
-function drawFrame(baseDirty, colorsTouched) {
+function drawFrame(baseDirty, colorsTouched, boxes) {
   const startedAt = performance.now();
   const opacity = Number(alphaScale?.value || 1) * (xrayToggle?.checked ? 0.46 : 1);
   const overlay = overlayState();
@@ -256,13 +300,18 @@ function drawFrame(baseDirty, colorsTouched) {
     enabled: running, hasLayout: Boolean(S.currentData) && !S.layoutBuilding, moving,
     wireframe: wireframeToggle?.checked === true, instanceBoxes: Boolean(S.instanceBatch) && instanceRoot.visible, uncachedPass: uncached?.id || '',
     transparentLayout: opacity < 0.995, overlayVisible: overlay.visible, overlayOpaque: overlay.opaque,
-    styledCount: S.styledRecords.size, recordCount: records(), baseDirty, colorsTouched,
+    styledCount: S.styledRecords.size, recordCount: records(), baseDirty, colorsTouched, boxesTouched: boxes.length > 0,
   }, {
     valid: cache.valid && Boolean(target), sameCamera: cameraSame(false), sameSize: cache.width === Math.round(size.x) && cache.height === Math.round(size.y),
     samePlain: cache.plain === S.plainColorSerial, whole: cache.whole,
   });
+  let parts = null;
+  if (plan.path === 'part') {
+    parts = pictureParts(boxes, viewProjection.multiplyMatrices(camera.projectionMatrix, camera.matrixWorldInverse).elements, cache.width, cache.height, layoutBox());
+    if (!parts) plan.path = 'base';
+  }
   if (plan.path === 'base' && !targetWorks()) Object.assign(plan, { path: 'direct', reason: 'no memory for the stored picture' });
-  S.lastFrame = { path: plan.path, reason: plan.reason, styled: S.styledRecords.size, meshes: 0, ms: 0 };
+  S.lastFrame = { path: plan.path, reason: plan.reason, parts: parts?.rects || [], styled: S.styledRecords.size, meshes: 0, ms: 0 };
   if (plan.path === 'direct') {
     cache.valid = false;
     if (!S.currentData) { releaseTarget(); setFocusRecords(null); }
@@ -270,11 +319,15 @@ function drawFrame(baseDirty, colorsTouched) {
   }
   S.lastRenderCalls = 0;
   S.lastRenderTriangles = 0;
-  let changed = plan.path === 'base'; // are the meshes, their flags or the view others than last time?
+  let changed = plan.path !== 'cached'; // are the meshes, their flags or the view others than last time?
   if (plan.path === 'base') {
     drawBase(plan.whole);
     Object.assign(cache, { valid: true, calls: S.lastRenderCalls, triangles: S.lastRenderTriangles });
     S.lastRenderCalls = S.lastRenderTriangles = 0;
+  }
+  if (parts?.rects.length) {
+    drawBase(false, parts);
+    S.lastRenderCalls = S.lastRenderTriangles = 0; // the counters keep describing the whole picture
   }
   if (!plan.whole) {
     const wanted = wantedFocus();

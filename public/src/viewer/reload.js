@@ -14,6 +14,7 @@ import { applyViewState, captureViewState } from './bookmarks.js';
 import { layoutLabels } from './labels.js';
 import { refreshHighlightedMasterPaths, updateHierarchyPanel } from './panels/hierarchy.js';
 import { changedNames, mapRuns, stackChanged } from '../layout-delta.js';
+import { scopedNetKey } from '../model.js';
 import { activateLayout, fetchLayout, layoutDeltas, requestExport } from './loader.js';
 import { beginLayoutLoad, exactCachedRecord, finishLayoutLoad, mergeManifestEntry, waitForImport } from './load-ui.js';
 import { compareLayouts, findSamePin, findSameShape, hiddenAfterReload, recentred, reloadStep, stateId } from './reload-state.js';
@@ -171,17 +172,20 @@ async function readNew(state, signal) {
 function* describeChange(before, after) {
   const delta = layoutDeltas.get(after);
   // Read without a delta (first reading was not in a worker, or most of the layout is new): names only.
-  if (!delta) return { ...(yield* compareLayouts(before, after)), shapes: null, idMap: null, runs: null, parts: null };
+  if (!delta) return { ...(yield* compareLayouts(before, after)), nets: null, shapes: null, idMap: null, runs: null, parts: null };
   const cellOf = (layout) => {
     let cells = null;
     return (shape) => String(shape.ownerCell || (cells ||= new Map((layout.instances || []).map((instance) => [instance.hierPath, instance.master?.cell || '']))).get(shape.hierPath) || layout.cell || '');
   };
-  const old = changedNames(Array.from(delta.removed, (index) => before.shapes[index]), cellOf(before));
-  const now = changedNames(Array.from(delta.added, (index) => after.shapes[index]), cellOf(after));
+  const gone = Array.from(delta.removed, (index) => before.shapes[index]), fresh = Array.from(delta.added, (index) => after.shapes[index]);
+  const old = changedNames(gone, cellOf(before)), now = changedNames(fresh, cellOf(after));
+  const netsOf = (shapes) => new Set(shapes.map((shape) => scopedNetKey(shape.hierPath, shape.net)).filter(Boolean));
   const both = (first, second) => [...new Set([...first, ...second])].sort();
   const other = (part) => !delta.same.includes(part) && Boolean(before[part] || after[part]);
   return {
-    cells: both(old.cells, now.cells), layers: both(old.layers, now.layers),
+    cells: both(old.cells, now.cells), layers: both(old.layers, now.layers), nets: both(netsOf(gone), netsOf(fresh)),
+    // for api.layout.changedSince() (layout-changes.js) and api.passives
+    boxes: [...gone, ...fresh].filter((shape) => shape.bbox).map(({ layer, hierPath, bbox: { min, max } }) => ({ layer: normalizedLayerName(layer), path: String(hierPath || '').trim(), box: [min[0], min[1], max[0], max[1]] })),
     shapes: { added: delta.added, removed: delta.removed }, idMap: delta.idMap, runs: mapRuns(delta.idMap),
     parts: { stack: (other('layers') || other('technology')) && stackChanged(before, after), instances: other('instances') || other('deviceScopes'), pins: other('pins'), connections: other('connections') },
   };
@@ -214,8 +218,12 @@ export async function reloadLayout(known = null) {
       done = await activateLayout(data, entry?.path || sourceName, generation, startedAt, {
         quiet: true,
         changed,
-        beforeCommit: async () => { await quiet(); saved = captureForReload(); },
-        afterLoaded: () => { restoreAfterReload(saved, traced); S.extensionHooks.layoutReloaded({ changed }); },
+        beforeCommit: async () => { await quiet(); saved ||= captureForReload(); },
+        afterLoaded: (inPlace) => {
+          if (!inPlace) restoreAfterReload(saved, traced);
+          else if (traced && S.selectedRenderRecord?.kind === 'pin') app.startPhysicalTrace(); // a trace belongs to the old geometry
+          S.extensionHooks.layoutReloaded({ changed });
+        },
       });
     } finally { finishLayoutLoad(generation, key); }
     if (!done) return false;

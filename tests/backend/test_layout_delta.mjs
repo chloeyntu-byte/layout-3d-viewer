@@ -1,7 +1,7 @@
 // What changed between two readings of a layout (public/src/layout-delta.js).
 import assert from 'node:assert/strict';
 import { alignShapes, changedNames, mapRuns, scanLayout, stackChanged } from '../../public/src/layout-delta.js';
-import { buildLayoutIndex, buildLayoutIndexSteps } from '../../public/src/model.js';
+import { buildLayoutIndex, buildLayoutIndexSteps, normalizeShape } from '../../public/src/model.js';
 
 const rect = (layer, x, net = '', extra = {}) => ({ id: 0, type: 'rect', layer, net, hierPath: 'TOP/I1', ownerCell: 'UNIT', width: 0, bbox: { min: [x, 0], max: [x + 1, 2] }, points: [[x, 0], [x + 1, 0], [x + 1, 2], [x, 2]], ...extra });
 const bytesOf = (value) => new TextEncoder().encode(typeof value === 'string' ? value : JSON.stringify(value));
@@ -99,5 +99,13 @@ for (const [name, after] of edits) {
   let step = steps.next(); while (!step.done) step = steps.next();
   assert.equal(plain(step.value), plain(buildLayoutIndex(layoutOf(after))), name);
   if (inPlace) assert.equal(plain(index), untouched, 'the index of the scene still shown is not touched');
+  // the short way (viewer/layout-update.js): the very objects, renumbered
+  const old = layoutOf(base), former = buildLayoutIndex(old), next = layoutOf(after);
+  idMap.forEach((target, from) => { if (target >= 0) next.shapes[target] = old.shapes[from]; });
+  const gone = removed.map((from) => old.shapes[from]);
+  next.shapes.forEach((shape, at) => { shape.shapeIndex = at; }); for (const at of added) normalizeShape(next.shapes[at], at);
+  const short = buildLayoutIndexSteps(next, { index: former, added, removedShapes: gone, inPlace: true, reordered: true, same: ['instances', 'pins', 'connections'] });
+  let last = short.next(); while (!last.done) last = short.next();
+  assert.equal(plain(last.value), plain(buildLayoutIndex(layoutOf(after))), `${name}, in place`); assert.equal(last.value.pins, former.pins);
 }
 console.log('Layout delta tests passed');

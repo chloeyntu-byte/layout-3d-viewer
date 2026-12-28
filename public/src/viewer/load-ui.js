@@ -67,7 +67,7 @@ export function beginLayoutLoad(key = '') {
   S.pendingLoadKey = key;
   app.noteLoadStart(key);
   syncLoadControls();
-  requestRender();
+  requestRender('overlay');
   return S.loadGeneration;
 }
 
@@ -77,7 +77,7 @@ export function finishLayoutLoad(generation, key) {
   S.loadController = null;
   S.pendingLoadKey = '';
   syncLoadControls();
-  requestRender();
+  requestRender('overlay');
 }
 
 export function cancelCurrentLoad() {

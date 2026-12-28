@@ -22,6 +22,7 @@ import { autoPlaceSection, sectionOffset, setSection } from './section.js';
 import { setExplode } from './explode.js';
 import { applyViewState, captureViewState } from './bookmarks.js';
 import { analysisMode } from './workspace.js';
+import { searchIndex } from './find.js';
 import { sectionReading } from './options/section-ruler.js';
 
 // extension-host hook: the only bridge from viewer internals to public/src/extension-host.js. Getters and
@@ -93,7 +94,7 @@ S.extensionHooks = attachViewer({
   viewOptions: viewOptionsApi,
   // Find / view tools for api.view (plain data in and out).
   view: {
-    find: (text, options = {}) => searchEntries(S.searchIndex, String(text ?? ''), { perKind: Number(options.perKind) || 6, maxRows: Math.min(1000, Number(options.limit) || 200) })
+    find: (text, options = {}) => searchEntries(searchIndex(), String(text ?? ''), { perKind: Number(options.perKind) || 6, maxRows: Math.min(1000, Number(options.limit) || 200) })
       .items.map(({ entry }) => ({ kind: entry.kind, name: entry.name, scope: entry.scope, detail: entry.detail,
         ref: entry.kind === 'pin' ? { name: entry.ref.terminal, hierPath: entry.ref.hierPath, figureIndex: entry.ref.figureIndex }
           : entry.kind === 'label' ? { text: entry.ref.text, layer: entry.ref.layer, x: entry.ref.x, y: entry.ref.y } : entry.ref })),

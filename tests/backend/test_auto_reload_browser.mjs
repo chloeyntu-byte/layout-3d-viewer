@@ -103,7 +103,7 @@ try {
   assert.match((await status()).text, /^reloaded \d\d:\d\d:\d\d$/); assert.match((await status()).title, /2 cells changed: TOP, UNIT/);
   assert.deepEqual(await view(), before, 'camera, selection, layers, section and mode as before');
   assert.equal(await page.locator('#loadingOverlay').isHidden(), true);
-  assert.deepEqual(await page.evaluate(() => window.probeLog), [['activate', 'avg', 1], ['deactivate'], ['activate', 'peak', 1], ['reloaded', 'probe', { cells: ['TOP', 'UNIT'], layers: ['M1', 'M2', 'M3'] }]]);
+  assert.deepEqual(await page.evaluate(() => window.probeLog), [['activate', 'avg', 1], ['deactivate'], ['reloaded', null, { cells: ['TOP', 'UNIT'], layers: ['M1', 'M2', 'M3'] }], ['activate', 'peak', 1]]);
 
   // what changed, in numbers: both shapes of I1 moved, one came
   const changeNow = () => page.evaluate(() => { const { shapes, idMap, runs, parts, recentred } = window.change; return { added: [...shapes.added], removed: [...shapes.removed], idMap: [...idMap], runs, parts, recentred, early: window.loadedWith?.idMap === idMap }; });

@@ -1,6 +1,6 @@
 // Find box.
 import { mergeBBoxes, traceScopedNets } from '../model.js';
-import { allMatches, matchRanges, pushRecent, resolveRecents, searchEntries, SEARCH_KINDS } from '../search-index.js';
+import { allMatches, buildSearchIndex, matchRanges, pushRecent, resolveRecents, searchEntries, SEARCH_KINDS } from '../search-index.js';
 import { S } from './state.js';
 import { findInput, findResults, highlightSelect, pickInfo } from './dom.js';
 import { escapeHtml } from './util.js';
@@ -46,6 +46,16 @@ function rememberFindEntry(entry) {
     if (keys.length > 24) for (const old of keys.slice(0, keys.length - 24)) delete saved[old];
     localStorage.setItem(FIND_RECENT_KEY, JSON.stringify(saved));
   } catch {}
+}
+
+// The search index is made when it is first asked for, or before that when the page is idle.
+export function searchIndex() {
+  if (S.searchIndex.source !== S.currentIndex) S.searchIndex = Object.assign(buildSearchIndex(S.currentIndex, searchExtras(), S.searchIndex), { source: S.currentIndex });
+  return S.searchIndex;
+}
+export function scheduleSearchIndex() {
+  const run = () => { if (S.currentIndex) searchIndex(); };
+  if (window.requestIdleCallback) window.requestIdleCallback(run, { timeout: 4000 }); else window.setTimeout(run, 400);
 }
 
 export function searchExtras() {
@@ -195,7 +205,7 @@ function updateFindResults(resetExpansion = true) {
   if (resetExpansion) findExpanded = new Set();
   if (!text) {
     // An empty, focused box lists the recent finds of this layout.
-    const recents = resolveRecents(S.searchIndex, readFindRecents());
+    const recents = resolveRecents(searchIndex(), readFindRecents());
     findLastResult = null;
     findShowingRecents = true;
     findMatches = recents;
@@ -206,7 +216,7 @@ function updateFindResults(resetExpansion = true) {
   }
   findShowingRecents = false;
   const startedAt = performance.now();
-  findLastResult = searchEntries(S.searchIndex, text, { perKind: 6, expanded: findExpanded, maxRows: 200 });
+  findLastResult = searchEntries(searchIndex(), text, { perKind: 6, expanded: findExpanded, maxRows: 200 });
   S.lastFindMs = performance.now() - startedAt;
   findMatches = findLastResult.items.map((item) => item.entry);
   findActive = findMatches.length ? 0 : -1;
@@ -289,7 +299,7 @@ function activateFindEntry(entry, options = {}) {
 function selectAllFindMatches(kind) {
   const text = (findInput?.value || '').trim();
   if (!text || !S.currentIndex) return;
-  const entries = allMatches(S.searchIndex, text, kind, FIND_SELECT_ALL_CAP);
+  const entries = allMatches(searchIndex(), text, kind, FIND_SELECT_ALL_CAP);
   if (!entries.length) return;
   closeFindResults(false);
   setPreview(null);

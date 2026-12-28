@@ -36,7 +36,7 @@ import { revealInspector, showWorkspacePanel, updateInspector, updatePinAndConne
 import { exactCachedRecord, hideLoading, listCachedCells, loadManifest, renderCatalogOptions, requestedLayoutKey, restoreLibrarySession, restoreRememberedSettings, showError, showLoading, syncLoadSourceFields } from './viewer/load-ui.js';
 import { activateLayout, fetchLayout, loadSelectedCell } from './viewer/loader.js';
 import { applyRequestedViewState, bindViewTools, loadExample } from './viewer/examples.js';
-import { bindFindBox, closeFindResults, searchExtras } from './viewer/find.js';
+import { bindFindBox, closeFindResults } from './viewer/find.js';
 import { resetUxStateForLayout } from './viewer/ux-reset.js';
 import { applyRenderStyle, applyTheme } from './viewer/appearance.js';
 import { bindEvents, loadFileChosenDuringStartup } from './viewer/events.js';
@@ -95,7 +95,6 @@ Object.assign(app, {
   resetUxStateForLayout,
   layerExplodeOffset,
   layerSideLabelCandidates,
-  searchExtras,
   closeFindResults,
   passiveMenuItems,
 });

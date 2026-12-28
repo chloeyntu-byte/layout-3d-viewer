@@ -162,7 +162,7 @@ export function createDock({ viewport, title = '', position = 'bottom', size, re
   closeButton.title = 'Close the dock (the mode stays active)';
   closeButton.setAttribute('aria-label', 'Close dock');
   header.append(heading, closeButton);
-  const body = element('div', 'vl3d-dock-body');
+  let body = element('div', 'vl3d-dock-body');
   dock.append(handle, header, body);
   document.body.append(dock);
   const marginProperty = side === 'bottom' ? 'marginBottom' : 'marginRight';
@@ -170,9 +170,13 @@ export function createDock({ viewport, title = '', position = 'bottom', size, re
   const limits = () => (side === 'bottom'
     ? [120, Math.max(160, Math.round(window.innerHeight * 0.7))]
     : [220, Math.max(260, Math.round(window.innerWidth * 0.6))]);
-  let current = Number(size) > 0 ? Number(size) : (side === 'bottom' ? 260 : 380);
-  if (Number(remembered) > 0) current = Number(remembered);
-  else if (side === 'bottom') current = Math.max(200, Math.min(current, viewport.clientHeight - VIEW_HEIGHT));
+  let current = 0;
+  const preferred = (wanted, chosen) => {
+    if (Number(chosen) > 0) return Number(chosen);
+    const height = Number(wanted) > 0 ? Number(wanted) : (side === 'bottom' ? 260 : 380);
+    return side === 'bottom' ? Math.max(200, Math.min(height, viewport.clientHeight + current - VIEW_HEIGHT)) : height;
+  };
+  current = preferred(size, remembered);
   const place = () => {
     const rect = viewport.getBoundingClientRect();
     if (side === 'bottom') Object.assign(dock.style, { left: `${rect.left}px`, top: `${rect.bottom}px`, width: `${rect.width}px`, height: `${current}px` });
@@ -222,7 +226,12 @@ export function createDock({ viewport, title = '', position = 'bottom', size, re
   apply(current);
   return {
     element: dock,
-    body,
+    side,
+    get body() { return body; },
+    /** An empty body in place of the present one and whatever listens on it. */
+    renew() { const next = element('div', 'vl3d-dock-body'); body.replaceWith(next); body = next; },
+    /** For another mode: the size its user chose, else room for what it asks for; never smaller without being asked. */
+    fit(wanted, chosen) { const next = preferred(wanted, chosen); if (Number(chosen) > 0 ? next !== current : next > current) apply(next); },
     get size() { return current; },
     setTitle(value) { heading.textContent = value; dock.setAttribute('aria-label', value || 'Analysis results'); },
     resize: apply,

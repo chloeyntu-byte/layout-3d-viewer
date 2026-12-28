@@ -41,6 +41,10 @@ Performance and reload (browser)
 - See an inner net through the metal above it: `api.overlay.focus(name, { indices, xray: true, others: { color, dim } })` for plugins, *Selection in front* (view option `selectionInFront`) for the viewer's own selection.
 - *Camera flights* (view option `cameraFlight`): without a GPU the camera jumps to a found or selected item instead of flying; `api.camera.flyTo({ … }, { animate: true })` still flies.
 - Reload when the file changes (view option `reload.auto`): layouts opened through the local server are read again when their file, or the stream file and profile they were imported from, changes. Camera, layers, selection, section and analysis mode stay; a file that cannot be read leaves the scene alone. Status-bar button, event `layout:reloaded`, optional `capture()` of analysis modes. Routes `GET /api/layouts/watch` and `POST /api/layouts/reimport`.
+- A reload that changes a few shapes updates the scene in place: only the batches and the parts of the picture with a changed shape are made again. With 180 000 shapes the page is busy for a tenth of the time it was. Docks stay open while the active mode starts again, and between two modes with a dock.
+- After a reload `api.passives`, `api.tech` and the search index keep what the change does not touch: only coils and transformers with a changed conductor or pin are recognised again.
+- `api.layout.revision()` and `api.layout.changedSince(revision)`: does what an analysis worked out still hold after the reloads since then? `changed.nets` in the reload events. `layout:reloaded` no longer waits for the active mode.
+- Point clouds stay behind metal while a `focus` with `xray` is shown; `xray: true` for the old way, and `group.userData.xray = false` for a plugin's own overlay groups.
 - `tools/bench_viewer.mjs`: time of a focused recolour against a full frame.
 
 Export and import
