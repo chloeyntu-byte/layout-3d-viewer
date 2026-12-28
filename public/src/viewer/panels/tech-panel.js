@@ -342,7 +342,7 @@ function createPanel(tech, subscribe) {
     for (const layer of table.layers) for (const key of Object.keys(layer.limits)) limits[layer.sources[key]] += 1;
     notice.hidden = !limits.default;
     noticeText.replaceChildren(el('strong', '', `${limits.default} of ${limits.default + limits.user + limits.profile} current limits are estimated from material and self-heating. `),
-      'They are not process rules: type your own over them, or change the assumptions:');
+      'They are not process rules: edit them, or the assumptions:');
     for (const { key, box, input } of assumptionInputs) {
       const typing = document.activeElement === input.input && input.input.value !== box.dataset.shown;
       if (!typing || input.value !== table.assumptions[key]) input.set(table.assumptions[key]);
