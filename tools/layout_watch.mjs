@@ -16,6 +16,8 @@ import { basename, join } from 'node:path';
 
 export const SETTLE_MS = 600;
 export const SETTLE_COMPLETE_MS = 120;
+// An OA file that Virtuoso cannot read yet is only an export that failed, tried again when the file changes.
+export const SETTLE_OA_MS = 250;
 const MAX_RECORDS = 64;
 const MAX_BODY_BYTES = 64 * 1024;
 
@@ -157,7 +159,7 @@ export class LayoutWatch {
     if (!before || before.signature !== signature) this.seen.set(key, { signature, since: before ? now : Math.min(now, newestMs) });
     const waited = now - this.seen.get(key).since;
     const stable = readable && !(sources?.missing)
-      && (waited >= SETTLE_MS || (!sourceChanged && waited >= SETTLE_COMPLETE_MS && looksComplete(served)));
+      && (waited >= (kind === 'oa' && sourceChanged ? SETTLE_OA_MS : SETTLE_MS) || (!sourceChanged && waited >= SETTLE_COMPLETE_MS && looksComplete(served)));
     return { key, kind, revision: servedState.signature, sourceRevision: sources?.signature || '', sourceChanged, stable, reloadable: readable, ...(kind === 'oa' ? { quick: this.oaReady() } : {}) };
   }
 }
