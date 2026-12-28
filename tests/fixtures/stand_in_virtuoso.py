@@ -4,6 +4,7 @@ the dump v5 of a library that is a directory of JSON files, one per master (see 
 
     stand_in_virtuoso.py LIBRARY [options of virtuoso, ignored]
 
+Like the real one it holds a lock for its log. While LIBRARY/hang exists an export does not come to an end.
 LIBRARY/calls gets one line per start ("start") and per export (the names of the masters described).
 """
 from __future__ import print_function
@@ -12,6 +13,7 @@ import json
 import os
 import re
 import sys
+import time
 
 
 def rect(points):
@@ -97,11 +99,18 @@ def note(library, text):
 
 
 def main():
-    library = sys.argv[1]
+    library, options = sys.argv[1], sys.argv[2:]
     note(library, "start")
+    lock = options[options.index("-log") + 1] + ".cdslck" if "-log" in options else ""
+    if lock:
+        open(lock, "w").close()
     for line in iter(sys.stdin.readline, ""):
         if line.startswith("exit()"):
+            if lock:
+                os.unlink(lock)
             return
+        while "vl3dExport" in line and os.path.exists(os.path.join(library, "hang")):
+            time.sleep(0.1)
         call = re.match(r'if\(errset\((.*) t\) then printf\("\\n(\S+) ok', line)
         if not call:
             print("*Error* unknown input %s" % line)

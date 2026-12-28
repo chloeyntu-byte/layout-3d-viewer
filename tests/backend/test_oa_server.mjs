@@ -2,12 +2,11 @@
 // its changes to the page; the page may refresh by itself while Virtuoso is ready; a server run as root exports
 // with the account that owns the library, never as root.
 import assert from 'node:assert/strict';
-import { spawnSync } from 'node:child_process';
 import { existsSync, readFileSync, readdirSync, rmSync, statSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { asRoot, oaLibrary, other, rect } from '../fixtures/oa_library.mjs';
 
-const { work, library, save, start, calls, giveAway, readable, remove } = oaLibrary();
+const { work, library, save, start, calls, giveAway, readable, ended, remove } = oaLibrary();
 try {
   if (asRoot) {
     const server = await start('refused');
@@ -76,10 +75,17 @@ try {
       assert.equal((await served()).exportId, after.exportId);
       assert.equal(calls().filter((line) => line === 'start').length, 1);
     } finally { await server.stop(); }
-    // Virtuoso ends with the server.
-    const running = () => spawnSync('pgrep', ['-f', `stand_in_virtuoso.py ${library}`]).status === 0;
-    for (let count = 0; count < 100 && running(); count += 1) await new Promise((done) => setTimeout(done, 100));
-    assert.equal(running(), false);
+    // Virtuoso ends with the server, however that ends.
+    await ended();
+    save('UNIT', { shapes: [rect('M1', 0, 0, 320, 100)] });
+    for (const signal of ['SIGINT', 'SIGKILL']) {
+      const next = await start(`ends-${signal}`), sessionId = await next.session();
+      const answer = await next.call('/api/layouts/prepare', { sessionId, library: 'SYNTH', cell: 'TOP', view: 'layout' });
+      const from = Date.now(); await next.stop(signal);
+      assert.equal(answer.status, 200, JSON.stringify(answer.body));
+      await ended();
+      console.log(`${signal}: everything ended after ${Date.now() - from} ms`);
+    }
   } else console.log('SKIP: the checkout is not readable for another account');
-} finally { remove(); }
+} finally { await remove(); }
 console.log('PASS OA layouts through the server');

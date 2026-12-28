@@ -88,7 +88,8 @@ vl3d web --data-dir /project/vl3d-data
 ### 待命的 Virtuoso 与 license
 
 第一次导出（浏览器里或命令行）启动一个 `virtuoso -nograph`，之后它待命：再导出时只读取保存过的 cell，其余沿用，几秒完成。
-**待命期间占用一个 Virtuoso license**，10 分钟没有导出就自动退出，`vl3d web` 停止时也退出。
+**待命期间占用一个 Virtuoso license**，10 分钟没有导出就自动退出。`vl3d web` 一结束（正常停止、被终止或崩溃），它
+在几秒内跟着退出，正在进行的导出也会中断；命令行在这段时间内用过、或另一个查看器还在用时除外。
 
 | 要做的事 | 怎么做 |
 |---|---|
@@ -117,7 +118,7 @@ vl3dPushSetup(?afterSave t)               保存后自动推送
 ### OA layouts as root
 
 Virtuoso 不以 root 身份启动。以 root 运行的查看器自动换成**库目录的属主**运行环境脚本、Virtuoso 和转换，结果检查后
-再复制进自己的数据目录；页面上的操作没有区别。那个账户的中间文件在 `/var/tmp/vl3d-<uid>`，只有它自己和 root 能读。
+再复制进自己的数据目录；页面上的操作没有区别。那个账户的中间文件在 `/var/tmp/vl3d-<uid>`（环境变量 `VL3D_OA_EXCHANGE_DIR` 可换掉 `/var/tmp`），只有它自己和 root 能读。
 
 以下情况报 `VL3D-E3011`：库目录属于 root，或库的属主读不到 VL3D 的安装目录（例如装在 `/root` 下）。此时可以：
 

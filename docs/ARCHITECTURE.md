@@ -272,6 +272,8 @@ page            idMap, added, removed -> `changed`, the same object as after a c
 
 What the scene needs for an update in place is `layoutDeltas.get(data)` in `viewer/loader.js`; it does not depend on where
 the changes came from. `data.shapes[to + i]` is the very object `former.shapes[from + i]` for every run.
+The server names its own process with every request. The export process looks once a second whether that one still runs and
+ends with it, Virtuoso and its log lock included, so no signal or goodbye has to arrive.
 The process answers one user (peer credentials of a Unix socket in a private directory) and runs nothing but
 `oa_dump.il`. A server run as root starts it as the owner of the library directory; only regular files of that account
 are copied, and nothing is executed or written as root on the way.

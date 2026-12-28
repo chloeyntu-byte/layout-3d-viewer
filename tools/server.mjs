@@ -1812,8 +1812,6 @@ function validateSessionLayoutSource(catalog, layout) {
 
 const RAISE_NAMES = Object.freeze({ maxDepth: 'depth', shapeLimit: 'shapes', instanceLimit: 'instances', pinLimit: 'pins', connectionLimit: 'connections' });
 
-// Sessions of tools/oa_session.py this server has used: they are told to end with it.
-const oaSessions = new Map();
 const OA_SESSION_MINUTES = (() => {
   const minutes = Number(process.env.VL3D_OA_SESSION_MINUTES || startupConfig.oaSessionMinutes || 10);
   return Number.isFinite(minutes) && minutes >= 0 ? minutes : 10;
@@ -1825,7 +1823,7 @@ function sessionCommand(catalog, account) {
   if (define && !validOaName(define.name)) throw codedError(400, 'E3010', 'Session library identity is invalid');
   const common = ['--cds-lib', catalog.cdsLib || '', '--define', define ? `${define.name}=${define.path}` : '', '--cadence-env', catalog.cadenceEnv || ''];
   // Homes may be closed to root (NFS), so what is exchanged with another account lies on this machine.
-  const state = process.getuid?.() === 0 ? join('/var/tmp', `vl3d-${account.uid}`) : stateRoot;
+  const state = process.getuid?.() === 0 ? join(process.env.VL3D_OA_EXCHANGE_DIR || '/var/tmp', `vl3d-${account.uid}`) : stateRoot;
   return {
     common,
     options: {
@@ -1855,6 +1853,7 @@ async function exportOaLayout(catalog, layout) {
   let answer;
   try {
     const output = await runBuffered(pythonExecutable, [join(root, 'tools', 'oa_session.py'), 'export', ...common, '--json',
+      '--owner', String(process.pid), // it ends with this server, however that ends
       '--minutes', String(OA_SESSION_MINUTES), '--lib', layout.library, '--cells', layout.cell, '--view', layout.view, '--data-dir', stage,
       '--max-depth', String(policy.maxDepth), '--max-shapes', String(policy.shapeLimit), '--max-instances', String(policy.instanceLimit),
       '--max-pins', String(policy.pinLimit), '--max-connections', String(policy.connectionLimit), '--max-records', String(policy.recordLimit),
@@ -1870,7 +1869,6 @@ async function exportOaLayout(catalog, layout) {
     if (code) throw codedError(/E5\d{3}$/.test(code) ? 400 : 500, code, text.replace(/^VL3D-E\d{4}: /, ''), { phase: 'oa-export' });
     throw classifyExporterError(Object.assign(new Error(text), { code: undefined }));
   }
-  oaSessions.set(common.join('\0'), { common, options });
   oaReadyUntil = Date.now() + OA_SESSION_MINUTES * 60 * 1000;
   if (catalog.sessionScoped) {
     const dependencyLibraries = catalog.cdsLib
@@ -1909,13 +1907,6 @@ async function exportOaLayout(catalog, layout) {
     const code = error?.code === 'ENOSPC' ? 'E7005' : 'E4005';
     throw codedError(500, code, error.message, { phase: 'cache-publish' });
   } finally { discardStage(copied); }
-}
-
-function stopOaSessions() {
-  for (const { common, options } of oaSessions.values()) {
-    try { spawn(pythonExecutable, [join(root, 'tools', 'oa_session.py'), 'stop', ...common], { ...options, detached: true, stdio: 'ignore' }).unref(); } catch { /* it ends by itself */ }
-  }
-  oaSessions.clear();
 }
 
 // Example layouts bundled in examples/ (read-only; served by id, never by a client path).
@@ -2559,7 +2550,6 @@ function beginShutdown(signal) {
   }
   shutdownState = { code, serverClosed: false, timer: null };
   extensionRegistry.stopAll();
-  stopOaSessions();
   if (serverListening) {
     server.close(() => {
       serverListening = false;

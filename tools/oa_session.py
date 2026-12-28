@@ -11,6 +11,9 @@ looks at the files of the cellviews used, has Virtuoso describe only those that 
 together again from the pieces it has (layout_assembly.py). Beside the layout it writes what changed, so an open viewer
 does not have to read the whole file either.
 
+A viewer server names itself with every request (--owner). When it is gone, for whatever reason, the process and its
+Virtuoso end within seconds, also in the middle of an export, unless another viewer or the command line uses them.
+
 One process per user, cds.lib and Cadence environment script. It listens on a socket in a directory only its
 user can enter, takes requests only from that user (or root), and runs nothing but tools/oa_dump.il.
 """
@@ -47,6 +50,7 @@ DEFAULT_MINUTES = 10.0
 START_SECONDS = 180
 EXPORT_SECONDS = 15 * 60
 MAX_REQUEST_BYTES = 1 << 20
+WATCH_SECONDS = 1.0
 END = "@@VL3D"
 DELTA_SCHEMA = "vl3d.layout-delta.v1"
 # A change of more than this share of the shapes is another layout; no list of changes is written for it.
@@ -101,6 +105,16 @@ def file_stamp(path):
         return None
 
 
+def process_stamp(pid):
+    """[pid, start time] of a running process, None when there is none; a number that was given again is another one."""
+    try:
+        with open("/proc/%d/stat" % pid) as handle:
+            fields = handle.read().rsplit(")", 1)[1].split()
+        return None if fields[0] in "ZX" else [pid, fields[19]]
+    except (IOError, OSError, IndexError):
+        return None
+
+
 def code_stamp():
     """Another version of these tools, or an edited cds.lib, is another session."""
     names = sorted(name for name in os.listdir(TOOLS) if name.endswith((".py", ".il")))
@@ -109,8 +123,8 @@ def code_stamp():
 
 # ---- Virtuoso ---------------------------------------------------------------------------------------------------
 class Virtuoso(object):
-    def __init__(self, cds_lib, define, cadence_env, directory, log):
-        self.log = log
+    def __init__(self, cds_lib, define, cadence_env, directory, log, started=lambda virtuoso: None):
+        self.log, self.directory = log, directory
         run = private_directory(os.path.join(directory, "run"))
         with open(os.path.join(run, "cds.lib"), "w") as handle:
             for word, value in (("INCLUDE", cds_lib), ("DEFINE", define.replace("=", " ", 1))):
@@ -122,6 +136,7 @@ class Virtuoso(object):
         script = 'if [ -n "$1" ]; then source "$1" >/dev/null; fi; command -v virtuoso >/dev/null || { echo "virtuoso executable not found after loading the configured environment"; exit 127; }; exec virtuoso -nograph -nocdsinit -log "$2"'
         self.process = subprocess.Popen(["/bin/bash", "-c", script, "vl3d-virtuoso", cadence_env or "", log], cwd=run,
                                         stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, start_new_session=True)
+        started(self)
         self.lines, self.ready, self.closed, self.number = [], threading.Condition(), False, 0
         self.reader = threading.Thread(target=self._read)
         self.reader.daemon = True
@@ -180,18 +195,26 @@ class Virtuoso(object):
         with contextlib.suppress(IOError, OSError, subprocess.TimeoutExpired):
             self.process.stdin.write(b"exit()\n")
             self.process.stdin.close()
-            self.process.wait(10)
-        if self.alive():
-            for number in (signal.SIGTERM, signal.SIGKILL):
-                try:
-                    os.killpg(self.process.pid, number)
-                    self.process.wait(5)
-                    break
-                except (OSError, subprocess.TimeoutExpired):
-                    continue
+            self.process.wait(2)
+        if self.alive():  # leaving takes a real one many seconds; it has only read, so there is nothing to save
+            self.kill()
+            with contextlib.suppress(subprocess.TimeoutExpired):
+                self.process.wait(5)
         self.reader.join(5)
         if not self.reader.is_alive():
             self.process.stdout.close()
+        self.remove_lock()
+
+    def kill(self):
+        """Also from another thread: whoever waits in call() is told that Virtuoso has ended."""
+        with contextlib.suppress(OSError):
+            os.killpg(self.process.pid, signal.SIGKILL)
+
+    def remove_lock(self):
+        """A Virtuoso that was killed leaves the lock of its log. Only this process writes to its own directory."""
+        if not self.alive() and os.path.dirname(self.log) == self.directory:
+            with contextlib.suppress(OSError):
+                os.unlink(self.log + ".cdslck")
 
 
 # ---- the exports ------------------------------------------------------------------------------------------------
@@ -201,7 +224,7 @@ class Exporter(object):
     def __init__(self, cds_lib, define, cadence_env, directory):
         self.cds_lib, self.define, self.cadence_env, self.directory = real(cds_lib), define, real(cadence_env), directory
         self.virtuoso = None
-        self.log = ""
+        self.running = None    # the same, from the moment it is started
         self.cds_stamp = file_stamp(self.cds_lib)
         self.forget()
 
@@ -212,9 +235,9 @@ class Exporter(object):
         self.pushed = set()    # cells last described by a push before they were saved
 
     def close(self):
-        if self.virtuoso:
-            self.virtuoso.close()
-            self.virtuoso = None
+        if self.running:
+            self.running.close()
+        self.virtuoso = self.running = None
 
     def look_at_libraries(self):
         """An edited cds.lib may name other files for the same cells."""
@@ -225,10 +248,15 @@ class Exporter(object):
 
     def _skill(self, log, say):
         if self.virtuoso and not self.virtuoso.alive():
-            self.virtuoso = None
+            self.close()
         if not self.virtuoso:
             say("Starting Virtuoso")
-            self.virtuoso = Virtuoso(self.cds_lib, self.define, self.cadence_env, self.directory, log or os.path.join(self.directory, "virtuoso.log"))
+            try:
+                self.virtuoso = Virtuoso(self.cds_lib, self.define, self.cadence_env, self.directory,
+                                         log or os.path.join(self.directory, "virtuoso.log"), lambda virtuoso: setattr(self, "running", virtuoso))
+            except SessionError:
+                self.close()
+                raise
         return self.virtuoso
 
     # ---- which cells to describe ----
@@ -440,10 +468,48 @@ def peer_uid(connection):
     return struct.unpack("3i", connection.getsockopt(socket.SOL_SOCKET, socket.SO_PEERCRED, struct.calcsize("3i")))[1]
 
 
-def serve(cds_lib, define, cadence_env, directory, minutes):
-    lock = open(os.path.join(directory, "lock"), "w")
+class Users(object):
+    """Who a process works for: viewer servers, as long as they run, and the command line, for the usual minutes."""
+
+    def __init__(self, owner=None):
+        self.owners = [owner] if owner else []
+        self.known = bool(owner)
+        self.free_until = 0
+
+    def note(self, owner, minutes):
+        if not owner:
+            self.free_until = time.time() + minutes * 60
+        elif owner not in self.owners:
+            self.owners.append(owner)
+            self.known = True
+
+    def gone(self):
+        self.owners = [owner for owner in self.owners if process_stamp(owner[0]) == owner]
+        return self.known and not self.owners and time.time() >= self.free_until
+
+
+def watch(users, exporter, stopping, busy):
+    """Looks every second whether anybody is left. An export under way is broken off; otherwise serve() ends properly."""
+    def look():
+        while True:
+            time.sleep(WATCH_SECONDS)
+            if users.gone():
+                stopping.append(True)
+                if busy and exporter.running:
+                    exporter.running.kill()
+
+    watcher = threading.Thread(target=look)
+    watcher.daemon = True
+    watcher.start()
+
+
+def serve(cds_lib, define, cadence_env, directory, minutes, owner=None):
+    lock_path = os.path.join(directory, "lock")
+    lock = open(lock_path, "w")
     try:
         fcntl.flock(lock.fileno(), fcntl.LOCK_EX | fcntl.LOCK_NB)
+        if not os.path.samestat(os.fstat(lock.fileno()), os.stat(lock_path)):
+            return 0  # the lock of one that has just ended
     except (IOError, OSError):
         return 0  # another one was faster
     path = socket_path(directory)
@@ -455,14 +521,15 @@ def serve(cds_lib, define, cadence_env, directory, minutes):
     listener.listen(4)
     exporter = Exporter(cds_lib, define, cadence_env, directory)
     stamp = code_stamp()
-    stopping = []
+    stopping, busy, users = [], [], Users(owner)
+    watch(users, exporter, stopping, busy)
     for number in (signal.SIGTERM, signal.SIGINT, signal.SIGHUP):
         signal.signal(number, lambda *_: stopping.append(True))
     last, garbage = time.time(), False
     try:
         while not stopping and time.time() - last < minutes * 60:
             try:
-                ready, _, _ = select.select([listener], [], [], min(5.0, max(0.1, minutes * 60 - (time.time() - last))))
+                ready, _, _ = select.select([listener], [], [], min(WATCH_SECONDS, max(0.1, minutes * 60 - (time.time() - last))))
             except (OSError, select.error):
                 continue
             if not ready:
@@ -495,7 +562,12 @@ def serve(cds_lib, define, cadence_env, directory, minutes):
                             exporter.virtuoso and exporter.virtuoso.alive()), "cells": sorted(exporter.assemblies), "cdsLib": exporter.cds_lib}
                     else:
                         minutes = request.get("minutes") or minutes
-                        answer = getattr(exporter, {"export": "export", "push": "push"}[action])(request, say)
+                        users.note(request.get("owner"), minutes)
+                        busy.append(True)
+                        try:
+                            answer = getattr(exporter, {"export": "export", "push": "push"}[action])(request, say)
+                        finally:
+                            busy.clear()
                 except (ProfileError, SessionError, RuntimeError, OSError, ValueError, KeyError) as error:
                     answer = {"error": converter.coded_text(error)}
                 with contextlib.suppress(OSError):
@@ -508,6 +580,9 @@ def serve(cds_lib, define, cadence_env, directory, minutes):
             os.unlink(path)
         listener.close()
         exporter.close()
+        for name in ("dump.tsv", "lock"):  # the lock last: from then on another process may start here
+            with contextlib.suppress(OSError):
+                os.unlink(os.path.join(directory, name))
     return 0
 
 
@@ -533,7 +608,9 @@ def ask(directory, request, say=None):
 
 
 def ask_or_start(arguments, directory, minutes, request, say=None):
-    request = dict(request, code=code_stamp(), minutes=minutes)
+    request = dict(request, code=code_stamp(), minutes=minutes, owner=process_stamp(arguments.owner) if arguments.owner else None)
+    if arguments.owner and not request["owner"]:
+        raise SessionError("The viewer that asked for this export has ended")
     for attempt in range(3):
         answer = ask(directory, request, say)
         if answer is not None and not answer.get("stopped"):
@@ -541,7 +618,7 @@ def ask_or_start(arguments, directory, minutes, request, say=None):
         with open(os.path.join(directory, "session.log"), "ab") as log:
             subprocess.Popen([sys.executable, os.path.abspath(__file__), "serve", "--cds-lib", arguments.cds_lib, "--define", arguments.define,
                               "--cadence-env", arguments.cadence_env,
-                              "--directory", directory, "--minutes", str(minutes)], stdin=subprocess.DEVNULL, stdout=log, stderr=log,
+                              "--directory", directory, "--minutes", str(minutes), "--owner", str(arguments.owner)], stdin=subprocess.DEVNULL, stdout=log, stderr=log,
                              start_new_session=True, close_fds=True, cwd="/")
         for _ in range(200):
             time.sleep(0.05)
@@ -556,6 +633,7 @@ def add_common(parser):
     parser.add_argument("--define", default="", metavar="LIB=DIR", help="one library more than the cds.lib defines")
     parser.add_argument("--cadence-env", default="")
     parser.add_argument("--directory", help=argparse.SUPPRESS)
+    parser.add_argument("--owner", type=int, default=0, metavar="PID", help="end with this process instead of after some minutes")
     parser.add_argument("--minutes", type=float, default=float(os.environ.get("VL3D_OA_SESSION_MINUTES") or DEFAULT_MINUTES),
                         help="how long Virtuoso stays ready without a request; 0: not at all")
 
@@ -627,7 +705,8 @@ def main(argv=None):
 def run(arguments):
     directory = arguments.directory or session_directory(arguments.cds_lib, arguments.cadence_env, arguments.define)
     if arguments.action == "serve":
-        return serve(arguments.cds_lib, arguments.define, arguments.cadence_env, directory, arguments.minutes)
+        return serve(arguments.cds_lib, arguments.define, arguments.cadence_env, directory, arguments.minutes,
+                     process_stamp(arguments.owner) if arguments.owner else None)
     if arguments.action in ("status", "stop"):
         answer = ask(directory, {"action": arguments.action})
         if arguments.json:
@@ -663,6 +742,8 @@ def run(arguments):
         os.makedirs(request["raw_dir"])
     if arguments.minutes <= 0:
         exporter = Exporter(arguments.cds_lib, arguments.define, arguments.cadence_env, tempfile.mkdtemp(prefix="run-", dir=directory))
+        signal.signal(signal.SIGTERM, lambda *_: sys.exit(143))  # through the `finally` below
+        watch(Users(process_stamp(arguments.owner) if arguments.owner else None), exporter, [], [True])
         try:
             return finish(arguments, exporter.export(request, say))
         finally:

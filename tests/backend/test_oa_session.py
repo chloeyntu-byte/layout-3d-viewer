@@ -262,6 +262,72 @@ class OaSession(unittest.TestCase):
         self.assertEqual(self.calls().count("start"), 4, "an edited cds.lib is read again")
         self.assertIn("Stopping", self.tool("stop").stdout)
 
+    def assert_ended(self, seconds=10):
+        """Nothing runs for this library any more, and no lock or socket is left."""
+        def running():
+            found = []
+            for pid in os.listdir("/proc"):
+                try:
+                    with open("/proc/%d/cmdline" % int(pid), "rb") as handle:
+                        command = handle.read().decode("utf-8", "replace").replace("\0", " ")
+                except (IOError, OSError, ValueError):
+                    continue
+                if self.work in command:
+                    found.append(command)
+            return found
+
+        limit = time.time() + seconds
+        while running() and time.time() < limit:
+            time.sleep(0.1)
+        self.assertEqual(running(), [])
+        left = [name for _, _, files in os.walk(os.path.join(self.work, "state")) for name in files]
+        self.assertEqual([name for name in left if name in ("lock", "socket", "dump.tsv") or name.endswith(".cdslck")], [])
+
+    def owner(self):
+        """Stands for the viewer server: any process that can go away."""
+        process = subprocess.Popen(["sleep", "600"])
+        self.addCleanup(process.wait)
+        self.addCleanup(process.kill)
+        return process
+
+    def test_ends_with_the_viewer(self):
+        first, second = self.owner(), self.owner()
+        self.export("--owner", str(first.pid))
+        self.export("--owner", str(second.pid))
+        first.kill()
+        time.sleep(2.5)
+        self.assertTrue(json.loads(self.tool("status", "--json").stdout)["virtuoso"], "the other viewer still uses it")
+        second.kill()  # not waited for: a dead process that nobody has asked about is gone as well
+        self.assert_ended()
+
+        # Also in the middle of an export, with and without a process that stays.
+        for minutes in ("10", "0"):
+            viewer = self.owner()
+            open(os.path.join(self.library, "hang"), "w").close()
+            self.edit("UNIT", lambda cell: cell["shapes"].pop())
+            started = self.calls().count("start")
+            client = subprocess.Popen([sys.executable, os.path.join(ROOT, "tools", "oa_session.py"), "export", "--cds-lib", self.cds, "--lib", "SYNTH", "--cells", "TOP",
+                                       "--data-dir", self.data, "--json", "--minutes", minutes, "--owner", str(viewer.pid)], env=self.environment, stdout=subprocess.PIPE, stderr=subprocess.STDOUT)
+            limit = time.time() + 20
+            while self.calls().count("start") == started and time.time() < limit:
+                time.sleep(0.05)
+            time.sleep(0.5)
+            viewer.kill()
+            client.communicate()
+            self.assertNotEqual(client.returncode, 0)
+            self.assert_ended()
+            os.unlink(os.path.join(self.library, "hang"))
+
+        # The command line keeps it for the usual time.
+        viewer = self.owner()
+        self.export("--owner", str(viewer.pid))
+        self.export()
+        viewer.kill()
+        time.sleep(2.5)
+        self.assertTrue(json.loads(self.tool("status", "--json").stdout)["virtuoso"])
+        self.tool("stop")
+        self.assert_ended()
+
     def test_errors_are_told_and_leave_the_files(self):
         self.export()
         before = self.layout()

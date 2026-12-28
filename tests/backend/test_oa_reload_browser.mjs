@@ -61,6 +61,6 @@ try {
 } finally {
   await browser?.close();
   await server?.stop();
-  remove();
+  await remove(); // fails when an export process or a Virtuoso is left
 }
 console.log('PASS OA reload in the page');

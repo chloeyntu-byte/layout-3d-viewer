@@ -21,6 +21,8 @@ export function oaLibrary() {
     mkdirSync(join(library, name, 'layout'), { recursive: true });
     for (const path of [join(library, name, 'layout', 'layout.oa'), join(library, `${name}.json`)]) writeFileSync(path, JSON.stringify({ cell: name, kind: 'cell', vias: [], pins: [], instances: [], shapes: [], ...cell }));
   };
+  const exchange = join(work, 'exchange'); // not /var/tmp: other tests may be running with the same account
+  mkdirSync(exchange); if (asRoot) chownSync(exchange, other, other);
   mkdirSync(library); mkdirSync(bin);
   save('UNIT', { shapes: [rect('M1', 0, 0, 300, 100), rect('M2', 0, 0, 90, 90)] });
   save('TOP', { shapes: [rect('M1', 0, 0, 9000, 200)], instances: [['A', 'UNIT', 0, 500, 'R0'], ['B', 'UNIT', 700, 500, 'MX']] });
@@ -33,7 +35,7 @@ export function oaLibrary() {
   /** A server with its own data directory: { call, session, port, stop }. */
   async function start(name) {
     const server = spawn(process.execPath, [join(root, 'tools/server.mjs'), '--root', root, '--host', '127.0.0.1', '--port', '0', '--data-dir', join(work, name, 'data'), '--state-dir', join(work, name, 'state'), '--enable-oa'],
-      { stdio: ['ignore', 'pipe', 'pipe'], env: { ...process.env, VL3D_PYTHON: python } });
+      { stdio: ['ignore', 'pipe', 'pipe'], env: { ...process.env, VL3D_PYTHON: python, VL3D_OA_EXCHANGE_DIR: exchange } });
     let log = '';
     const port = await new Promise((done, fail) => {
       server.stdout.on('data', (chunk) => { log += chunk; const line = log.split('\n').find((text) => text.startsWith('VL3D_READY ')); if (line) done(JSON.parse(line.slice(11)).port); });
@@ -49,16 +51,30 @@ export function oaLibrary() {
       const answer = await call('/api/library-sessions', { path: library, overrides: { cdsLib: join(work, 'cds.lib'), cadenceEnv: join(work, 'site.sh') } });
       return answer.body.sessionId ? answer.body.sessionId : answer;
     };
-    return { call, session, port, stop: () => new Promise((done) => { server.on('exit', done); server.kill('SIGTERM'); }) };
+    return { call, session, port, stop: (signal = 'SIGTERM') => new Promise((done) => { server.on('exit', done); server.kill(signal); }) };
   }
   return {
     work, library, save, start,
     calls: () => readFileSync(join(library, 'calls'), 'utf8').trim().split('\n'),
     giveAway: () => chownAll(library),
     readable: !asRoot || spawnSync('/usr/bin/test', ['-r', join(root, 'tools/oa_session.py')], { uid: other, gid: other }).status === 0,
-    remove() {
+    ended,
+    /** Cleans up; a test that leaves a process behind has failed, but does not hide why it failed before. */
+    async remove() {
+      try { await ended(); } catch (error) { console.error(error.message); process.exitCode = 1; }
       rmSync(work, { recursive: true, force: true });
-      if (asRoot) rmSync(`/var/tmp/vl3d-${other}`, { recursive: true, force: true });
     },
   };
+
+  /** Nothing works for this library any more: no server, no export process, no Virtuoso, no lock of theirs. */
+  async function ended(ms = 15000) {
+    const running = () => readdirSync('/proc').filter((pid) => /^\d+$/.test(pid) && Number(pid) !== process.pid).map((pid) => {
+      try { return readFileSync(`/proc/${pid}/cmdline`, 'utf8').replaceAll('\0', ' '); } catch { return ''; }
+    }).filter((command) => command.includes(work));
+    const limit = Date.now() + ms;
+    while (running().length && Date.now() < limit) await new Promise((done) => setTimeout(done, 100));
+    if (running().length) throw new Error(`Still running:\n${running().join('\n')}`);
+    const left = readdirSync(work, { recursive: true }).filter((name) => /(^|\/)oa-sessions\/.*(\/lock|\/socket|\.cdslck)$/.test(name));
+    if (left.length) throw new Error(`Left behind: ${left.join(', ')}`);
+  }
 }
