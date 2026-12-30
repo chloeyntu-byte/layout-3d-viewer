@@ -19,7 +19,7 @@ HERE = os.path.dirname(os.path.abspath(__file__))
 ROOT = os.path.dirname(os.path.dirname(HERE))
 sys.path[:0] = [HERE, os.path.join(ROOT, "tools"), os.path.join(ROOT, "tests", "fixtures")]
 
-from oa_session import Exporter, process_stamp  # noqa: E402
+from oa_session import DumpWatch, Exporter, process_stamp  # noqa: E402
 from stand_in_virtuoso import export, read, save, write_library  # noqa: E402
 from test_layout_hierarchy import MOVES, masters, rect  # noqa: E402
 
@@ -57,7 +57,9 @@ class OaSession(unittest.TestCase):
     def export(self, *options, **more):
         data = more.get("data") or self.data
         done = self.tool("export", "--lib", "SYNTH", "--cells", more.get("cells") or "TOP", "--data-dir", data, "--manifest", os.path.join(data, "manifest.json"), "--json", *options)
-        answer = json.loads(done.stdout or "{}")
+        lines = done.stdout.splitlines()
+        self.progress = [json.loads(line.split(" ", 1)[1]) for line in lines if line.startswith("VL3D_EXPORT_PROGRESS ")]
+        answer = json.loads("".join(line for line in lines if line.startswith("{")) or "{}")
         if not more.get("fails"):
             self.assertEqual(done.returncode, 0, "%s %s" % (answer, done.stderr))
             return answer["cells"][0]
@@ -139,6 +141,23 @@ class OaSession(unittest.TestCase):
         self.assertTrue(set(("instances", "pins", "connections", "bbox")) <= set(changes["vl3dDelta"]["same"]), changes["vl3dDelta"]["same"])
         self.assert_as_exported_anew()
 
+    def test_progress_names_the_stages(self):
+        stages = lambda: [name for index, name in enumerate(item.get("stage") for item in self.progress) if not index or name != self.progress[index - 1].get("stage")]
+        self.export()
+        self.assertEqual(stages(), ["start", "read", "convert", "write"])
+        self.edit("UNIT", lambda cell: cell["shapes"].append(rect("M2", 0, 0, 50, 50)))
+        self.export()
+        self.assertEqual(stages(), ["read", "convert", "write"], "Virtuoso was still there")
+        # A dump that grows while Virtuoso works, and the cell being written, which does not count yet.
+        told, path = [], os.path.join(self.work, "dump.tsv")
+        watch = DumpWatch(path, 3, lambda message, **more: told.append(more))
+        watch.look()
+        for text in ("SCHEMA\t5\nMASTER\t1\ta\nSHA", "PE\tx\nMASTER\t2\tb\nSHAPE\ty\n"):
+            with open(path, "a") as handle:
+                handle.write(text)
+            watch.look()
+        self.assertEqual([(item["done"], item["total"], item["detail"]) for item in told], [(0, 3, "1 cell, 2 records"), (1, 3, "2 cells, 5 records")])
+
     def test_moved_added_and_deleted_instances(self):
         self.export()
         for change in (lambda cell: cell["instances"].__setitem__(1, ["I1", "UNIT", 90000, 5, "R180"]),
@@ -207,9 +226,9 @@ class OaSession(unittest.TestCase):
         for step in range(int(os.environ.get("VL3D_TEST_STEPS") or 12)):
             for _ in range(generator.randrange(1, 4)):
                 self.edit(generator.choice(names), change)
-            state = kept.export(dict(request, data_dir=self.data), lambda message: None)["cells"][0]["state"]
+            state = kept.export(dict(request, data_dir=self.data), lambda message, **more: None)["cells"][0]["state"]
             other = exporter("fresh%d" % step)
-            other.export(dict(request, data_dir=fresh), lambda message: None)
+            other.export(dict(request, data_dir=fresh), lambda message, **more: None)
             other.close()
             now, new = self.layout(), self.layout(fresh)
             if state == "changed" and os.path.exists(os.path.join(self.data, DUMP + ".delta.json")):

@@ -247,6 +247,8 @@ export function loadExtensionManifest(path, { mountRoot = null } = {}) {
     name: String(manifest.name || id).slice(0, 120),
     description: String(manifest.description || '').slice(0, 300),
     settings: manifest.settings === true,
+    // Which entered technology data its results follow; the Technology window says so for the rest.
+    technology: (Array.isArray(manifest.technology) ? manifest.technology : []).map(String).filter((name) => ID_PATTERN.test(name)).slice(0, 32),
     version: String(manifest.version || '0.0.0').slice(0, 40),
     apiVersion,
     incompatible: incompatibility(manifest.minViewerVersion),
@@ -455,6 +457,7 @@ export class ExtensionRegistry {
         modes: extension.modes,
         provides: extension.provides,
         settings: extension.settings,
+        technology: extension.technology,
         enabled: extension.enabled,
         plugin: extension.plugin,
         ...(extension.incompatible ? { incompatible: extension.incompatible } : {}),

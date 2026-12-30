@@ -43,6 +43,22 @@ export function secondsLeft(task, now) {
     const left = Number(task.etaS) - (now - task.etaAt) / 1000;
     return left > 0 ? left : null; // overdue: the figure was wrong
   }
+  return measuredLeft(task, now) ?? rememberedLeft(task, now);
+}
+
+// By an earlier run of the same kind, where the current stage does not say how far it is. Only when the caller
+// has said what is comparable; overdue means that this run is another one after all.
+function rememberedLeft(task, now) {
+  const { memory } = task;
+  if (!memory || !task.comparable || (stageFraction(task) ?? 0) >= MIN_FRACTION) return null;
+  if (!task.stages.length) { const left = memory.t - (now - task.startedAt) / 1000; return left > 0 ? left : null; }
+  const at = task.stages.findIndex((stage) => stage.id === task.stage);
+  if (at < 0 || !memory.s) return null;
+  const left = (memory.s[task.stage] ?? 0) - (now - task.stageAt) / 1000;
+  return left > 0 ? left + task.stages.slice(at + 1).reduce((total, stage) => total + (memory.s[stage.id] ?? 0), 0) : null;
+}
+
+function measuredLeft(task, now) {
   // Speed of the current stage from its own reports: over all of it and over its last third.
   const share = stageFraction(task);
   const { samples } = task;
@@ -106,7 +122,7 @@ export function createTaskBoard({ now = () => performance.now(), onChange = () =
       stage: task.stage, stageLabel: at >= 0 ? task.stages[at].label : text(task.stage), stageNumber: at + 1, stageCount: task.stages.length,
       fraction: share.value, stageFraction: stageFraction(task), known: share.known,
       done: finite(task.done) ? Number(task.done) : null, total: finite(task.total) ? Number(task.total) : null,
-      detail: task.detail, elapsedS: ((task.endedAt ?? now()) - task.startedAt) / 1000, etaS: left, lastS: task.lastS,
+      detail: task.note || task.detail, elapsedS: ((task.endedAt ?? now()) - task.startedAt) / 1000, etaS: left, lastS: task.memory?.t ?? null,
       cancellable: task.state === 'running' && typeof task.cancel === 'function', serial: task.serial, shown: task.shown,
     });
   };
@@ -116,16 +132,29 @@ export function createTaskBoard({ now = () => performance.now(), onChange = () =
     task.state = state;
     task.message = text(message);
     task.endedAt = now();
-    if (state === 'done') rememberDuration(task.kind, (task.endedAt - task.startedAt) / 1000);
+    leaveStage(task);
+    if (state === 'done') rememberDuration(task);
     onChange(task, 'ended');
   };
   const recalled = () => { try { return durations?.get() || {}; } catch { return {}; } };
-  const rememberDuration = (kind, seconds) => {
+  const tenths = (seconds) => Math.round(seconds * 10) / 10;
+  // Kept as { t: seconds of the run, s: { stage: seconds } } under the kind of the task, the latest last.
+  const rememberDuration = (task) => {
+    const seconds = (task.endedAt - task.startedAt) / 1000;
     if (!durations || seconds < 1) return;
-    const { [kind]: former, ...rest } = recalled();
-    void former;
-    const entries = [...Object.entries(rest), [kind, Math.round(seconds * 10) / 10]].slice(-KEPT_DURATIONS);
+    const entry = { t: tenths(seconds), ...(task.stages.length ? { s: Object.fromEntries(Object.entries(task.stageTimes).map(([id, spent]) => [id, tenths(spent)])) } : {}) };
+    const entries = [...Object.entries(recalled()).filter(([kind]) => kind !== task.kind), [task.kind, entry]].slice(-KEPT_DURATIONS);
     try { durations.set(Object.fromEntries(entries)); } catch { /* full or blocked storage: the figure is a convenience */ }
+  };
+
+  const leaveStage = (task) => { if (task.stage) task.stageTimes[task.stage] = (task.stageTimes[task.stage] || 0) + (now() - task.stageAt) / 1000; };
+  // What the last run of this kind took; its stages also weigh the stages of this one.
+  const remember = (task) => {
+    const found = recalled()[task.kind];
+    task.memory = finite(found?.t) ? found : null;
+    if (task.memory?.s && (task.comparable || task.stages.some((stage) => stage.weight === null))) {
+      for (const stage of task.stages) stage.weight = finite(task.memory.s[stage.id]) ? Number(task.memory.s[stage.id]) : 0;
+    }
   };
 
   function start(spec = {}, owner = '') {
@@ -133,17 +162,17 @@ export function createTaskBoard({ now = () => performance.now(), onChange = () =
     const id = text(spec.id) || `task-${serial + 1}`;
     const key = `${source}/${id}`;
     const kind = `${source}/${text(spec.kind) || id}`;
-    const known = recalled()[kind];
     serial += 1;
     const at = now();
     const before = tasks.get(key);
     const task = {
       key, id, source, kind, serial, title: text(spec.title) || id, stages: readStages(spec.stages), cancel: spec.cancel || null,
-      stage: null, done: null, total: null, fraction: null, etaS: undefined, etaAt: at, detail: '', state: 'running', message: '',
-      startedAt: at - (finite(spec.elapsedS) ? Math.max(0, Number(spec.elapsedS)) * 1000 : 0), stageAt: at, endedAt: null, samples: [], lastS: finite(known) ? Number(known) : null,
+      stage: null, done: null, total: null, fraction: null, etaS: undefined, etaAt: at, detail: '', note: '', state: 'running', message: '',
+      startedAt: at - (finite(spec.elapsedS) ? Math.max(0, Number(spec.elapsedS)) * 1000 : 0), stageAt: at, endedAt: null, samples: [], stageTimes: {}, memory: null, comparable: Boolean(text(spec.kind)),
       shown: Boolean(before?.shown), // the row on screen is taken over
     };
     if (task.stages.length) task.stage = task.stages[0].id;
+    remember(task);
     const mine = () => tasks.get(key) === task && task.endedAt === null;
     tasks.set(key, task);
     onChange(task, 'started');
@@ -152,8 +181,11 @@ export function createTaskBoard({ now = () => performance.now(), onChange = () =
       if (!mine() || !patch) return handle;
       if (patch.title !== undefined) task.title = text(patch.title) || task.title;
       if (patch.stages !== undefined) task.stages = readStages(patch.stages);
+      if (patch.kind !== undefined) { task.kind = `${source}/${text(patch.kind) || id}`; task.comparable = Boolean(text(patch.kind)); }
+      if (patch.stages !== undefined || patch.kind !== undefined) remember(task);
       if (patch.cancel !== undefined) task.cancel = patch.cancel;
       if (patch.stage !== undefined && patch.stage !== task.stage) {
+        leaveStage(task);
         task.stage = patch.stage === null ? null : text(patch.stage);
         // What was reported belonged to the former stage.
         Object.assign(task, { done: null, total: null, fraction: null, detail: '', etaS: undefined, stageAt: now(), samples: [] });
@@ -205,7 +237,11 @@ export function createTaskBoard({ now = () => performance.now(), onChange = () =
 
   return Object.freeze({
     start, cancel, remove,
+    /** Something the host knows about a row: shown in place of its detail until it is ''. */
+    note(key, words) { const task = tasks.get(key); if (task && task.note !== words) { task.note = words; onChange(task, 'updated'); } },
     show(key) { const task = tasks.get(key); if (task) task.shown = true; },
+    /** Ended well, and nothing to say about it: the row goes at once. Its duration is remembered. */
+    finish(key) { const task = tasks.get(key); if (task?.endedAt === null) { leaveStage(task); task.state = 'done'; task.endedAt = now(); rememberDuration(task); } remove(key); },
     dropSource(source) { for (const task of [...tasks.values()]) if (task.source === source) remove(task.key); },
     records: () => [...tasks.values()],
     snapshot,

@@ -33,7 +33,7 @@ import { layerExplodeOffset, layerSideLabelCandidates } from './viewer/explode.j
 import { updateLayerPanel } from './viewer/panels/layers.js';
 import { bindHierarchyPreview, refreshSelectionPanelState } from './viewer/panels/hierarchy.js';
 import { revealInspector, showWorkspacePanel, updateInspector, updatePinAndConnectionLists, updateSelectionLegend } from './viewer/panels/inspector.js';
-import { exactCachedRecord, hideLoading, listCachedCells, loadManifest, renderCatalogOptions, requestedLayoutKey, restoreLibrarySession, restoreRememberedSettings, showError, showLoading, syncLoadSourceFields } from './viewer/load-ui.js';
+import { exactCachedRecord, listCachedCells, loadManifest, renderCatalogOptions, requestedLayoutKey, restoreLibrarySession, restoreRememberedSettings, showError, syncLoadSourceFields } from './viewer/load-ui.js';
 import { activateLayout, fetchLayout, loadSelectedCell } from './viewer/loader.js';
 import { applyRequestedViewState, bindViewTools, loadExample } from './viewer/examples.js';
 import { bindFindBox, closeFindResults } from './viewer/find.js';
@@ -138,7 +138,6 @@ async function main() {
   showWorkspacePanel('explorer');
   syncLoadSourceFields();
   resizeRenderer();
-  showLoading('Loading layout manifest');
   await loadManifest();
   const session = await restoreLibrarySession();
   const requestedKey = requestedLayoutKey();
@@ -166,13 +165,11 @@ async function main() {
   }
   const requestedExample = params.get('example');
   if (requestedExample && /^[a-z0-9][a-z0-9-]{0,63}$/.test(requestedExample)) {
-    hideLoading();
     await loadExample(requestedExample);
     applyRequestedViewState();
     return;
   }
   if (!session) listCachedCells('');
-  hideLoading();
   window.__VL3D_APP_BOOTING = false;
   if (S.libraryRecoveryError) {
     cellStats.textContent = errorDetails(S.libraryRecoveryError).code === 'VL3D-E2023'

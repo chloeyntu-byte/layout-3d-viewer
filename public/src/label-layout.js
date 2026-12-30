@@ -64,6 +64,19 @@ export function placeLabels(candidates, viewport, options = {}) {
   return placed;
 }
 
+// Anchors of centred labels moved just below or above the boxes ({ left, top, right, bottom }) they would lie under.
+export function besideBoxes(candidates, boxes, gap = 4) {
+  if (!boxes.length) return candidates;
+  const hit = (left, right, top, bottom) => boxes.find((box) => left < box.right && right > box.left && top < box.bottom && bottom > box.top);
+  return candidates.map((candidate) => {
+    const left = candidate.x - candidate.width / 2 - 3; const right = candidate.x + candidate.width / 2 + 3; const half = candidate.height / 2 + 3;
+    const covered = hit(left, right, candidate.y - half, candidate.y + half);
+    if (!covered) return candidate;
+    for (const y of [covered.bottom + half + gap, covered.top - half - gap]) if (!hit(left, right, y - half, y + half)) return { ...candidate, y };
+    return candidate;
+  });
+}
+
 // Approximate rendered width of a label (system-ui at `fontPx`) without measuring the DOM.
 export function estimateTextWidth(text, fontPx = 11) {
   let width = 0;

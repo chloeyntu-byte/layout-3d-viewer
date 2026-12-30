@@ -18,6 +18,7 @@ import { terminalsForConductor, validateExcitation } from './extension-excitatio
 import { createDock, createModeSwitcher, modeLabel, openExcitationDialog } from './extension-modes-ui.js';
 import { combineOpacity, createArrows, createPointCloud } from './extension-primitives.js';
 import { createKit } from './kit/index.js';
+import { estimateTextWidth } from './label-layout.js';
 import { createLegacyPassives } from './passives-legacy.js';
 import { createUserStore } from './viewer/user-store.js';
 import { emFieldLeftovers } from './passives-migration.js';
@@ -1022,7 +1023,11 @@ function setLabel(owner, name, options = {}) {
     element.dataset.extension = owner;
     element.dataset.label = label.name;
     labelWorld(label);
+    const lines = text.textContent.split('\n');
+    label.width = Math.min(240, Math.max(...lines.map((line) => estimateTextWidth(line, 11))) + 17);
+    label.height = lines.length * 15 + 9;
     labelsDirty = true;
+    bridge.labelsChanged?.();
     requestRender();
   };
   apply({ kind: options.kind || 'info', anchor: options.anchor || 'top', text: options.text ?? '', offsetPx: options.offsetPx ?? [0, 0] });
@@ -1040,6 +1045,7 @@ function removeLabel(key) {
   if (!label) return;
   label.element.remove();
   labels.delete(key);
+  bridge?.labelsChanged?.();
 }
 
 function cameraSignatureChanged() {
@@ -1055,6 +1061,21 @@ function cameraSignatureChanged() {
     if (values[index] !== lastCamera[index]) { changed = true; lastCamera[index] = values[index]; }
   }
   return changed;
+}
+
+// Where the labels of extensions will be: [{ left, top, right, bottom }]. The viewer's own names make room for them.
+function labelBoxes() {
+  if (!labels.size || !bridge) return [];
+  const width = bridge.viewport?.clientWidth || 0; const height = bridge.viewport?.clientHeight || 0;
+  const boxes = [];
+  for (const label of labels.values()) {
+    const projected = scratchVector.copy(label.world).project(bridge.camera);
+    if (!(projected.z >= -1 && projected.z <= 1)) continue;
+    const x = (projected.x + 1) * width / 2 + label.offsetPx[0]; const y = (1 - projected.y) * height / 2 + label.offsetPx[1];
+    const top = label.anchor === 'center' ? y - label.height / 2 : y - label.height - 9;
+    boxes.push({ left: x - label.width / 2, right: x + label.width / 2, top, bottom: top + label.height });
+  }
+  return boxes;
 }
 
 function placeLabels() {
@@ -1346,10 +1367,43 @@ async function backendJson(url, body) {
   try { payload = text ? JSON.parse(text) : null; } catch { payload = null; }
   if (!response.ok) {
     const detail = payload?.error || {};
-    if (String(detail.code || '').endsWith('E8010')) managePlugins().catch(() => {}); // its state changed
+    if (String(detail.code || '').endsWith('E8010')) { readyServices.clear(); managePlugins().catch(() => {}); } // its state changed
     throw codedError(detail.code || 'E8010', detail.message || `Extension backend request failed (${response.status})`);
   }
   return payload;
+}
+
+// The first request to a backend starts it, which takes seconds: shown as long as the server says so.
+const readyServices = new Set();
+const lookedAt = new Set();
+function noteBackend(owner, request) {
+  const service = pluginEntries.find((entry) => entry.id === owner)?.backend?.service || owner;
+  if (!serverReachable || readyServices.has(service) || lookedAt.has(service)) return request;
+  let settled = false;
+  request.then(() => { settled = true; }, () => { settled = true; });
+  const title = `Starting the backend of ${extensions.get(owner)?.descriptor.name || owner}`;
+  const look = async (task) => {
+    let backend = null;
+    try {
+      const payload = await (await fetch(new URL('../../api/plugins', import.meta.url), { cache: 'no-store' })).json();
+      backend = payload.extensions?.find((entry) => entry.id === owner)?.backend || null;
+    } catch { /* the request itself will tell */ }
+    // A plugin that shows a row of its own for this wait gets the words there: one wait, one row.
+    const own = tasks.records().find((entry) => entry.source === owner && entry.endedAt === null);
+    if (own) { tasks.note(own.key, backend?.state === 'starting' ? 'Starting the backend' : ''); if (task) { tasks.remove(`viewer/backend:${service}`); task = null; } }
+    if (backend?.state === 'ready') { readyServices.add(service); task?.done(); }
+    else if (backend?.state === 'error') task?.fail(backend.detail || 'It did not start');
+    else if (settled) task?.cancelled();
+    else {
+      if (backend?.state === 'starting' && !own) task ||= tasks.start({ id: `backend:${service}`, kind: `backend:${service}`, title });
+      setTimeout(look, 300, task);
+      return;
+    }
+    lookedAt.delete(service);
+  };
+  lookedAt.add(service);
+  setTimeout(look, 150, null);
+  return request;
 }
 
 function createApi(owner, descriptor = {}) {
@@ -1361,8 +1415,8 @@ function createApi(owner, descriptor = {}) {
   // engine-platform: a shared backend's root (sessions, jobs) next to the plugin's own path below it.
   const serviceId = hasBackend ? descriptor.backend?.service || null : null;
   const backendCall = (url) => ({
-    fetch: (path = '', init = {}) => fetch(url(path), init),
-    json: (path = '', body = undefined) => backendJson(url(path), body),
+    fetch: (path = '', init = {}) => noteBackend(owner, fetch(url(path), init)),
+    json: (path = '', body = undefined) => noteBackend(owner, backendJson(url(path), body)),
   });
   const serviceUrl = (path = '') => new URL(`../../api/services/${encodeURIComponent(serviceId)}/${String(path || '').replace(/^\/+/, '')}`, import.meta.url);
   const storage = Object.freeze({
@@ -1540,11 +1594,11 @@ function createApi(owner, descriptor = {}) {
       available: hasBackend,
       fetch(path = '', init = {}) {
         if (!hasBackend) return Promise.reject(codedError('E8010', `Extension ${owner || '(global)'} has no backend`));
-        return fetch(backendUrl(path), init);
+        return noteBackend(owner, fetch(backendUrl(path), init));
       },
       async json(path = '', body = undefined) {
         if (!hasBackend) throw codedError('E8010', `Extension ${owner || '(global)'} has no backend`);
-        return backendJson(backendUrl(path), body);
+        return noteBackend(owner, backendJson(backendUrl(path), body));
       },
       // engine-platform: { id, fetch, json } at the root of the shared service, or null.
       service: serviceId ? Object.freeze({ id: serviceId, ...backendCall(serviceUrl) }) : null,
@@ -1734,7 +1788,7 @@ function pluginList() {
   return [
     ...pluginEntries.map((entry) => ({
       id: entry.id, name: entry.name || entry.id, description: entry.description || '', version: entry.version || '', enabled: entry.enabled !== false, builtin: false,
-      modes: modesOf(entry.id, entry.modes), backend: entry.backend ? { ...entry.backend } : null, installed: entry.plugin === true,
+      modes: modesOf(entry.id, entry.modes), backend: entry.backend ? { ...entry.backend } : null, installed: entry.plugin === true, technology: entry.technology || [],
       hasSettings: entry.settings === true || settingsPages.has(entry.id), directory: entry.directory || '', source: entry.source || '', ...common(entry.id), ...(entry.incompatible ? { incompatible: entry.incompatible } : {}),
     })),
     ...builtinPlugins.map((entry) => ({
@@ -1749,6 +1803,7 @@ let managing = null;
 async function managePlugins(change = null) {
   if (!serverReachable) { if (!change) return null; throw codedError('E8010', 'Plugins need the local VL3D server'); }
   while (managing) { if (!change) return managing; await managing.catch(() => {}); }
+  const task = change?.action === 'restart' ? tasks.start({ id: `restart:${change.id}`, title: `Starting the backend of ${pluginEntries.find((entry) => entry.id === change.id)?.name || change.id}` }) : null;
   managing = (async () => {
     const response = await fetch(new URL('../../api/plugins', import.meta.url), change ? { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify(change) } : { cache: 'no-store' });
     const payload = await response.json().catch(() => null);
@@ -1756,7 +1811,12 @@ async function managePlugins(change = null) {
     await applyPluginPayload(payload);
     return payload;
   })();
-  try { return await managing; } finally { managing = null; }
+  try {
+    const payload = await managing;
+    const state = payload.extensions?.find((entry) => entry.id === change?.id)?.backend;
+    if (state?.state === 'error') task?.fail(state.detail || 'It did not start'); else task?.done();
+    return payload;
+  } catch (error) { task?.fail(error); throw error; } finally { managing = null; }
 }
 
 function registerSettings(owner, options = {}) {
@@ -2406,6 +2466,7 @@ const hooks = Object.freeze({
   viewChanged: onViewChanged,
   pick: onPick,
   afterRender: onAfterRender,
+  labelBoxes,
   beforeRender: (isMoving) => {
     if (isMoving === moving) return;
     if (overlayGroups.size) onMotion(isMoving); else moving = isMoving;
@@ -2485,7 +2546,7 @@ function syncUserData() {
 }
 const passivesService = createPassivesService({
   layoutKey: () => layoutInfo()?.key || '', data: viewData, index: layoutIndex, layers: stackLayers,
-  pins: () => (layoutIndex()?.pins || []).map(pinRecord), extras: () => viewData()?.technology?.electricalExtras || null,
+  task: (spec) => tasks.start(spec), dropTask: (id) => tasks.remove(`viewer/${id}`), pins: () => (layoutIndex()?.pins || []).map(pinRecord), extras: () => viewData()?.technology?.electricalExtras || null,
   storage: userStore.storage('passives'), emit,
 });
 // Until plugins have moved to api.passives, services.get('passives') answers in the old shape.

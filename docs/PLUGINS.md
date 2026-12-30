@@ -121,6 +121,8 @@ Guidelines:
 
 * Use `"activation": "lazy"`. Nothing of the plugin is imported until one of its modes is switched on.
 * Do the work in a mode, not at start. The host removes whatever the mode created when it ends.
+* Report everything that may take longer than a second with `api.ui.tasks` ([Tasks](EXTENSION_API.md#tasks)): stage, real counts, *Cancel*. Have long
+  requests of the backend answer with a job that tells `{ stage, done, total, etaS }`. The start of the backend is reported by the viewer.
 * Take tables, forms and states from `api.ui.kit`; they follow the theme, work with the keyboard and look like the
   rest of the viewer.
 * Put things where users of the other plugins look for them. **Inspector panel** (`ctx.panel`): where the data comes from, the few
@@ -147,6 +149,7 @@ Guidelines:
 | `activation` | `"lazy"` or `"startup"` (default) |
 | `modes` | `[{ id, title, shortLabel?, description?, order?, requires?: { layout?, backend? } }]`; listed in the *Analysis* menu under the plugin's name, so leave that name out of `title`. `shortLabel` (at most 24 characters) is what the toolbar shows after the plugin's name; a plugin with one mode is shown by its name alone. `description` is one line in the menu |
 | `minViewerVersion` | the oldest viewer the plugin works with, such as `"1.3.0"`. An older viewer lists the plugin as *Incompatible*, says which version it needs, and does not load it. Viewers before 1.3 ignore the field |
+| `technology` | which of the data entered by hand in the *Technology* window the results follow, beyond values of single layers: `"dielectrics"` (with the substrate), `"roles"` (and `sameAs`), `"connections"` (`lowerLayer`, `upperLayer`), `"widths"` (`rhoVsWidth`). The window marks the rest as *not used yet* by the plugin |
 | `provides` | names of services for other plugins |
 | `settings` | `true` when the module registers a page with `api.ui.settings()`; shows *Settings* before the plugin is loaded |
 | `backend` | see below; without it the plugin runs in the browser only |

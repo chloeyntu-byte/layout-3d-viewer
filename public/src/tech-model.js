@@ -2,6 +2,8 @@
 // in one place, merged from the layer profile, the user's edits and generic defaults, with the origin of
 // every value. Pure functions (no DOM); the service is public/src/viewer/tech.js.
 
+import { DEFAULT_EPSILON_R, ROLES, STACKED, heightsAlong, isCutRole, isWireRole, restack, roleName, stackProblems } from './tech-stack.js';
+
 export const TECH_SCHEMA = 'vl3d.tech.v1';
 export const DEFAULT_THICK_THRESHOLD_UM = 1; // without any metal to compare with
 // Thick metal is thick compared with the process's own routing metal: from 2.5 times the thinnest routing
@@ -20,7 +22,9 @@ export const J_LIMITS = Object.freeze(['jAvgMaPerUm2', 'jRmsMaPerUm2', 'jPeakMaP
 export const CUT_LIMITS = Object.freeze(['iAvgMaPerCut', 'iRmsMaPerCut', 'iPeakMaPerCut']);
 const NUMBER_FIELDS = Object.freeze(['thicknessUm', 'conductivitySPerM', 'sheetResistanceOhmSq', 'resistancePerCutOhm']);
 const LIMIT_FIELDS = Object.freeze([...J_LIMITS, ...CUT_LIMITS]);
-const LAYER_FIELDS = new Set(['material', 'thickClass', 'cutSizeUm', 'limits', ...NUMBER_FIELDS]);
+const NAME_FIELDS = Object.freeze(['sameAs', 'lowerLayer', 'upperLayer']);
+const LAYER_FIELDS = new Set(['material', 'thickClass', 'cutSizeUm', 'limits', ...NUMBER_FIELDS, 'role', ...NAME_FIELDS, 'zBottomUm', 'gapBelowUm', 'moveAbove', 'rhoVsWidth']);
+const TOP_FIELDS = Object.freeze(['thickThresholdUm', 'assumptions', 'layers', 'dielectrics', 'dielectricBasis', 'defaultEpsilonR', 'backgroundEpsilonR', 'substrate']);
 
 // Textbook bulk conductivity at room temperature, S/m. Not process data.
 export const MATERIALS = Object.freeze({
@@ -89,12 +93,12 @@ export function techError(field, message) {
 const isObject = (value) => Boolean(value) && typeof value === 'object' && !Array.isArray(value);
 const upper = (value) => String(value ?? '').trim().toUpperCase();
 const positive = (value) => (typeof value !== 'boolean' && value !== '' && value != null && Number.isFinite(Number(value)) && Number(value) > 0 ? Number(value) : null);
+const finite = (value) => (typeof value !== 'boolean' && value !== '' && value != null && Number.isFinite(Number(value)) ? Number(value) : null);
 const cutPair = (value) => {
   const pair = Array.isArray(value) ? value.map(positive) : [positive(value), positive(value)];
   return pair.length === 2 && pair.every((side) => side != null) ? pair : null;
 };
 const tidy = (value) => Number(value.toPrecision(6));
-const tidyHeight = (value) => Number(value.toFixed(6));
 
 export function materialName(value) {
   return MATERIAL_NAMES[String(value ?? '').trim().toLowerCase()] || null;
@@ -112,13 +116,21 @@ export function roleOf(layer) {
 const ALUMINIUM_BELOW = 3.8e7;
 const NO_SIZE_EFFECT_UM = 0.25;
 const aluminiumName = (name) => upper(name).split(/[^A-Z0-9]+/).some((word) => /^(AL|AP)/.test(word) || word.includes('RDL'));
+// Resistivity over line width: [[width in um, ohm um], …], narrowest first; null without a usable table. Values below
+// 1e-4 can only be ohm m (copper is 0.017 ohm um).
+function widthTable(value) {
+  if (!Array.isArray(value)) return null;
+  const pairs = value.map((pair) => [positive(pair?.[0]), positive(pair?.[1])]);
+  if (!pairs.length || pairs.some((pair) => pair.includes(null))) return null;
+  const factor = Math.max(...pairs.map(([, rho]) => rho)) < 1e-4 ? 1e6 : 1;
+  return pairs.map(([width, rho]) => [width, tidy(rho * factor)]).sort((a, b) => a[0] - b[0]);
+}
 function profileConductivity(layer) {
   const electrical = layer.electrical || {};
   const sheet = positive(electrical.sheetResistanceOhmSq);
   const thickness = positive(layer.thicknessUm);
-  const rho = (Array.isArray(electrical.rhoVsWidth) ? electrical.rhoVsWidth : []).map((pair) => positive(pair?.[1])).filter((value) => value != null);
-  const unit = rho.length && Math.max(...rho) < 1e-4 ? 1 : 1e-6; // ohm um, or ohm m
-  const known = [positive(electrical.conductivitySPerM) ?? (sheet && thickness ? 1 / (sheet * thickness * 1e-6) : null), rho.length ? 1 / (Math.min(...rho) * unit) : null];
+  const rho = (widthTable(electrical.rhoVsWidth) || []).map((pair) => pair[1]);
+  const known = [positive(electrical.conductivitySPerM) ?? (sheet && thickness ? 1 / (sheet * thickness * 1e-6) : null), rho.length ? 1 / (Math.min(...rho) * 1e-6) : null];
   return Math.max(...known.map((value) => value ?? 0)) || null;
 }
 function guessStackMetal(layers) {
@@ -141,20 +153,6 @@ function profileLimits(electrical, thicknessUm) {
   return limits;
 }
 
-// Heights after the user's thickness edits: a layer grows or shrinks upwards from its bottom face, and what lies
-// above moves along, so the gaps (the dielectric between the layers) stay as they were. Returns z -> new z.
-function heightMap(layers, thicknessOf) {
-  const steps = [];
-  for (const layer of layers) {
-    const bottom = Number(layer.zBottomUm); const top = Number(layer.zTopUm);
-    const change = thicknessOf(layer);
-    if (change != null && Number.isFinite(bottom) && Number.isFinite(top)) steps.push({ bottom, height: Math.max(0, top - bottom), delta: change - Math.max(0, top - bottom) });
-  }
-  if (!steps.length) return (z) => z;
-  const within = (z, step) => (step.height > 0 ? Math.min(1, Math.max(0, (z - step.bottom) / step.height)) : z > step.bottom ? 1 : 0);
-  return (z) => (Number.isFinite(Number(z)) ? tidyHeight(steps.reduce((sum, step) => sum + step.delta * within(Number(z), step), Number(z))) : z);
-}
-
 // Metal above (preferred) or below a via or contact, among `metals` ({ layer, … } sorted bottom to top).
 function metalNextTo(layer, metals) {
   const named = (name) => metals.find((entry) => upper(entry.name) === upper(name));
@@ -162,40 +160,72 @@ function metalNextTo(layer, metals) {
     || named(layer.lowerLayer) || metals.at(-1) || null;
 }
 
-// layers: api.stack.layers(); edits: { thickThresholdUm?, assumptions?, layers?: { NAME: {…} } } (mergeEdits);
+// layers: api.stack.layers(); edits: { thickThresholdUm?, assumptions?, layers?: { NAME: {…} }, dielectrics?, … } (mergeEdits);
 // drawnCutUm(layerName) -> [w, h] | null: size of a drawn cut, used when the profile has none.
-export function buildTechnology({ layers = [], edits = {}, dielectrics = [], substrate = null, technologyId = '', drawnCutUm = () => null } = {}) {
+export function buildTechnology({ layers: given = [], edits = {}, dielectrics = [], substrate = null, technologyId = '', drawnCutUm = () => null } = {}) {
   let anyProfile = dielectrics.length > 0;
-  const anyUser = edits.thickThresholdUm != null || Object.keys(edits.assumptions || {}).length > 0 || Object.keys(edits.layers || {}).length > 0;
+  const anyUser = Object.entries(edits).some(([key, value]) => value != null && key !== 'dielectricBasis' && (typeof value !== 'object' || Array.isArray(value) || Object.keys(value).length > 0));
   const assumptions = { ...LIMIT_ASSUMPTIONS, ...edits.assumptions };
-  const substrateTopUm = Number(substrate?.zTopUm) || 0;
-  const metals = [];
   const editsOf = (layer) => edits.layers?.[upper(layer.name)] || {};
-  const EDITABLE = ['metal', 'poly', 'via', 'contact'];
-  const ownThickness = (layer) => (EDITABLE.includes(roleOf(layer)) ? positive(editsOf(layer).thicknessUm) : null);
-  const stackMetal = guessStackMetal(layers);
-  const heightOf = heightMap(layers, ownThickness);
-  const rule = thickRule(layers.filter((layer) => roleOf(layer) === 'metal').map((layer) => ownThickness(layer) ?? (Number(layer.thicknessUm) || 0)));
+  // What a layer is, and which others a cut connects, may be the user's word.
+  const names = new Set(given.map((layer) => upper(layer.name)));
+  const aliasOf = (layer) => { const target = upper(editsOf(layer).sameAs); return target && target !== upper(layer.name) && names.has(target) && !edits.layers[target]?.sameAs ? target : ''; };
+  const layers = given.map((layer) => {
+    const own = editsOf(layer);
+    const role = own.role || roleOf(layer);
+    const cut = isCutRole(role);
+    return { ...layer, semantic: role, lowerLayer: cut ? own.lowerLayer || layer.lowerLayer : undefined, upperLayer: cut ? own.upperLayer || layer.upperLayer : undefined, alias: aliasOf(layer) };
+  });
+  const real = layers.filter((layer) => !layer.alias);
+
+  const ground = { zTopUm: 0, grounded: true, ...(substrate || {}), ...edits.substrate };
+  const substrateSources = Object.fromEntries(['zTopUm', 'epsilonR', 'resistivityOhmCm', 'grounded'].filter((key) => ground[key] != null)
+    .map((key) => [key, edits.substrate?.[key] != null ? 'user' : substrate?.[key] != null ? 'profile' : 'default']));
+  const substrateTopUm = Number(ground.zTopUm) || 0;
+  const metals = [];
+  const ownThickness = (layer) => (STACKED.includes(roleOf(layer)) ? positive(editsOf(layer).thicknessUm) : null);
+  const stackMetal = guessStackMetal(real);
+  const stacked = real.filter((layer) => STACKED.includes(roleOf(layer)) && Number.isFinite(Number(layer.zBottomUm)) && Number.isFinite(Number(layer.zTopUm)));
+  const heights = restack(stacked.map((layer) => {
+    const own = editsOf(layer);
+    return { name: layer.name, role: roleOf(layer), bottom: Number(layer.zBottomUm), top: Number(layer.zTopUm), own, lower: layer.lowerLayer, upper: layer.upperLayer, linked: Boolean(own.lowerLayer || own.upperLayer || own.role || layer.approximate) };
+  }), Number(substrate?.zTopUm) || 0);
+  const rule = thickRule(real.filter((layer) => roleOf(layer) === 'metal').map((layer) => ownThickness(layer) ?? (Number(layer.thicknessUm) || 0)));
   const thickThresholdUm = positive(edits.thickThresholdUm) ?? rule.thresholdUm;
+  const setsHeight = (layer) => editsOf(layer).zBottomUm != null || editsOf(layer).gapBelowUm != null;
+  // Between two layers whose place is known a cut is where it has to be, whatever the drawing heights said.
+  const known = new Set(real.filter((layer) => isWireRole(roleOf(layer)) || roleOf(layer) === 'active').filter((layer) => layer.approximate !== true || (setsHeight(layer) && ownThickness(layer))).map((layer) => upper(layer.name)));
 
   const build = (layer) => {
     const role = roleOf(layer);
     const own = editsOf(layer);
     const electrical = layer.electrical || {};
     const set = ownThickness(layer);
-    const thicknessUm = set ?? (Number(layer.thicknessUm) || 0);
-    const sources = EDITABLE.includes(role) ? { thicknessUm: set != null ? 'user' : layer.approximate === true ? 'assumed' : 'profile' } : {};
-    const zBottomUm = heightOf(layer.zBottomUm);
+    const [zBottomUm, zTopUm] = heights.of.get(upper(layer.name)) || [layer.zBottomUm, layer.zTopUm];
+    const isCut = isCutRole(role);
+    const between = isCut && layer.approximate === true && known.has(upper(layer.lowerLayer)) && known.has(upper(layer.upperLayer));
+    const stretched = isCut && set == null && Math.abs((zTopUm - zBottomUm) - (Number(layer.thicknessUm) || 0)) > 1e-6;
+    const thicknessUm = set ?? (stretched ? tidy(zTopUm - zBottomUm) : Number(layer.thicknessUm) || 0);
+    const drawn = layer.approximate === true && !between ? 'assumed' : null;
+    const sources = STACKED.includes(role) ? {
+      thicknessUm: set != null ? 'user' : drawn || (between || stretched ? 'derived' : 'profile'),
+      zBottomUm: setsHeight(layer) ? 'user' : drawn || (zBottomUm !== layer.zBottomUm || between ? 'derived' : 'profile'),
+    } : {};
+    if (own.role) sources.role = 'user';
+    for (const key of ['lowerLayer', 'upperLayer']) if (layer[key]) sources[key] = own[key] ? 'user' : 'profile';
     const record = {
-      name: layer.name, role, zBottomUm, zTopUm: set != null || zBottomUm !== layer.zBottomUm ? tidyHeight(zBottomUm + thicknessUm) : layer.zTopUm, thicknessUm,
-      approximate: layer.approximate === true && set == null,
+      name: layer.name, role, zBottomUm, zTopUm, thicknessUm,
+      approximate: layer.approximate === true && set == null && !between,
       ...(layer.lowerLayer ? { lowerLayer: layer.lowerLayer } : {}), ...(layer.upperLayer ? { upperLayer: layer.upperLayer } : {}),
+      ...(own.moveAbove === false ? { moveAbove: false } : {}),
       material: null, materialSource: 'assumed', conductivitySPerM: null, sheetResistanceOhmSq: null, resistancePerCutOhm: null, cutSizeUm: null,
       thickClass: null, limits: {}, limitsSource: 'default', sources,
     };
     const put = (key, value, source) => { record[key] = value; sources[key] = source; if (source === 'profile') anyProfile = true; };
-    const isCut = role === 'via' || role === 'contact';
-    if (!isCut && role !== 'metal' && role !== 'poly') return record;
+    if (role === 'active') { // diffusion conducts, but nobody assumes how well
+      for (const key of ['sheetResistanceOhmSq', 'conductivitySPerM']) { const value = positive(own[key]) ?? positive(electrical[key]); if (value) put(key, value, positive(own[key]) ? 'user' : 'profile'); }
+    }
+    if (!isCut && !isWireRole(role)) return record;
 
     // Material: user > profile > guess.
     const beside = isCut ? metalNextTo(layer, metals) : null;
@@ -219,17 +249,28 @@ export function buildTechnology({ layers = [], edits = {}, dielectrics = [], sub
       // Conductivity and sheet resistance describe the same thing: the best-ranked source that gives one of
       // them also gives the other through the thickness.
       const bulk = MATERIALS[record.material].conductivitySPerM;
-      for (const [source, from] of [['user', own], ['profile', own.material ? {} : electrical], ['assumed', { conductivitySPerM: bulk, sheetResistanceOhmSq: bulk ? null : DEFAULT_POLY_OHM_SQ }]]) {
+      const ownTable = widthTable(own.rhoVsWidth);
+      const profileTable = widthTable(electrical.rhoVsWidth);
+      const ofWidest = (list) => (list ? { conductivitySPerM: tidy(1e6 / list.at(-1)[1]) } : {}); // wide lines
+      for (const [source, from] of [['user', own], ['table', ofWidest(ownTable)], ['profile', own.material ? {} : electrical], ['table', own.material ? {} : ofWidest(profileTable)], ['assumed', { conductivitySPerM: bulk, sheetResistanceOhmSq: bulk ? null : DEFAULT_POLY_OHM_SQ }]]) {
         const sigma = positive(from.conductivitySPerM);
         const sheet = positive(from.sheetResistanceOhmSq);
         if (sigma == null && sheet == null) continue;
         const derived = source === 'assumed' ? 'assumed' : 'derived';
         const t = thicknessUm * 1e-6;
-        if (sigma != null) put('conductivitySPerM', sigma, source);
+        if (sigma != null) put('conductivitySPerM', sigma, source === 'table' ? 'derived' : source);
         else if (t > 0) put('conductivitySPerM', tidy(1 / (sheet * t)), derived);
         if (sheet != null) put('sheetResistanceOhmSq', sheet, source);
         else if (t > 0) put('sheetResistanceOhmSq', tidy(1 / (sigma * t)), derived);
         break;
+      }
+      // A table over width keeps its shape: with another value for wide lines (or another material) all of it scales.
+      if (ownTable || profileTable) {
+        const list = ownTable || profileTable;
+        const wide = record.conductivitySPerM ? 1e6 / record.conductivitySPerM : null;
+        const factor = wide && ['user', 'assumed'].some((source) => [sources.conductivitySPerM, sources.sheetResistanceOhmSq].includes(source)) ? wide / list.at(-1)[1] : 1;
+        const scaled = Math.abs(factor - 1) > 1e-3;
+        put('rhoVsWidth', scaled ? list.map(([width, rho]) => [width, tidy(rho * factor)]) : list, ownTable ? 'user' : scaled ? 'derived' : 'profile');
       }
     }
     if (role === 'metal') put('thickClass', own.thickClass || (thicknessUm >= thickThresholdUm ? 'thick' : 'thin'), own.thickClass ? 'user' : 'derived');
@@ -259,14 +300,38 @@ export function buildTechnology({ layers = [], edits = {}, dielectrics = [], sub
 
   // Metals first (vias take the material of the metal above), then everything in stack order.
   const built = new Map();
-  for (const layer of layers) if (roleOf(layer) === 'metal') { const record = build(layer); built.set(layer, record); metals.push(record); }
+  for (const layer of real) if (roleOf(layer) === 'metal') { const record = build(layer); built.set(upper(layer.name), record); metals.push(record); }
   metals.sort((a, b) => a.zBottomUm - b.zBottomUm);
-  for (const layer of layers) if (!built.has(layer)) built.set(layer, build(layer));
+  for (const layer of real) if (!built.has(upper(layer.name))) built.set(upper(layer.name), build(layer));
+  // A layer of the drawing that is another one of the process has all of its values.
+  for (const layer of layers) if (layer.alias) { const target = built.get(layer.alias); built.set(upper(layer.name), { ...target, name: layer.name, sameAs: target.name, sources: { ...target.sources, sameAs: 'user' } }); }
+
+  // The dielectric below each wire, down to the next wire or the substrate.
+  const wires = [...built.values()].filter((layer) => isWireRole(layer.role)).sort((a, b) => a.zBottomUm - b.zBottomUm);
+  for (const wire of wires) {
+    const below = wires.filter((other) => other !== wire && other.zBottomUm < wire.zBottomUm && other.zTopUm <= wire.zBottomUm + 1e-6).reduce((top, other) => Math.max(top, other.zTopUm), Math.min(substrateTopUm, wire.zBottomUm));
+    wire.gapBelowUm = tidy(wire.zBottomUm - below);
+    wire.sources.gapBelowUm = wire.sources.zBottomUm;
+  }
+
+  // Dielectrics move with the layers: those of the profile from the heights of the layout, the user's from the heights they were entered at.
+  const table = layers.map((layer) => built.get(upper(layer.name)));
+  const slabs = Array.isArray(edits.dielectrics) ? edits.dielectrics : null;
+  let place = heights.at;
+  if (slabs) {
+    const faces = Object.entries(edits.dielectricBasis || {}).flatMap(([name, [bottom, top]]) => { const now = built.get(name); return now ? [[bottom, now.zBottomUm], [top, now.zTopUm]] : []; });
+    place = heightsAlong(faces);
+  }
+  const epsilonSources = { defaultEpsilonR: edits.defaultEpsilonR != null ? 'user' : 'default', backgroundEpsilonR: edits.backgroundEpsilonR != null ? 'user' : 'default' };
   return {
     schema: TECH_SCHEMA, technologyId, source: anyUser ? (anyProfile ? 'mixed' : 'user') : (anyProfile ? 'profile' : 'default'),
     thickThresholdUm, thickThresholdSource: positive(edits.thickThresholdUm) != null ? 'user' : 'derived', routingThicknessUm: rule.routingUm,
-    assumptions, assumptionSources: Object.fromEntries(Object.keys(assumptions).map((key) => [key, edits.assumptions?.[key] != null ? 'user' : 'default'])), layers: layers.map((layer) => built.get(layer)),
-    dielectrics: dielectrics.map((entry) => ({ ...entry, zBottomUm: heightOf(entry.zBottomUm), zTopUm: heightOf(entry.zTopUm) })), substrate,
+    assumptions, assumptionSources: Object.fromEntries(Object.keys(assumptions).map((key) => [key, edits.assumptions?.[key] != null ? 'user' : 'default'])), layers: table,
+    aliases: Object.fromEntries(table.filter((layer) => layer.sameAs).map((layer) => [layer.name, layer.sameAs])),
+    dielectrics: (slabs || dielectrics).map((entry) => ({ ...entry, zBottomUm: place(entry.zBottomUm), zTopUm: place(entry.zTopUm) })),
+    dielectricsSource: slabs ? 'user' : dielectrics.length ? 'profile' : 'none',
+    defaultEpsilonR: edits.defaultEpsilonR ?? DEFAULT_EPSILON_R, backgroundEpsilonR: edits.backgroundEpsilonR ?? null, epsilonSources,
+    substrate: ground, substrateSources, problems: stackProblems(table),
   };
 }
 
@@ -282,6 +347,21 @@ function layerPatch(patch, path) {
     if (key === 'material') {
       out.material = materialName(value);
       if (!out.material) throw techError(`${path}.material`, `must be one of ${Object.keys(MATERIALS).join(', ')}`);
+    } else if (key === 'role') {
+      out.role = roleName(value);
+      if (!out.role) throw techError(`${path}.role`, 'must be metal, via, contact, poly, active, marker or ignore');
+    } else if (NAME_FIELDS.includes(key)) {
+      if (typeof value !== 'string' || !value.trim()) throw techError(`${path}.${key}`, 'must be the name of a layer');
+      out[key] = upper(value);
+    } else if (key === 'moveAbove') {
+      if (typeof value !== 'boolean') throw techError(`${path}.moveAbove`, 'must be true or false');
+      out.moveAbove = value;
+    } else if (key === 'zBottomUm' || key === 'gapBelowUm') {
+      out[key] = finite(value);
+      if (out[key] == null || (key === 'gapBelowUm' && out[key] < 0)) throw techError(`${path}.${key}`, key === 'zBottomUm' ? 'must be a number' : 'must be zero or more');
+    } else if (key === 'rhoVsWidth') {
+      out.rhoVsWidth = widthTable(value);
+      if (!out.rhoVsWidth || new Set(out.rhoVsWidth.map(([width]) => width)).size < out.rhoVsWidth.length) throw techError(`${path}.rhoVsWidth`, 'must be [[width in um, resistivity in ohm um], …] with different widths');
     } else if (key === 'thickClass') {
       if (value !== 'thick' && value !== 'thin') throw techError(`${path}.thickClass`, 'must be "thick" or "thin"');
       out.thickClass = value;
@@ -304,16 +384,51 @@ function layerPatch(patch, path) {
   return out;
 }
 
+// Slabs from the substrate up; they may leave gaps (defaultEpsilonR counts there) but not overlap.
+function dielectricList(value) {
+  if (!Array.isArray(value)) throw techError('dielectrics', 'must be an array of { name?, zBottomUm, zTopUm, epsilonR }');
+  const slabs = value.map((entry, k) => {
+    const [bottom, top, epsilonR] = [finite(entry?.zBottomUm), finite(entry?.zTopUm), positive(entry?.epsilonR)];
+    if (bottom == null || top == null || !(top > bottom)) throw techError(`dielectrics[${k}]`, 'needs zBottomUm below zTopUm');
+    if (epsilonR == null) throw techError(`dielectrics[${k}].epsilonR`, 'must be a positive number');
+    return { ...(entry.name ? { name: String(entry.name) } : {}), zBottomUm: bottom, zTopUm: top, epsilonR };
+  }).sort((a, b) => a.zBottomUm - b.zBottomUm);
+  for (let k = 1; k < slabs.length; k += 1) if (slabs[k].zBottomUm < slabs[k - 1].zTopUm - 1e-6) throw techError(`dielectrics[${k}]`, `overlaps the one below it at ${slabs[k].zBottomUm} um`);
+  return slabs;
+}
+
 // edits + patch -> new edits (the input is not changed). patch: { thickThresholdUm?, assumptions?, layers?: { NAME: {…}|null } }
 // or layers as [{ name, … }]. Setting one of conductivity / sheet resistance drops an earlier edit of the other.
 export function mergeEdits(edits, patch) {
   if (!isObject(patch)) throw techError('(patch)', 'must be an object');
-  for (const key of Object.keys(patch)) if (!['layers', 'thickThresholdUm', 'assumptions'].includes(key)) throw techError(key, 'cannot be edited (editable: thickThresholdUm, assumptions, layers)');
+  for (const key of Object.keys(patch)) if (!TOP_FIELDS.includes(key)) throw techError(key, `cannot be edited (editable: ${TOP_FIELDS.filter((name) => name !== 'dielectricBasis').join(', ')})`);
   const result = { ...edits, layers: { ...(edits.layers || {}) } };
   if (patch.thickThresholdUm !== undefined) {
     if (patch.thickThresholdUm === null) delete result.thickThresholdUm;
     else if (positive(patch.thickThresholdUm) == null) throw techError('thickThresholdUm', 'must be a positive number');
     else result.thickThresholdUm = positive(patch.thickThresholdUm);
+  }
+  for (const key of ['defaultEpsilonR', 'backgroundEpsilonR']) {
+    if (patch[key] === undefined) continue;
+    if (patch[key] === null) delete result[key];
+    else if (positive(patch[key]) == null) throw techError(key, 'must be a positive number');
+    else result[key] = positive(patch[key]);
+  }
+  if (patch.dielectrics === null) { delete result.dielectrics; delete result.dielectricBasis; }
+  else if (patch.dielectrics !== undefined) { result.dielectrics = dielectricList(patch.dielectrics); delete result.dielectricBasis; }
+  if (patch.dielectricBasis && result.dielectrics) result.dielectricBasis = patch.dielectricBasis;
+  if (patch.substrate === null) delete result.substrate;
+  else if (patch.substrate !== undefined) {
+    if (!isObject(patch.substrate)) throw techError('substrate', 'must be an object');
+    const merged = { ...(result.substrate || {}) };
+    for (const [key, value] of Object.entries(patch.substrate)) {
+      const checked = key === 'grounded' ? (typeof value === 'boolean' ? value : null) : key === 'zTopUm' ? finite(value) : ['epsilonR', 'resistivityOhmCm'].includes(key) ? positive(value) : undefined;
+      if (checked === undefined) throw techError(`substrate.${key}`, 'cannot be edited (editable: zTopUm, epsilonR, resistivityOhmCm, grounded)');
+      if (value === null) delete merged[key];
+      else if (checked === null) throw techError(`substrate.${key}`, key === 'grounded' ? 'must be true or false' : 'must be a number');
+      else merged[key] = checked;
+    }
+    if (Object.keys(merged).length) result.substrate = merged; else delete result.substrate;
   }
   if (patch.assumptions === null) delete result.assumptions;
   else if (patch.assumptions !== undefined) {
@@ -337,6 +452,11 @@ export function mergeEdits(edits, patch) {
     const merged = { ...(result.layers[key] || {}) };
     if (change.conductivitySPerM && change.sheetResistanceOhmSq === undefined) delete merged.sheetResistanceOhmSq;
     if (change.sheetResistanceOhmSq && change.conductivitySPerM === undefined) delete merged.conductivitySPerM;
+    if (change.zBottomUm != null) delete merged.gapBelowUm;
+    if (change.gapBelowUm != null) delete merged.zBottomUm;
+    if (change.role) delete merged.sameAs;
+    if (change.sameAs) delete merged.role;
+    if (change.sameAs === key) throw techError(`layers.${name}.sameAs`, 'must be another layer');
     for (const [field, next] of Object.entries(change)) {
       if (field === 'limits' && next) {
         merged.limits = { ...(merged.limits || {}), ...next };
@@ -351,36 +471,117 @@ export function mergeEdits(edits, patch) {
   return result;
 }
 
-// A layer profile (docs/LAYER_PROFILES.md) -> edits: electrical data, and thicknesses it does not call approximate.
-function editsFromProfile(profile) {
+// A layer profile (docs/LAYER_PROFILES.md) -> edits: what the layers are, their heights unless it calls them approximate,
+// electrical data, dielectrics and substrate. `drawn`: the layers of the layout ({ name, layerNumber, datatype }), so that
+// numbers find the layers of a stream file that were imported without names.
+function editsFromProfile(profile, drawn = []) {
   const found = new Map();
   const take = (name, properties) => { if (name && isObject(properties)) found.set(upper(name), { ...(found.get(upper(name)) || {}), ...properties }); };
   for (const rule of Array.isArray(profile.rules) ? profile.rules : []) for (const name of Array.isArray(rule?.layers) ? rule.layers : []) if (!/[*?]/.test(name)) take(name, rule.properties);
-  for (const layer of Object.values(isObject(profile.streamLayers) ? profile.streamLayers : {})) take(layer?.name, layer);
+  const numbers = new Map(drawn.filter((layer) => layer.layerNumber != null).map((layer) => [`${layer.layerNumber}/${layer.datatype ?? 0}`, upper(layer.name)]));
+  const present = new Set(drawn.map((layer) => upper(layer.name)));
+  const local = new Map(); // name in the profile -> names in the layout
+  for (const [key, layer] of Object.entries(isObject(profile.streamLayers) ? profile.streamLayers : {})) {
+    take(layer?.name, layer);
+    const here = numbers.get(key.trim()); const name = upper(layer?.name);
+    if (name && here && here !== name) local.set(name, [...(local.get(name) || (present.has(name) ? [name] : [])), here]);
+  }
+  const here = (name) => local.get(upper(name))?.[0] || upper(name);
   const layers = {};
   for (const [name, properties] of found) {
     const electrical = isObject(properties.electrical) ? properties.electrical : {};
     const value = (key) => positive(properties[key]) ?? positive(electrical[key]);
     const entry = {};
+    const role = roleName(properties.semantic) || roleName(properties.kind);
+    if (role) entry.role = role;
     const height = positive(properties.thicknessUm) ?? positive(Number(properties.zTopUm) - Number(properties.zBottomUm));
-    if (height != null && properties.approximate !== true) entry.thicknessUm = tidy(height);
+    if (isCutRole(role)) for (const key of ['lowerLayer', 'upperLayer']) { const other = properties[key] || [properties[`${key}s`]].flat()[0]; if (typeof other === 'string' && other) entry[key] = here(other); }
+    // A cut lies between the layers it connects; its own height is needed only when they are not named.
+    if (properties.approximate !== true && !(entry.lowerLayer && entry.upperLayer)) {
+      if (height != null) entry.thicknessUm = tidy(height);
+      if (height != null && finite(properties.zBottomUm) != null && !isCutRole(role)) entry.zBottomUm = finite(properties.zBottomUm);
+    }
     if (materialName(electrical.material)) entry.material = materialName(electrical.material);
     for (const key of ['conductivitySPerM', 'sheetResistanceOhmSq', 'resistancePerCutOhm']) if (value(key) != null) entry[key] = value(key);
+    if (widthTable(electrical.rhoVsWidth)) entry.rhoVsWidth = widthTable(electrical.rhoVsWidth);
     const cut = cutPair(properties.cutSizeUm ?? electrical.cutSizeUm);
     if (cut) entry.cutSizeUm = cut;
     const limits = profileLimits(electrical, height);
     if (Object.keys(limits).length) entry.limits = limits;
-    if (Object.keys(entry).length) layers[name] = entry;
+    if (!Object.keys(entry).length) continue;
+    const [first, ...others] = local.get(name) || [name];
+    layers[first] = entry;
+    for (const other of others) layers[other] = { sameAs: first };
   }
   if (!found.size) throw techError('layers', 'this layer profile names no layers');
-  if (!Object.keys(layers).length) throw techError('layers', 'this layer profile has no electrical data and only approximate thicknesses');
-  return mergeEdits({}, { layers });
+  const more = {
+    ...(Array.isArray(profile.dielectrics) && profile.dielectrics.length ? { dielectrics: profile.dielectrics } : {}),
+    ...(isObject(profile.substrate) ? { substrate: Object.fromEntries(Object.entries(profile.substrate).filter(([key]) => ['zTopUm', 'epsilonR', 'resistivityOhmCm'].includes(key))) } : {}),
+  };
+  if (!Object.values(layers).some((entry) => Object.keys(entry).some((key) => key !== 'role')) && !Object.keys(more).length) throw techError('layers', 'this layer profile has no electrical data and only approximate thicknesses');
+  return mergeEdits({}, { layers, ...more });
+}
+
+/** Edits of an imported file without those that say what the layout says already: they would only look like the user's. */
+export function onlyDifferences(edits, plain) {
+  const layers = {};
+  for (const [name, entry] of Object.entries(edits.layers || {})) {
+    const known = plain.layers.find((layer) => upper(layer.name) === name);
+    const kept = Object.fromEntries(Object.entries(entry).filter(([key, value]) => !known || known.sources?.[key] === 'assumed'
+      || (key === 'role' ? known.role !== value : key === 'lowerLayer' || key === 'upperLayer' ? upper(known[key]) !== value
+        : key === 'thicknessUm' || key === 'zBottomUm' ? Math.abs((known[key] ?? NaN) - value) > 1e-6 || !Number.isFinite(known[key]) : true)));
+    if (Object.keys(kept).length) layers[name] = kept;
+  }
+  const slabs = (list) => JSON.stringify((list || []).map(({ zBottomUm, zTopUm, epsilonR }) => [zBottomUm, zTopUm, epsilonR]));
+  const result = { ...edits, layers };
+  if (!Object.keys(layers).length) delete result.layers;
+  if (result.dielectrics && slabs(result.dielectrics) === slabs(plain.dielectrics)) { delete result.dielectrics; delete result.dielectricBasis; }
+  if (result.substrate && Object.entries(result.substrate).every(([key, value]) => plain.substrate[key] === value)) delete result.substrate;
+  return result;
+}
+
+/** The table as a layer profile: imported with it, a layout has these layers, heights and values from the start. */
+export function profileFromTechnology(table, drawn = []) {
+  const numberOf = new Map(drawn.filter((layer) => layer.layerNumber != null).map((layer) => [upper(layer.name), `${layer.layerNumber}/${layer.datatype ?? 0}`]));
+  const streamLayers = {}; const rules = [];
+  const ordered = table.layers.filter((layer) => ROLES[layer.role]).sort((a, b) => a.zBottomUm - b.zBottomUm || a.zTopUm - b.zTopUm);
+  let metal = 0;
+  const numbered = new Map();
+  for (const [index, layer] of ordered.entries()) {
+    const wired = STACKED.includes(layer.role) && layer.role !== 'active';
+    const kind = layer.role === 'ignore' ? 'auxiliary' : layer.role;
+    if (layer.role === 'metal' && !layer.sameAs) numbered.set(layer.name, metal += 1);
+    const electrical = {
+      ...(layer.material && layer.sources.material !== 'assumed' ? { material: layer.material } : {}),
+      ...(layer.rhoVsWidth ? { rhoVsWidth: layer.rhoVsWidth } : {}),
+      ...(() => { const own = Object.fromEntries(Object.entries(layer.limits || {}).filter(([key]) => layer.sources[key] !== 'default')); return Object.keys(own).length ? { limits: own } : {}; })(),
+    };
+    const real = (key) => layer[key] != null && ['user', 'profile'].includes(layer.sources[key]);
+    const properties = {
+      kind, semantic: kind, routing: wired, defaultVisible: wired, stackIndex: index,
+      ...(layer.role === 'metal' ? { metal: numbered.get(layer.sameAs || layer.name) ?? metal } : {}),
+      ...(STACKED.includes(layer.role) && layer.zTopUm > layer.zBottomUm ? { zBottomUm: layer.zBottomUm, zTopUm: layer.zTopUm, thicknessUm: tidy(layer.zTopUm - layer.zBottomUm), approximate: layer.sources.thicknessUm === 'assumed' || layer.sources.zBottomUm === 'assumed' } : {}),
+      ...(layer.lowerLayer ? { lowerLayer: layer.lowerLayer } : {}), ...(layer.upperLayer ? { upperLayer: layer.upperLayer } : {}),
+      ...Object.fromEntries(['conductivitySPerM', 'sheetResistanceOhmSq', 'resistancePerCutOhm', 'cutSizeUm'].filter(real).map((key) => [key, layer[key]])),
+      ...(Object.keys(electrical).length ? { electrical } : {}),
+    };
+    const number = numberOf.get(upper(layer.name));
+    if (number) streamLayers[number] = { name: layer.sameAs || layer.name, ...properties };
+    else rules.push({ layers: [layer.name], properties });
+  }
+  const id = `technology-${table.technologyId.replace(/^\w+:/, '').toLowerCase().replace(/[^a-z0-9]+/g, '-').replace(/^-|-$/g, '') || 'edited'}`;
+  return {
+    schemaVersion: 1, id, version: 1, extends: 'generic', match: { technologyLibraries: [], aliases: [], designLibraries: [], layerSignatures: [] },
+    streamLayers, rules,
+    ...(table.dielectrics.length ? { dielectrics: table.dielectrics.map(({ name, zBottomUm, zTopUm, epsilonR }) => ({ ...(name ? { name } : {}), zBottomUm, zTopUm, epsilonR })) } : {}),
+    substrate: Object.fromEntries(['zTopUm', 'epsilonR', 'resistivityOhmCm'].filter((key) => table.substrate[key] != null).map((key) => [key, table.substrate[key]])),
+  };
 }
 
 // A JSON file -> edits: a layer profile (schemaVersion 1), or an exported file, which carries its `edits`; a
 // hand-written vl3d.tech.v1 file is read by its layers: values marked as default, assumed, derived or taken from the layout are skipped, the rest are edits.
-export function editsFromDocument(document) {
-  if (isObject(document) && document.schema === undefined && document.schemaVersion === 1 && (document.streamLayers || document.rules)) return editsFromProfile(document);
+export function editsFromDocument(document, drawn = []) {
+  if (isObject(document) && document.schema === undefined && document.schemaVersion === 1 && (document.streamLayers || document.rules)) return editsFromProfile(document, drawn);
   if (!isObject(document) || document.schema !== TECH_SCHEMA) throw techError('schema', `must be "${TECH_SCHEMA}" (or choose a layer profile, schemaVersion 1)`);
   if (document.edits !== undefined) return mergeEdits({}, document.edits);
   if (!Array.isArray(document.layers)) throw techError('layers', 'must be an array');
@@ -395,11 +596,21 @@ export function editsFromDocument(document) {
       if (key === 'thicknessUm' && sources[key] === 'profile') continue;
       if (layer[key] != null && !generic.has(sources[key])) entry[key] = layer[key];
     }
+    if (layer.sameAs) return { name: layer.name, sameAs: layer.sameAs };
+    // Without origins somebody wrote the table by hand and means what it says; else only what was typed counts.
+    const typed = (key) => layer[key] != null && (layer.sources ? layer.sources[key] === 'user' : true);
+    if (typed('role') && roleName(layer.role)) entry.role = layer.role;
+    for (const key of ['lowerLayer', 'upperLayer', 'zBottomUm', 'rhoVsWidth']) if (typed(key)) entry[key] = layer[key];
+    if (layer.moveAbove === false) entry.moveAbove = false;
     const limits = Object.fromEntries(Object.entries(layer.limits || {}).filter(([key, value]) => value != null && !generic.has(limitSource(key))));
     if (Object.keys(limits).length) entry.limits = limits;
     return entry;
   }).filter((entry) => Object.keys(entry).length > 1);
   const assumptions = Object.fromEntries(Object.entries(isObject(document.assumptions) ? document.assumptions : {})
     .filter(([key, value]) => (document.assumptionSources ? document.assumptionSources[key] === 'user' : value !== LIMIT_ASSUMPTIONS[key])));
-  return mergeEdits({}, { layers, assumptions, ...(document.thickThresholdUm != null && (document.thickThresholdSource ? document.thickThresholdSource === 'user' : document.thickThresholdUm !== DEFAULT_THICK_THRESHOLD_UM) ? { thickThresholdUm: document.thickThresholdUm } : {}) });
+  const top = {};
+  if (Array.isArray(document.dielectrics) && document.dielectrics.length && (document.dielectricsSource ?? 'user') === 'user') top.dielectrics = document.dielectrics;
+  for (const key of ['defaultEpsilonR', 'backgroundEpsilonR']) if (document[key] != null && (document.epsilonSources?.[key] ?? 'user') === 'user') top[key] = document[key];
+  if (isObject(document.substrate)) top.substrate = Object.fromEntries(Object.entries(document.substrate).filter(([key]) => (document.substrateSources ? document.substrateSources[key] === 'user' : ['zTopUm', 'epsilonR', 'resistivityOhmCm', 'grounded'].includes(key))));
+  return mergeEdits({}, { layers, assumptions, ...top, ...(document.thickThresholdUm != null && (document.thickThresholdSource ? document.thickThresholdSource === 'user' : document.thickThresholdUm !== DEFAULT_THICK_THRESHOLD_UM) ? { thickThresholdUm: document.thickThresholdUm } : {}) });
 }

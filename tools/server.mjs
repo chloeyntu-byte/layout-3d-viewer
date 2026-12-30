@@ -30,7 +30,7 @@ import {
   writeFileSync,
   writeSync,
 } from 'node:fs';
-import { tmpdir } from 'node:os';
+import { freemem, tmpdir, totalmem } from 'node:os';
 import {
   basename,
   delimiter,
@@ -791,6 +791,16 @@ function childIdentity(owner) {
   return {};
 }
 
+// Bytes that a new process could still get.
+function availableMemory() {
+  try { return Number(readFileSync('/proc/meminfo', 'utf8').match(/^MemAvailable:\s+(\d+) kB/m)[1]) * 1024; } catch { return freemem(); }
+}
+
+function killedText(lowest, said) {
+  const gigabytes = (bytes) => `${(bytes / 2 ** 30).toFixed(1)} GB`;
+  return `The process was killed by the system${lowest < totalmem() * 0.1 ? ', very likely because the memory of this machine ran out' : ', which usually means that the memory of this machine ran out'} (at the lowest ${gigabytes(lowest)} of ${gigabytes(totalmem())} was free). Close other programs, choose a smaller top cell or use a machine with more memory.${said ? ` Its last words: ${said.slice(-400)}` : ''}`;
+}
+
 function runBuffered(command, commandArgs, options = {}, timeoutMs = EXPORT_TIMEOUT_MS, operation = null) {
   return new Promise((resolvePromise, rejectPromise) => {
     if (operation?.cancelRequested) {
@@ -811,6 +821,9 @@ function runBuffered(command, commandArgs, options = {}, timeoutMs = EXPORT_TIME
     let killTimer = null;
     let settled = false;
     let progressBuffer = '';
+    let lowestMemory = Infinity;
+    const memoryTimer = setInterval(() => { lowestMemory = Math.min(lowestMemory, availableMemory()); }, 500);
+    memoryTimer.unref?.();
     const append = (chunk) => {
       output = `${output}${chunk}`.slice(-1024 * 1024);
       if (operation) {
@@ -818,9 +831,9 @@ function runBuffered(command, commandArgs, options = {}, timeoutMs = EXPORT_TIME
         const lines = progressBuffer.split(/\r?\n/);
         progressBuffer = lines.pop();
         for (const line of lines) {
-          const progress = line.match(/^VL3D_(?:TRACE|IMPORT)_PROGRESS (.*)$/);
+          const progress = line.match(/^VL3D_(?:TRACE|IMPORT|EXPORT)_PROGRESS (.*)$/);
           if (!progress) continue;
-          try { operation.progress = JSON.parse(progress[1]); }
+          try { operation.progress = JSON.parse(progress[1]); operation.updatedAt = Date.now(); }
           catch { /* Partial diagnostic output does not affect the result file. */ }
         }
       }
@@ -837,9 +850,11 @@ function runBuffered(command, commandArgs, options = {}, timeoutMs = EXPORT_TIME
     child.on('error', (error) => {
       clearTimeout(timer);
       clearTimeout(killTimer);
+      clearInterval(memoryTimer);
       activeProcessGroups.delete(child.pid);
       if (operation) operation.childPids.delete(child.pid);
       finishShutdownIfReady();
+      if (error.code === 'ENOMEM') error.message = `The memory of this machine does not suffice to start ${basename(command)}: ${error.message}`;
       if (!settled) {
         settled = true;
         rejectPromise(error);
@@ -848,6 +863,7 @@ function runBuffered(command, commandArgs, options = {}, timeoutMs = EXPORT_TIME
     child.on('close', (code, signal) => {
       clearTimeout(timer);
       clearTimeout(killTimer);
+      clearInterval(memoryTimer);
       activeProcessGroups.delete(child.pid);
       if (operation) operation.childPids.delete(child.pid);
       finishShutdownIfReady();
@@ -860,7 +876,10 @@ function runBuffered(command, commandArgs, options = {}, timeoutMs = EXPORT_TIME
       } else if (timedOut) {
         rejectPromise(new Error(`Child process timed out after ${Math.round(timeoutMs / 60000)} minutes`));
       } else if (code !== 0) {
-        rejectPromise(new Error(`Child process failed (${code ?? signal}): ${output.trim().slice(-4000)}`));
+        const said = output.replace(/^VL3D_\w+_PROGRESS .*\n?/gm, '').trim().slice(-4000);
+        // A process killed from outside says nothing: 137 is what a shell reports for one.
+        const killed = signal === 'SIGKILL' || code === 137;
+        rejectPromise(new Error(killed && !said.includes('VL3D_IMPORT_ERROR') ? killedText(Math.min(lowestMemory, availableMemory()), said) : `Child process failed (${code ?? signal}): ${said || 'it gave no reason'}`));
       } else {
         resolvePromise(output);
       }
@@ -1487,6 +1506,12 @@ function existingImport(body, source) {
   return entry && layoutSourceFile(key) ? entry : null;
 }
 
+function tellProgress(operation, progress) {
+  if (!operation) return;
+  operation.progress = progress;
+  operation.updatedAt = Date.now();
+}
+
 async function importStreamLayout(body, operation = null) {
   if (!pythonExecutable) throw codedError(503, 'E6007', 'Python 3 is required for stream import');
   const source = streamSourceRecord(body.path);
@@ -1495,7 +1520,7 @@ async function importStreamLayout(body, operation = null) {
   if (activeStreamImport) {
     throw codedError(409, 'E7004', `Another stream import is active: ${activeStreamImport}`);
   }
-  const say = (phase, message) => { if (operation) { operation.progress = { phase, message }; operation.updatedAt = Date.now(); } };
+  const say = (stage, message) => tellProgress(operation, { stage, message });
   say('import', `Reading ${basename(source.path)}`);
   const annotationSource = body.pinAnnotationsPath ? annotationSourceRecord(body.pinAnnotationsPath) : null;
   const library = body.library == null || body.library === ''
@@ -1701,7 +1726,7 @@ function createOperation(type, task) {
     operation.finishedAt = operation.updatedAt;
   }, (error) => {
     operation.state = operation.cancelRequested || error?.cancelled ? 'cancelled' : 'failed';
-    if (operation.state === 'failed') operation.error = errorPayload(error, type === 'physical-trace' ? 'E4004' : 'E6004').error;
+    if (operation.state === 'failed') operation.error = errorPayload(error, { 'physical-trace': 'E4004', 'oa-export': 'E9001' }[type] || 'E6004').error;
     operation.updatedAt = Date.now();
     operation.finishedAt = operation.updatedAt;
   });
@@ -1847,7 +1872,7 @@ function sessionCommand(catalog, account) {
   };
 }
 
-async function exportOaLayout(catalog, layout) {
+async function exportOaLayout(catalog, layout, operation = null) {
   validateSessionLayoutSource(catalog, layout);
   const account = libraryAccount(catalog.libraries.get(layout.library));
   const { common, options, stage } = sessionCommand(catalog, account);
@@ -1861,9 +1886,10 @@ async function exportOaLayout(catalog, layout) {
       '--minutes', String(OA_SESSION_MINUTES), '--lib', layout.library, '--cells', layout.cell, '--view', layout.view, '--data-dir', stage,
       '--max-depth', String(policy.maxDepth), '--max-shapes', String(policy.shapeLimit), '--max-instances', String(policy.instanceLimit),
       '--max-pins', String(policy.pinLimit), '--max-connections', String(policy.connectionLimit), '--max-records', String(policy.recordLimit),
-      '--raise-limits', (policy.raisable || []).map((name) => RAISE_NAMES[name]).filter(Boolean).join(',')], options, EXPORT_TIMEOUT_MS);
+      '--raise-limits', (policy.raisable || []).map((name) => RAISE_NAMES[name]).filter(Boolean).join(',')], options, EXPORT_TIMEOUT_MS, operation);
     answer = JSON.parse(output.split('\n').find((line) => line.startsWith('{')));
   } catch (error) {
+    if (error?.cancelled) throw error;
     const line = String(error?.message || '').split('\n').map((text) => text.replace(/^Child process failed \([^)]*\): /, '')).find((text) => text.startsWith('{"error"'));
     const text = line ? JSON.parse(line).error : String(error?.message || error).replace(/^Child process failed \([^)]*\): /, '');
     if (process.getuid?.() === 0 && /can't open file|Permission denied/.test(text)) {
@@ -1881,6 +1907,7 @@ async function exportOaLayout(catalog, layout) {
     dependencyLibraries.set(catalog.selectedLibrary.name, catalog.selectedLibrary.path);
     catalog.libraries = dependencyLibraries;
   }
+  tellProgress(operation, { stage: 'publish', message: 'Checking and storing the layout' });
   const safeName = layoutFileName(identity);
   const [result] = answer.cells || [];
   const exportedAt = Date.now();
@@ -2086,6 +2113,11 @@ function layoutDeltaFile(key, from) {
 }
 
 // Reload support: has the file behind an opened layout changed, and import a changed stream file again.
+// `Prefer: respond-async`: answer with an operation to follow under /api/operations/<id>.
+function wantsOperation(req) {
+  return String(req.headers.prefer || '').split(',').some((preference) => preference.trim().toLowerCase().split(';')[0] === 'respond-async');
+}
+
 async function handleReloadApi(req, res, pathname, search) {
   if (pathname === '/api/layouts/watch' && req.method === 'GET') {
     const query = new URLSearchParams(search || '');
@@ -2281,11 +2313,7 @@ async function handleApi(req, res, pathname, search = '') {
   if (pathname === '/api/streams/import' && req.method === 'POST') {
     try {
       const body = normalizeStreamImportBody(await readJsonBody(req, STREAM_REQUEST_MAX_BYTES));
-      const asynchronous = String(req.headers.prefer || '')
-        .split(',').some((preference) => (
-          preference.trim().toLowerCase().split(';')[0] === 'respond-async'
-        ));
-      if (asynchronous) {
+      if (wantsOperation(req)) {
         const operation = createOperation('stream-import', (record) => importStreamLayout(body, record));
         sendJson(res, 202, publicOperation(operation), {
           location: `/api/operations/${operation.id}`,
@@ -2405,26 +2433,34 @@ async function handleApi(req, res, pathname, search = '') {
       if (activeExportKey) {
         throw codedError(409, 'E7004', `Another layout is being prepared: ${activeExportKey}`);
       }
-      activeExportKey = key;
-      const startedAt = Date.now();
-      try {
-        const result = await withManifestLock(async () => {
-          librarySession = usedSession ? librarySessions.get(usedSession) : null;
-          catalog = librarySession ? librarySessions.catalog(librarySession) : await currentCatalog();
-          layout = catalog.layouts.find((candidate) => (
-            candidate.key === key && candidate.sourceType === 'oa'
-          ));
-          if (!layout) throw codedError(404, 'E3009', `OA layout disappeared: ${key}`);
-          validateSessionLayoutSource(catalog, layout);
-          if (layout.cacheState === 'ready' && body.refresh !== true) {
-            return { cached: true, entry: layout.entry };
-          }
-          return { cached: false, ...await exportOaLayout(catalog, layout) };
-        });
-        if (usedSession && !result.cached) exportRequests.set(key, sessionRequests.get(usedSession));
-        sendJson(res, 200, { ...result, elapsedMs: Date.now() - startedAt });
-      } finally {
-        activeExportKey = '';
+      const prepare = async (operation = null) => {
+        activeExportKey = key;
+        const startedAt = Date.now();
+        try {
+          const result = await withManifestLock(async () => {
+            librarySession = usedSession ? librarySessions.get(usedSession) : null;
+            catalog = librarySession ? librarySessions.catalog(librarySession) : await currentCatalog();
+            layout = catalog.layouts.find((candidate) => (
+              candidate.key === key && candidate.sourceType === 'oa'
+            ));
+            if (!layout) throw codedError(404, 'E3009', `OA layout disappeared: ${key}`);
+            validateSessionLayoutSource(catalog, layout);
+            if (layout.cacheState === 'ready' && body.refresh !== true) {
+              return { cached: true, entry: layout.entry };
+            }
+            return { cached: false, ...await exportOaLayout(catalog, layout, operation) };
+          });
+          if (usedSession && !result.cached) exportRequests.set(key, sessionRequests.get(usedSession));
+          return { ...result, elapsedMs: Date.now() - startedAt };
+        } finally {
+          activeExportKey = '';
+        }
+      };
+      if (wantsOperation(req)) {
+        const operation = createOperation('oa-export', prepare);
+        sendJson(res, 202, publicOperation(operation), { location: `/api/operations/${operation.id}`, 'preference-applied': 'respond-async' });
+      } else {
+        sendJson(res, 200, await prepare());
       }
     } catch (error) {
       sendApiError(res, error.status || 500, error, 'E9001');

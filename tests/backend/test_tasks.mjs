@@ -113,7 +113,28 @@ test('what the last run took is remembered by kind, for finished runs only', () 
   const second = board.start({ id: 'b', kind: 'export', title: 'x' });
   assert.equal(board.list()[1].lastS, 31);
   pass(5); second.fail('no');
-  assert.deepEqual(kept, { 'viewer/export': 31 });
+  assert.deepEqual(kept, { 'viewer/export': { t: 31 } });
+});
+
+test('an earlier run of the same kind weighs the stages and tells the time of silent ones', () => {
+  let kept = {};
+  const { board, pass, one } = clocked({ durations: { get: () => kept, set: (value) => { kept = value; } } });
+  const stages = [{ id: 'start', label: 'Start' }, { id: 'read', label: 'Read' }, { id: 'write', label: 'Write' }];
+  const first = board.start({ id: 'x', kind: 'x:cold', title: 'x', stages });
+  pass(20); first.update({ stage: 'read' }); pass(5); first.update({ stage: 'write' }); pass(15); first.done();
+  assert.deepEqual(kept['viewer/x:cold'], { t: 40, s: { start: 20, read: 5, write: 15 } });
+  const second = board.start({ id: 'x', kind: 'x:cold', title: 'x', stages });
+  pass(8);
+  assert.deepEqual([one().etaS, one().fraction, one().known], [32, 0, false]);
+  second.update({ stage: 'read' });
+  assert.equal(one().fraction, 0.5);
+  pass(6);
+  assert.equal(one().etaS, null, 'longer than last time: not the same after all');
+  second.update({ kind: 'x:warm', stages: stages.slice(1) });
+  assert.deepEqual([one().lastS, one().fraction, one().stageCount], [null, null, 2]);
+  second.cancelled();
+  board.start({ id: 'y', title: 'y' }).done();
+  assert.equal(board.start({ id: 'x:cold', title: 'x' }) && board.list().at(-1).etaS, null, 'without `kind` nothing is concluded from the last run');
 });
 
 test('durations read well', () => {

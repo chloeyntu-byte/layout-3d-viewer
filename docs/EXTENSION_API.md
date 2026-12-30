@@ -139,6 +139,7 @@ Analysis-mode fields (optional; unknown fields are ignored):
 |---|---|
 | `activation` | `"startup"` (default): import the entry at boot and call `activate(api)`. `"lazy"`: import it only on the first activation of one of its `modes` or the first `api.services.get()` of something it `provides`; until then none of its code runs |
 | `modes` | `[{ id, title, shortLabel?, description?, order?, requires?: { layout?, backend? } }]`, listed in the *Analysis* switcher without loading the extension. `id` is `[a-z0-9-]`, unique across all extensions (a duplicate is rejected with `VL3D-E2024`). The module registers the implementation with `api.modes.register({ id, activate, deactivate })` when it is loaded |
+| `technology` | technology data the results follow, see [PLUGINS.md](PLUGINS.md#manifest) |
 | `provides` | service names (`[A-Za-z0-9._-]`) the extension provides with `api.services.provide()` |
 | `settings` | `true` when the module registers a settings page (`api.ui.settings()`) |
 
@@ -501,14 +502,16 @@ task.done('412 nets');              // or task.fail(error), task.cancelled()
 | `cancel` | Shows a *Cancel* button. The row ends as cancelled when the function has returned or its promise has settled |
 | `signal` | An `AbortSignal` (a mode's `ctx.signal`): the row ends when it fires |
 | `elapsedS` | The work has been running this long already, for example a job of the backend found again |
-| `kind` | The name under which the duration of a finished run is remembered (default `id`). While the time left is unknown the row says *last time 30 s* |
+| `kind` | Names runs that take equally long, for example `extract:LIB/CELL`. The times of the last finished run then weigh the stages and tell the time left while a stage says nothing about itself. Without `kind` the row only says *last time 30 s* |
 | `source` | Set by the host: the plugin's id, or `viewer` |
 
 The handle:
 
-* `update({ stage, done, total, fraction, etaS, detail, title, cancel })`: every field may be left out and keeps its
-  value. `done`, `total` and `fraction` (0 to 1) are those **of the current stage**; a new stage clears them, `detail`
+* `update({ stage, done, total, fraction, etaS, detail, title, cancel, stages, kind })`: every field may be left out and
+  keeps its value. `done`, `total` and `fraction` (0 to 1) are those **of the current stage**; a new stage clears them, `detail`
   and `etaS`. With neither a count nor a fraction the length is unknown: the bar sweeps and only stage and time are shown.
+* `stages` (the whole list again, with new weights if they are known better) and `kind` may change while the task runs, when it turns out what
+  the work consists of; the current stage stays when its `id` is still in the list.
 * `etaS`: seconds left according to the caller; it counts down and disappears when overdue. `null` says that it cannot
   be told. Without `etaS` the viewer measures the speed and shows the time left only while the speed is steady.
 * `done(detail?)`, `fail(message)`, `cancelled(detail?)`: a failed row stays until it is dismissed, the others leave after
@@ -517,7 +520,9 @@ The handle:
 * `active`: `false` when it has ended or was taken over.
 
 Report progress only from work that was done or from a stage that was reached, never from a timer. Rows appear after
-0.4 s, so short work may be reported too. `api.ui.tasks.list()` returns
+0.4 s, so short work may be reported too. One wait is one row: a caller that passes `onProgress` to
+`api.passives.list()` shows that search itself; the start of a backend is told in the plugin's own row when it has one running; and while a task is at a
+stage with the id `draw`, the viewer adds no row of its own for the redraw. `api.ui.tasks.list()` returns
 `{ id, source, title, state, stage, stageLabel, stageNumber, stageCount, fraction, stageFraction, known, done, total, detail, message, elapsedS, etaS, cancellable }`
 per task (`state`: `running`, `cancelling`, `done`, `failed`, `cancelled`); `tasks:changed` hands over `{ tasks, running }`,
 at most ten times a second. Rows of a plugin disappear when it is switched off; leaving a mode does not end them.
@@ -663,8 +668,9 @@ browser); *Import…* and *Export* move them to another machine.
 
 ## Technology
 
-`api.tech` is the one table of electrical layer data for all extensions: material, thick/thin class,
-conductivity, sheet resistance, resistance per cut and current limits. It merges, field by field, **the user's
+`api.tech` is the one table of technology data for all extensions: what each layer is, its thickness and height, material,
+thick/thin class, conductivity, sheet resistance (also over line width), resistance per cut, connected layers and current
+limits, and the dielectrics and the substrate. It merges, field by field, **the user's
 edits > the layer profile > generic defaults**, and says for every value where it came from.
 
 ```js
@@ -680,11 +686,14 @@ api.on('tech:changed', recompute);
 | Member | Notes |
 |---|---|
 | `get()` | the table (`vl3d.tech.v1`, below), frozen |
-| `set(patch)` | user edits: `{ thickThresholdUm?, assumptions?, layers?: { M6: { thicknessUm?, material?, thickClass?, conductivitySPerM?, sheetResistanceOhmSq?, resistancePerCutOhm?, cutSizeUm?, limits?: { … } } } }` (or `layers` as an array with `name`). `null` for a field, or for a layer, undoes the edit. All or nothing: an invalid value throws `VL3D-E2026` with `error.field`. Returns the new table |
+| `set(patch)` | user edits: `{ thickThresholdUm?, assumptions?, layers?: { M6: { … } }, dielectrics?, defaultEpsilonR?, backgroundEpsilonR?, substrate? }` (or `layers` as an array with `name`). Fields of a layer: `thicknessUm`, `zBottomUm` or `gapBelowUm`, `moveAbove`, `material`, `thickClass`, `conductivitySPerM`, `sheetResistanceOhmSq`, `rhoVsWidth`, `resistancePerCutOhm`, `cutSizeUm`, `limits: { … }`, `role`, `sameAs`, `lowerLayer`, `upperLayer`. `null` for a field, or for a layer, undoes the edit. All or nothing: an invalid value throws `VL3D-E2026` with `error.field`. Returns the new table |
 | `reset(layerName?)` | drops all edits, or those of one layer |
 | `edits()` | the user's edits only |
 | `export()` | plain JSON for a backend or a file: the table plus `edits` |
-| `import(document)` | replaces the edits by those of an exported file, by the non-generic values of a hand-written `vl3d.tech.v1` table, or by a [layer profile](LAYER_PROFILES.md): its electrical data and every thickness it does not mark `approximate` |
+| `import(document)` | replaces the edits by those of an exported file, by the non-generic values of a hand-written `vl3d.tech.v1` table, or by a [layer profile](LAYER_PROFILES.md): roles, connections, electrical data, dielectrics, substrate, and every height it does not mark `approximate`. Layers of a stream file without names are found by their numbers. What the layout says already is not taken as an edit |
+| `exportProfile()` | the table as a [layer profile](LAYER_PROFILES.md), for the next import of layouts of this technology |
+| `completeness()` | what the results of the official plugins rest on: `[{ plugin, complete, results: [{ result, complete, checks: [{ what, view, layers, total, given }] }] }]`; `layers` are those without a real value |
+| `suggestDielectrics()` | one slab beside each wire and one in each gap, with `defaultEpsilonR` |
 | `defaults()` | the generic values, with a `note` that says what they are; `limits({ material, thicknessUm, heightUm })` is the [estimated limit](#default-limits) of a line in mA/µm² (`{ avg, rms, peak }`) with the assumptions in use, `assumptions` their defaults |
 | `openPanel({ role?, layer? })` | opens the *Technology* window, optionally at a layer: use it where a result depends on a placeholder |
 
@@ -693,14 +702,20 @@ api.on('tech:changed', recompute);
   thickThresholdUm, thickThresholdSource: 'derived'|'user', routingThicknessUm,
   assumptions: { temperatureRiseK, operatingTemperatureC, dielectricWPerMK, referenceWidthUm, pulseNs },  // of the estimated limits
   assumptionSources: { <assumption>: 'default'|'user' },
-  layers: [{ name, role: 'metal'|'via'|'contact'|'poly'|…, zBottomUm, zTopUm, thicknessUm, approximate,
+  layers: [{ name, role: 'metal'|'via'|'contact'|'poly'|'active'|'marker'|'ignore'|…, zBottomUm, zTopUm, thicknessUm, approximate,
+    gapBelowUm,                                                                            // wires: down to the next wire or the substrate
+    sameAs?, lowerLayer?, upperLayer?, moveAbove?: false, rhoVsWidth?: [[widthUm, ohmUm], …],
     material: 'Cu'|'Al'|'Au'|'W'|'poly'|null, materialSource: 'profile'|'user'|'assumed',
     conductivitySPerM, sheetResistanceOhmSq, resistancePerCutOhm, cutSizeUm: [w, h],       // null when not applicable
     thickClass: 'thick'|'thin'|null,                                                       // metals only
     limits: { jAvgMaPerUm2?, jRmsMaPerUm2?, jPeakMaPerUm2?, iAvgMaPerCut?, iRmsMaPerCut?, iPeakMaPerCut? },
     limitsSource: 'profile'|'user'|'default',                                              // best source among the limits; 'default': estimated from the material
     sources: { <field or limit>: 'profile'|'user'|'default'|'assumed'|'derived'|'layout' } }],
-  dielectrics: […], substrate: {…}|null }
+  aliases: { L31_D9: 'L31_D0' },                                                           // layers with `sameAs`
+  dielectrics: [{ name?, zBottomUm, zTopUm, epsilonR }], dielectricsSource: 'profile'|'user'|'none',
+  defaultEpsilonR, backgroundEpsilonR, epsilonSources,                                     // where no slab is; above the highest (null: air)
+  substrate: { zTopUm, epsilonR?, resistivityOhmCm?, grounded }, substrateSources,
+  problems: [{ layer, message }] }                                                         // entries that do not fit together
 ```
 
 * **Material**: user, `electrical.material` of the profile, else assumed. Aluminium for names starting with `AL`/`AP` or
@@ -715,18 +730,28 @@ api.on('tech:changed', recompute);
   `thickThresholdUm` is 2.5 times the thinnest routing metals (the middle one of all metals within 1.5 times the thinnest),
   but at least 0.5 and at most 2 µm; `routingThicknessUm` is the thickness it was taken from. So with 0.2 µm routing, a 0.9 µm metal
   below the top one is thick as well. The user can set the threshold (`thickThresholdSource: 'user'`) or the class of one layer.
-* **Thickness**: the layer stack's, or the user's. `sources.thicknessUm` is `'assumed'` when the layout has no real layer data and the height
-  is only what the drawing uses: say so next to every result that depends on it. A user's thickness moves `zTopUm` and everything above, so that the
-  gaps between layers stay; `dielectrics` move along. **It changes this table only**: `api.stack` and the 3D view keep the heights that are drawn. For
-  physics take heights from `api.tech`, for placing objects in the scene take them from `api.stack`.
+* **Heights**: the layer stack's, or the user's. `sources.thicknessUm` and `sources.zBottomUm` are `'assumed'` when the layout has no real layer
+  data and the height is only what the drawing uses: say so next to every result that depends on it; `'derived'` when an edit
+  below moved the layer. A layer grows upwards from its bottom face. The place of a wire is set by `gapBelowUm`, the dielectric down to the next wire, or by `zBottomUm`, which holds
+  whatever changes below. Everything above moves along, with the vias and dielectrics in a gap that is stretched, unless the layer has
+  `moveAbove: false`: then only its own vias follow. **Edits change this table only**: `api.stack` and the 3D view keep the
+  heights that are drawn. For physics take heights from `api.tech`, for placing objects in the scene take them from `api.stack`.
+* **Roles**: a layer the importer does not know (a stream file without a layer map) gets its `role` from the user, or counts as another layer (`sameAs`).
+  A via or contact lies between `lowerLayer` and `upperLayer` when these are given. That is enough to build a stack from nothing; `exportProfile()`
+  keeps it for the next import, which then also draws it.
+* **Dielectrics**: the profile's, or a list of the user, which replaces it. The user's list is entered at the heights of that moment and moves with later
+  edits of the layers.
+* **Resistance over line width**: `rhoVsWidth` in Ω·µm, narrowest line first; its last entry gives the conductivity when nothing else does. With another conductivity or
+  material the whole table scales.
 * **Cut size**: the profile's, else the smallest drawn cut of the layer (`layout`).
 * **Persistence**: per technology, that is the layout's `technology.profile` id, or the layout library when the
-  layout has no profile of its own. All cells of a technology share the edits. They are kept on the computer that runs the viewer
+  layout has no profile of its own, or the layout itself for a stream file without either. All cells of a technology share the edits. They are kept on the computer that runs the viewer
   (`<config directory>/user-data/`), so another browser finds them; the browser holds a copy that works without a server. After a change made
   elsewhere is loaded, `tech:changed` has `source: 'sync'`.
 
 In the viewer: *Layers → Technology…*. The table shows every value with its origin; the editor below changes the
-chosen layer or, with *Apply to*, its whole class (thick/thin × material).
+chosen layer or, with *Apply to*, its whole class (thick/thin × material). *Dielectrics* and *Layer roles* have views of their
+own. The bar on top names, per plugin, the results that still rest on placeholders and leads to the missing values. *Confirm* takes a guessed value as the user's.
 
 ### Default limits
 

@@ -24,7 +24,8 @@ export function numberProblem(value, spec = {}) {
 }
 const shownNumber = (value) => (value == null ? '' : Math.abs(value) >= 1e6 || (value !== 0 && Math.abs(value) < 1e-4) ? value.toExponential().replace('e+', 'e') : String(Number(value.toPrecision(12))));
 
-/** kit.numberInput(container, { value, unit?, min?, max?, step?, integer?, required?, label?, placeholder?, validate?, onChange }) */
+/** kit.numberInput(container, { value, unit?, min?, max?, step?, integer?, required?, label?, placeholder?, validate?, retype?, onChange }).
+ *  `retype()` true: typing the value that is shown already is an entry, too (it was only a suggestion). */
 export function numberInput(container, options = {}) {
   const root = el('span', 'vl3d-kit vl3d-kit-number');
   const input = el('input');
@@ -53,11 +54,14 @@ export function numberInput(container, options = {}) {
   };
   const show = () => { input.value = shownNumber(value); report(''); };
   // Applies the typed text; an unusable entry stays visible with its reason and the old value stays in effect.
+  let typed = false;
+  input.addEventListener('input', () => { typed = true; });
   const commit = () => {
     const next = input.value.trim() === '' ? null : parseNumber(input.value);
     const reason = numberProblem(next, spec);
     if (reason) { report(reason); return; }
-    const changed = next !== value;
+    const changed = next !== value || (typed && next != null && options.retype?.() === true);
+    typed = false;
     value = next;
     show();
     if (changed) options.onChange?.(value);

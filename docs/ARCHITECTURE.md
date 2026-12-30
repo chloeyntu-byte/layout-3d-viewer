@@ -45,6 +45,7 @@ else lives in small modules with explicit imports and exports.
 | `base-cache-state.js`, `focus-layer.js` | Cached still frame: its rules (a leaf, node-testable) and the meshes of the focused shapes |
 | `section.js`, `pointing.js`, `explode.js`, `bookmarks.js` | Cores of the section plane, pointing (hover/click/menu), explode, saved views |
 | `panels/*.js` | Layer, hierarchy, net and inspector panels; the generated View options panel; the *Passives* section; the *Technology* window (imported when first opened); both are built with `src/kit/` |
+| `load-task.js` | The row in the task area for the layout being opened or reloaded: stages of the exporter, the importer, the reader and the scene builder |
 | `load-ui.js`, `loader.js`, `examples.js`, `find.js` | Load dialog and library sessions; loading pipeline; examples and key help; find box |
 | `reload-state.js`, `reload.js` | Reload when the file changes: its rules (a leaf, node-testable); looking, reading, keeping the view |
 | `ux-reset.js`, `appearance.js`, `events.js` | Per-layout reset; theme/palette/style; toolbar, keyboard and pointer bindings |
@@ -75,7 +76,9 @@ readers they need, so they run under node.
 | `src/passives-model.js` | Pure: name rules, modules, splitting a module into windings and shields |
 | `src/passives-worker.js` | Worker around the model; started on demand, stopped when idle |
 | `viewer/passives.js` | The service: caching per layout, shared jobs, the user's list and words |
-| `src/tech-model.js` | Pure: the merged technology table, edits, generic defaults |
+| `src/task-model.js`, `src/task-area.js` | What is running: shares, stages and the time left (pure); the rows in the lower right. A leaf that every module may import |
+| `src/tech-model.js` | Pure: the merged technology table, edits, generic defaults, layer profiles in and out |
+| `src/tech-stack.js` | Pure: roles, heights and gaps after edits, dielectrics, completeness per plugin |
 | `viewer/tech.js` | The service: caching, persistence per technology, the panel on demand |
 
 Both are inert before their first call and drop their caches when the layout is cleared.

@@ -1,7 +1,7 @@
 // Toolbar, panel, keyboard and pointer bindings.
 import { mergeBBoxes } from '../model.js';
 import { S } from './state.js';
-import { advancedSettingsBtn, alphaScale, byId, cadenceEnvInput, cancelLibraryBtn, cancelLoadBtn, cancelPhysicalTraceBtn, canvas, cellSearch, cellSelect, clearHierarchyBtn, clearNetBtn, closeLibraryDialogBtn, dropOverlay, fileInput, fitBtn, fovScale, fovValue, hierarchyAllBtn, hierarchyDepthInput, hierarchyNoneBtn, hierarchySearch, highlightSelect, inspectorDrawer, instancesToggle, invertOrbitXToggle, invertOrbitYToggle, invertPanToggle, invertWheelToggle, legendAllBtn, legendNoneBtn, libraryDialog, libraryForm, libraryPathInput, loadLibraryBtn, loadSourceKind, navigationModeSelect, netSearch, openCellBtn, openFileBtn, paletteSelect, pickInfo, pinsToggle, refreshCellBtn, resetBtn, resolvedSettings, routingToggle, selectionActions, themeSelect, traceMode, tracePhysicalBtn, traceScope, viaMerge, viewIsoBtn, viewSideBtn, viewTopBtn, wireframeToggle, workspaceDrawer, xrayToggle, zScale } from './dom.js';
+import { advancedSettingsBtn, alphaScale, byId, cadenceEnvInput, cancelLibraryBtn, cancelPhysicalTraceBtn, canvas, cellSearch, cellSelect, clearHierarchyBtn, clearNetBtn, closeLibraryDialogBtn, dropOverlay, fileInput, fitBtn, fovScale, fovValue, hierarchyAllBtn, hierarchyDepthInput, hierarchyNoneBtn, hierarchySearch, highlightSelect, inspectorDrawer, instancesToggle, invertOrbitXToggle, invertOrbitYToggle, invertPanToggle, invertWheelToggle, legendAllBtn, legendNoneBtn, libraryDialog, libraryForm, libraryPathInput, loadLibraryBtn, loadSourceKind, navigationModeSelect, netSearch, openCellBtn, openFileBtn, paletteSelect, pickInfo, pinsToggle, refreshCellBtn, resetBtn, resolvedSettings, routingToggle, selectionActions, themeSelect, traceMode, tracePhysicalBtn, traceScope, viaMerge, viewIsoBtn, viewSideBtn, viewTopBtn, wireframeToggle, workspaceDrawer, xrayToggle, zScale } from './dom.js';
 import { camera, connectorRoot, instanceRoot, pinRoot, routingRoot } from './scene-graph.js';
 import { setAllLayersVisible, updateZScaleLabel } from './layers.js';
 import { applyNavigationOverrides, applyNavigationPreset, controls } from './controls.js';
@@ -21,7 +21,7 @@ import { refreshHighlightedMasterPaths, updateHierarchyPanel } from './panels/hi
 import { updateNetPanel } from './panels/nets.js';
 import { bindWorkspace } from './workspace.js';
 import { syncDrawerState, toggleWorkspacePanel, updatePinAndConnectionLists, updateSelectionLegend } from './panels/inspector.js';
-import { cancelCurrentLoad, closeLibraryDialog, handleLoadError, loadPublicExample, openLibraryDialog, pickLibrary, renderCatalogOptions, selectTypedRecord, submitLoadSource, syncDialogCells, syncLoadSourceFields, syncStreamMappingFields, updateCellControlState, updateLoadInputStatus } from './load-ui.js';
+import { closeLibraryDialog, handleLoadError, loadPublicExample, openLibraryDialog, pickLibrary, renderCatalogOptions, selectTypedRecord, submitLoadSource, syncDialogCells, syncLoadSourceFields, syncStreamMappingFields, updateCellControlState, updateLoadInputStatus } from './load-ui.js';
 import { loadLocalFile, loadSelectedCell } from './loader.js';
 import { openKeyHelp } from './examples.js';
 import { applyPaletteSelection, applyTheme } from './appearance.js';
@@ -145,7 +145,6 @@ export function bindEvents() {
     if (event.target === libraryDialog) closeLibraryDialog();
   });
   refreshCellBtn?.addEventListener('click', () => loadSelectedCell(true).catch(handleLoadError));
-  cancelLoadBtn?.addEventListener('click', cancelCurrentLoad);
   highlightSelect?.addEventListener('change', () => {
     S.highlightedMasterKey = highlightSelect.value;
     refreshHighlightedMasterPaths();

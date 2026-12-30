@@ -2,6 +2,7 @@
 import { requestPhysicalTrace, traceResultSummary, traceDiagnostics } from '../trace-client.js';
 import { mergeBBoxes, pathUnderSelection, splitScopedNetKey, traceScopedNets } from '../model.js';
 import { S, app } from './state.js';
+import { tasks } from '../task-area.js';
 import { byId, cancelPhysicalTraceBtn, highlightSelect, physicalTraceDiagnosticBox, physicalTraceDiagnosticText, physicalTraceStatus, themeSelect, traceMode, tracePhysicalBtn, traceScope } from './dom.js';
 import { codedError, escapeHtml } from './util.js';
 import { styleSpec } from './theme.js';
@@ -64,7 +65,8 @@ export async function startPhysicalTrace() {
   const electricalData = S.currentElectricalData;
   const controller = new AbortController();
   S.physicalTraceController = controller;
-  setPhysicalTraceStatus('Building conductor index and tracing geometry...', true);
+  setPhysicalTraceStatus('Tracing…', true);
+  const task = tasks.start({ id: 'trace', title: 'Tracing connected geometry', cancel: () => cancelPhysicalTrace() });
   updateAllColors();
   try {
     // Send the actual in-memory layout, including local drag/drop files. A local
@@ -74,8 +76,7 @@ export async function startPhysicalTrace() {
       signal: controller.signal,
       onProgress: (progress) => {
         if (generation === S.physicalTraceGeneration) {
-          const message = progress.message || progress.phase || progress.stage || 'Tracing geometry...';
-          setPhysicalTraceStatus(progress.total ? `${message} (${progress.done || 0}/${progress.total})` : message, true);
+          task.update({ detail: progress.message || progress.phase || progress.stage || '', done: progress.total ? progress.done || 0 : null, total: progress.total || null });
         }
       },
     });
@@ -91,10 +92,13 @@ export async function startPhysicalTrace() {
     if (physicalTraceDiagnosticBox) { physicalTraceDiagnosticBox.hidden = !diagnostics; physicalTraceDiagnosticBox.open = result.complete !== true; }
     if (physicalTraceDiagnosticText) physicalTraceDiagnosticText.textContent = diagnostics;
     updateAllColors();
+    task.done(`${result.shapeIndices.length.toLocaleString('en-US')} shapes`);
   } catch (error) {
     if (generation !== S.physicalTraceGeneration || controller.signal.aborted) return;
+    task.fail(error);
     setPhysicalTraceStatus(`Physical trace failed: ${error.message}`);
   } finally {
+    task.cancelled(); // superseded; without effect after done or fail
     if (S.physicalTraceController === controller) S.physicalTraceController = null;
     requestRender('overlay');
   }

@@ -67,7 +67,9 @@ try {
     window.VL3D.overlay.remove('probe');
     return count;
   });
-  const canvas = async () => { await idle(); return page.locator('#scene').screenshot(); };
+  // A backend that did not start is told in the task area until somebody has read it.
+  const dismissTasks = async () => { for (const button of await page.locator('.vl3d-task[data-state="failed"] .vl3d-task-close').all()) await button.click(); await page.waitForFunction(() => !document.querySelector('.vl3d-task')); };
+  const canvas = async () => { await dismissTasks(); await idle(); return page.locator('#scene').screenshot(); };
   const activate = (id) => page.evaluate((mode) => window.VL3D.modes.activate(mode), id);
 
   // ---- before any mode: declarations only -----------------------------------------------------------------
@@ -115,7 +117,7 @@ try {
   await page.waitForFunction(() => document.activeElement?.closest('[data-plugin]')?.dataset.plugin === 'broken-backend');
   assert.equal(await toggle.getAttribute('aria-checked'), 'false');
   await page.keyboard.press('Escape');
-  assert.equal(await page.locator('#vl3dPluginsDialog').count(), 0);
+  await page.waitForFunction(() => !document.querySelector('#vl3dPluginsDialog'), undefined, { timeout: 5000 });
   await page.locator('#vl3dModeButton').click();
   assert.ok(!(await groups()).some(([name]) => name === 'Broken backend'), 'a disabled plugin is not in the switcher');
   await page.keyboard.press('Escape');

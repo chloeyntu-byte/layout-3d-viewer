@@ -237,7 +237,7 @@ try {
   await page.locator('#loadLibraryBtn').click();
   await page.locator('#applyLibraryBtn').click();
   await page.waitForFunction(() => /JSON keeps/.test(document.querySelector('#libraryDialogMessage').textContent));
-  assert.equal(await page.locator('#loadingOverlay').isVisible(), false, 'A failed import must remove the loading overlay');
+  await page.locator('.vl3d-task[data-task="layout"][data-state="failed"]').waitFor({ timeout: 5000 }); // told in the task area, too
   assert.equal(await page.locator('#layerMapRequirement').isVisible(), false, 'JSON must not suggest an unsupported mapping retry');
   assert.equal(await page.locator('#pdkRequirement').isVisible(), false);
   assert.equal((await page.evaluate(() => window.__VL3D_STATE)).source, importSource);
@@ -256,11 +256,11 @@ try {
     await route.fulfill({ status: 200, contentType: 'application/json', body: JSON.stringify({ state: 'cancelled' }) });
   });
   await page.locator('#loadLibraryBtn').click(); await page.locator('#applyLibraryBtn').click(); await submittedImport;
-  await page.locator('#cancelLoadBtn').click(); releaseSubmit();
+  await page.locator('.vl3d-task[data-task="layout"] .vl3d-task-close').click(); releaseSubmit();
   for (let attempt = 0; attempt < 100 && !cancelled.includes('DELETE'); attempt += 1) await pause(20);
   assert.deepEqual(cancelled, ['DELETE'], 'Cancel during import submission must cancel the eventual remote operation, with no stale poll');
   assert.equal((await page.evaluate(() => window.__VL3D_STATE)).source, importSource);
-  assert.equal(await page.locator('#loadingOverlay').isVisible(), false);
+  assert.equal(await page.locator('.vl3d-task[data-task="layout"][data-state="running"]').count(), 0);
   await page.unroute('**/api/streams/import'); await page.unroute('**/api/operations/cancel-import');
   assert.deepEqual(errors, []);
   writeFileSync(join(outputDirectory, 'web-ux-evidence.json'), JSON.stringify({ ...evidence, errors, completed: true }, null, 2));

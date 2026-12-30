@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict';
-import { edgeArrow, estimateTextWidth, onScreen, placeLabels } from '../../public/src/label-layout.js';
+import { besideBoxes, edgeArrow, estimateTextWidth, onScreen, placeLabels } from '../../public/src/label-layout.js';
 import { fractionFromOffset, longestRun, normalFromAngle, offsetFromFraction, offsetRange, offsetThrough, sectionSegment } from '../../public/src/section-math.js';
 
 const close = (a, b, eps = 1e-9) => assert(Math.abs(a - b) < eps, `${a} != ${b}`);
@@ -49,4 +49,13 @@ const run = longestRun([
 ]);
 close(run.length, 30); close(run.angleDeg, 90); assert.deepEqual(run.center, [0, 15]);
 assert.equal(longestRun([]), null);
+// Names move out from under the labels of plugins, below first, then above; without room they stay.
+{
+  const name = { x: 100, y: 100, width: 40, height: 15 };
+  const box = { left: 80, right: 120, top: 90, bottom: 110 };
+  assert.deepEqual(besideBoxes([name], []), [name]);
+  assert.equal(besideBoxes([name], [box])[0].y, 124.5);
+  assert.equal(besideBoxes([name], [box, { left: 80, right: 120, top: 115, bottom: 135 }])[0].y, 75.5);
+  assert.equal(besideBoxes([{ ...name, x: 300 }], [box])[0].y, 100);
+}
 console.log('view math tests passed (label placement, edge arrows, section geometry)');

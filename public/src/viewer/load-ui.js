@@ -1,31 +1,22 @@
-// Loading overlay, manifest, library sessions and the load dialog.
+// Manifest, library sessions and the load dialog.
 import { SRC_URL } from './dom.js';
 import { S, app } from './state.js';
 import { recordBootFailure } from './boot.js';
-import { advancedSettingsBtn, byId, cadenceEnvInput, cancelLoadBtn, cdsLibInput, cellSearch, cellSelect, cellStats, fileInput, libraryDialog, libraryDialogMessage, libraryLabel, libraryNameInput, libraryPathInput, loadLibraryBtn, loadSourceKind, loadingOverlay, loadingText, openCellBtn, params, pickInfo, refreshCellBtn, rememberLibrarySettings, resolvedSettings, viewsInput } from './dom.js';
+import { advancedSettingsBtn, byId, cadenceEnvInput, cdsLibInput, cellSearch, cellSelect, cellStats, fileInput, libraryDialog, libraryDialogMessage, libraryLabel, libraryNameInput, libraryPathInput, loadLibraryBtn, loadSourceKind, openCellBtn, params, pickInfo, refreshCellBtn, rememberLibrarySettings, resolvedSettings, viewsInput } from './dom.js';
 import { codedError, errorDetails, renderErrorMessage, responseError } from './util.js';
 import { requestRender } from './render-loop.js';
 import { cancelPhysicalTrace } from './selection.js';
 import { updateStats } from './public-state.js';
+import { beginLoadTask, endLoadTask, importStep } from './load-task.js';
+import { tasks } from '../task-area.js';
 
 const LIBRARY_SETTINGS_KEY = 'vl3d.librarySettings.v1';
 const LIBRARY_SESSION_KEY = 'vl3d.librarySession.v1';
 
-export function showLoading(message) {
-  if (loadingText) loadingText.textContent = message;
-  if (cancelLoadBtn) cancelLoadBtn.hidden = !S.pendingLoadKey;
-  if (loadingOverlay) loadingOverlay.hidden = false;
-}
-
-export function hideLoading() {
-  if (loadingOverlay) loadingOverlay.hidden = true;
-  if (cancelLoadBtn) cancelLoadBtn.hidden = true;
-}
-
 export function showError(error) {
   if (!errorDetails(error).code) error = codedError('E9001', errorDetails(error).message, error);
   console.error(error);
-  hideLoading();
+  endLoadTask(error);
   cellStats.textContent = 'Load failed';
   renderErrorMessage(pickInfo, error);
   if (window.__VL3D_APP_BOOTING) recordBootFailure(error);
@@ -65,10 +56,17 @@ export function beginLayoutLoad(key = '') {
   S.prepareController = null;
   S.loadController = null;
   S.pendingLoadKey = key;
+  showGuide(false);
   app.noteLoadStart(key);
   syncLoadControls();
   requestRender('overlay');
   return S.loadGeneration;
+}
+
+// The start page makes room while something is opened, and comes back when nothing was.
+function showGuide(wanted) {
+  const guide = byId('sceneGuide');
+  if (guide && !S.currentData) guide.hidden = !wanted;
 }
 
 export function finishLayoutLoad(generation, key) {
@@ -76,6 +74,7 @@ export function finishLayoutLoad(generation, key) {
   S.prepareController = null;
   S.loadController = null;
   S.pendingLoadKey = '';
+  showGuide(true);
   syncLoadControls();
   requestRender('overlay');
 }
@@ -89,7 +88,8 @@ export function cancelCurrentLoad() {
   S.prepareController = null;
   S.loadController = null;
   S.pendingLoadKey = '';
-  hideLoading();
+  showGuide(true);
+  endLoadTask();
   if (S.layoutCatalog.size) renderCatalogOptions(cellSearch?.value || '', cellSelect?.value);
   syncLoadControls();
   if (S.currentData) {
@@ -419,6 +419,7 @@ async function createLibrarySession(path) {
   S.libraryRequestPending = true;
   syncLoadControls();
   setLibraryDialogMessage(`Loading ${selectedPath}…`);
+  const task = tasks.start({ id: 'library', title: `Reading the library ${selectedPath.split('/').filter(Boolean).pop() || ''}` });
   try {
     const response = await fetch(new URL('../../api/library-sessions', SRC_URL), {
       method: 'POST',
@@ -431,6 +432,7 @@ async function createLibrarySession(path) {
     if (!session) throw codedError('E9003', 'Library service returned an invalid session');
     rememberCurrentSettings(selectedPath, overrides);
     applyLibrarySession(session);
+    task.done();
     const needsInput = (session.warnings || []).filter((warning) => /E2003|E2009/.test(errorDetails(warning).code));
     if (needsInput.length) {
       for (const warning of needsInput) showLoadIssue(warning);
@@ -445,6 +447,7 @@ async function createLibrarySession(path) {
     const reported = errorDetails(error).code
       ? error
       : codedError('E8006', `Library service request failed: ${error.message}`, error);
+    task.fail(errorDetails(reported).message);
     showLoadIssue(reported);
     return null;
   } finally {
@@ -572,26 +575,27 @@ function cancelImportOperation() {
   fetch(new URL(`../../api/operations/${encodeURIComponent(id)}`, SRC_URL), { method: 'DELETE' }).catch(() => {});
 }
 
-// Follows an import running on the server (its operation as returned by the POST) to its result; null
-// when it was cancelled or `wanted()` turned false (the import is then cancelled too).
-export async function waitForImport(state, wanted, onProgress = null) {
+// Follows an import or export running on the server (its operation as returned by the POST) to its result; null
+// when it was cancelled or `wanted()` turned false (the operation is then cancelled too).
+export async function followOperation(state, wanted, { onProgress = null, name = 'Layout import', minutes = 10 } = {}) {
   const operationId = state.operationId || '';
-  const drop = () => { if (operationId) fetch(new URL(`../../api/operations/${encodeURIComponent(operationId)}`, SRC_URL), { method: 'DELETE' }).catch(() => {}); return null; };
+  const drop = () => { if (S.pendingImportOperation === operationId) S.pendingImportOperation = ''; if (operationId) fetch(new URL(`../../api/operations/${encodeURIComponent(operationId)}`, SRC_URL), { method: 'DELETE' }).catch(() => {}); return null; };
   if (!wanted()) return drop();
+  const gone = () => (S.pendingImportOperation === operationId ? drop() : null); // else it has been told already
   S.pendingImportOperation = operationId;
-  const deadline = Date.now() + 600000;
+  const deadline = Date.now() + minutes * 60000;
   while (operationId && !['succeeded', 'failed', 'cancelled'].includes(state.state)) {
-    if (!wanted()) return null;
-    if (Date.now() > deadline) { cancelImportOperation(); throw codedError('E6005', 'Layout import timed out and was canceled. Check the source or choose a smaller top cell.'); }
+    if (!wanted()) return gone();
+    if (Date.now() > deadline) { cancelImportOperation(); throw codedError('E6005', `${name} timed out and was canceled. Check the source or choose a smaller top cell.`); }
     const poll = await fetch(new URL(`../../api/operations/${encodeURIComponent(operationId)}`, SRC_URL), { cache: 'no-store' });
     state = await poll.json().catch(() => ({}));
-    if (!wanted()) return null;
-    if (!poll.ok) throw responseError(state, 'Layout import status is unavailable');
-    if (state.progress) onProgress?.(state.progress.message || state.progress.phase || 'Importing layout…');
+    if (!wanted()) return gone();
+    if (!poll.ok) throw responseError(state, `${name}: its state is unavailable`);
+    if (state.progress) onProgress?.(state.progress);
     if (!['succeeded', 'failed', 'cancelled'].includes(state.state)) await new Promise((resolve) => setTimeout(resolve, 250));
   }
   if (S.pendingImportOperation === operationId) S.pendingImportOperation = '';
-  if (state.state === 'failed') throw responseError(state, 'Layout import failed');
+  if (state.state === 'failed') throw responseError(state, `${name} failed`);
   if (state.state === 'cancelled') return null;
   return state.result || state;
 }
@@ -612,7 +616,8 @@ async function loadServerFile() {
   const generation = beginLayoutLoad(key);
   const startedAt = performance.now();
   closeLibraryDialog();
-  showLoading('Importing local layout file…');
+  beginLoadTask(`Importing ${path.split('/').pop()}`, { key, cancel: cancelCurrentLoad });
+  importStep({ stage: 'import' });
   try {
     // Retain the POST until its operation ID arrives so Cancel can stop the child.
     const response = await fetch(new URL('../../api/streams/import', SRC_URL), {
@@ -620,7 +625,7 @@ async function loadServerFile() {
     });
     const state = await response.json().catch(() => ({}));
     if (!response.ok) throw responseError(state, `Layout import failed (${response.status})`);
-    const result = await waitForImport(state, () => generation === S.loadGeneration, (message) => showLoading(message));
+    const result = await followOperation(state, () => generation === S.loadGeneration, { onProgress: importStep });
     if (!result) return false;
     if (!result.entry?.path) throw codedError('E9003', 'Layout importer returned no layout entry');
     // From here on it is one of the server's layouts: the same key for reload, tracing and extensions.
@@ -634,8 +639,8 @@ async function loadServerFile() {
     return await app.activateLayout(data, path, generation, startedAt);
   } catch (error) {
     if (generation !== S.loadGeneration || error?.name === 'AbortError') return false;
-    cancelImportOperation(); showLoadIssue(errorDetails(error).code ? error : codedError('E8006', `Layout service request failed: ${error.message}`, error)); return false;
-  } finally { if (generation === S.loadGeneration) hideLoading(); finishLayoutLoad(generation, key); }
+    cancelImportOperation(); endLoadTask(error); showLoadIssue(errorDetails(error).code ? error : codedError('E8006', `Layout service request failed: ${error.message}`, error)); return false;
+  } finally { finishLayoutLoad(generation, key); }
 }
 
 export async function loadPublicExample() {
@@ -644,7 +649,7 @@ export async function loadPublicExample() {
   const generation = beginLayoutLoad(key);
   const startedAt = performance.now();
   const controller = new AbortController(); S.loadController = controller;
-  showLoading('Opening public example…');
+  beginLoadTask('Opening the example', { key, cancel: cancelCurrentLoad });
   try {
     const response = await fetch(new URL('../../api/examples/physical-trace', SRC_URL), { signal: controller.signal });
     if (!response.ok) throw responseError(await response.json().catch(() => ({})), 'The public example is unavailable');
@@ -653,8 +658,9 @@ export async function loadPublicExample() {
     return await app.activateLayout(raw, 'physical-trace-demo.json', generation, startedAt);
   } catch (error) {
     if (generation !== S.loadGeneration || error?.name === 'AbortError') return false;
+    endLoadTask(error);
     showLoadIssue(errorDetails(error).code ? error : codedError('E8006', `Example request failed: ${error.message}`, error)); return false;
-  } finally { if (generation === S.loadGeneration) hideLoading(); finishLayoutLoad(generation, key); }
+  } finally { finishLayoutLoad(generation, key); }
 }
 
 export async function submitLoadSource() {

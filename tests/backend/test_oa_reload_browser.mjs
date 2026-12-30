@@ -25,9 +25,9 @@ try {
     await page.goto(`http://127.0.0.1:${server.port}/public/index.html?library=SYNTH&cell=TOP&view=layout`);
     await page.waitForFunction(() => window.VL3D?.layout.info()?.shapeCount === 5 && document.querySelector('#reloadStatus')?.hidden === false, undefined, { timeout: 120000 });
     await page.evaluate(() => {
-      window.changes = []; window.covered = 0; window.told = new Set();
+      window.changes = []; window.stages = new Set(); window.told = new Set();
       window.VL3D.on('layout:reloaded', ({ changed }) => window.changes.push({ added: [...changed.shapes.added], removed: [...changed.shapes.removed], cells: changed.cells }));
-      new MutationObserver(() => { if (!document.querySelector('#loadingOverlay').hidden) window.covered += 1; }).observe(document.querySelector('#loadingOverlay'), { attributes: true });
+      window.VL3D.on('tasks:changed', ({ tasks }) => { for (const task of tasks) window.stages.add(`${task.id} ${task.stage}`); });
       new MutationObserver(() => window.told.add(document.querySelector('#reloadStatus').textContent)).observe(document.querySelector('#reloadStatus'), { childList: true, characterData: true, subtree: true });
     });
     await pause(1200); // the time of an export is known to the millisecond, that of a file may be rounded
@@ -47,7 +47,7 @@ try {
       const same = await contentOf(fresh) === await contentOf(page); await fresh.close(); return same;
     };
     assert.equal(await asFresh(), true, 'the layout in place is the exported one');
-    assert.deepEqual(await page.evaluate(() => [window.covered, window.told.has('exporting…')]), [0, true], 'the scene is not covered');
+    assert.deepEqual(await page.evaluate(() => ['read', 'draw'].filter((stage) => !window.stages.has(`layout ${stage}`)).concat(window.told.has('exporting…') ? [] : ['status'])), [], 'what is shown');
     await pause(500);
     save('TOP', { shapes: [rect('M1', 0, 0, 9000, 200), rect('M3', 0, 0, 500, 500)], instances: [['A', 'UNIT', 0, 500, 'R0']] });
     await next(2);

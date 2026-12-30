@@ -21,11 +21,17 @@ Plugins (`docs/PLUGINS.md`)
 - `minViewerVersion` in a manifest: a plugin made for a newer viewer is listed as *Incompatible* with the reason instead of failing.
 - The *Analysis* button names the plugin and a short mode label (`shortLabel`), and the toolbar fits one row from 1280 px.
 
+Progress
+- **Every wait has a row in the lower right of the picture**: what is running, its stage, its share, the time so far and the time left when it can be told. Opening, importing and exporting a layout, reloading, tracing, finding inductors, starting a plugin's backend and redrawing a large layout without a GPU report there; so do plugins (`api.ui.tasks`, event `tasks:changed`). The rows fold into a small badge, can cancel their work, and keep errors until they are dismissed. The loading card over the picture is gone: the layout on screen stays usable while the next one loads.
+- Shares come from the work itself: cells and records Virtuoso has written, bytes packed, cells placed, shapes read and built. No timers.
+- `POST /api/layouts/prepare` accepts `Prefer: respond-async`; `/api/operations/<id>` then tells the stage, `done` and `total` of the export, as it does for imports.
+
 Engine services
 - `api.passives`: inductors and transformers of a layout with their windings, ports, taps and shields, found by name, device data or marked by the user. *Inspector → Passives* lists them; the right-click menus of the 3D view and of the hierarchy rows mark and unmark modules, and the marks can be exported and imported as JSON. Nothing runs before the first use.
 - `api.tech` and the *Technology* window (*Layers → Technology…*): one table of material, thick/thin class, conductivity, sheet resistance, resistance per cut and current limits, editable per layer or per class, stored per technology, with JSON import/export. Every value shows whether it comes from the profile, from you or is a generic default.
 - Default current limits are estimated per layer from its material, thickness and height above the substrate, with self-heating as the main effect; the assumptions (allowed heating, chip temperature, oxide, line width, pulse) can be edited in the same window. **They are a generic estimate, not a process's rules** ([model](docs/EXTENSION_API.md#default-limits)).
-- Thickness can be edited in the *Technology* window or loaded from a layer profile; placeholder stacks are marked as such. It changes the analysis table, not the 3D view.
+- **All technology data can be entered by hand** in the *Technology* window: thickness, height or gap to the layer below (the layers above move along or stay), material, conductivity or sheet resistance, also over line width, vias with their connected layers, cut size and resistance, current limits, the dielectrics between the layers, the substrate, and what each drawn layer is. A stream file without any layer data can be given a complete stack this way and saved as a layer profile. These edits change the analysis, not the 3D view.
+- The window says, per plugin, which results rest on placeholders and what to fill in (`api.tech.completeness()`).
 - Technology edits and marked passives are kept on the computer that runs the viewer (`user-data/` in the configuration directory), so they survive another browser.
 - `vl3d.excitation.v2`: average, rms and peak current per terminal and references to a waveform file. Version 1 documents stay valid.
 - Layer profiles: `electrical.material` and `electrical.limits` (optional; the schema version is unchanged).
@@ -82,6 +88,8 @@ Export and import
 
 ### Fixed
 
+- An import that ran out of memory, or whose process was killed, says so instead of failing with `VL3D-E6004` and no reason.
+- Module names move out from under the labels of plugins.
 - The *Analysis* menu stays inside the window.
 - `kit.table`: a click is no longer lost, or given to another row, when results arrive between press and release.
 - Shapes that are only kept ready (`overlay.focus`), or left over from the last selection, are neither drawn nor looked at while nothing is selected or coloured.

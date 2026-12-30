@@ -168,8 +168,9 @@ class Virtuoso(object):
     def alive(self):
         return self.process.poll() is None
 
-    def call(self, expression, seconds=EXPORT_SECONDS):
-        """Evaluates one SKILL expression; returns what was printed. Raises with the error lines when it failed."""
+    def call(self, expression, seconds=EXPORT_SECONDS, look=None):
+        """Evaluates one SKILL expression; returns what was printed. Raises with the error lines when it failed.
+        `look()` is called a few times a second meanwhile."""
         self.number += 1
         mark = "%s-%d" % (END, self.number)
         with self.ready:
@@ -195,7 +196,9 @@ class Virtuoso(object):
                     raise SessionError("Virtuoso ended without an answer (log: %s): %s" % (self.log, text or "no output"))
                 if time.time() >= limit:
                     raise SessionError("Virtuoso export timed out after %d seconds (log: %s)" % (seconds, self.log))
-                self.ready.wait(min(5.0, limit - time.time()))
+                self.ready.wait(min(0.3 if look else 5.0, limit - time.time()))
+                if look:
+                    look()
 
     def close(self):
         with contextlib.suppress(IOError, OSError, subprocess.TimeoutExpired):
@@ -221,6 +224,34 @@ class Virtuoso(object):
         if not self.alive() and os.path.dirname(self.log) == self.directory:
             with contextlib.suppress(OSError):
                 os.unlink(self.log + ".cdslck")
+
+
+class DumpWatch(object):
+    """How far Virtuoso is, from the dump it is writing: cells described and lines written. `cells`: how many it was
+    asked for, None when it describes everything below the top cell and only finds out how much that is."""
+
+    def __init__(self, path, cells, say):
+        self.path, self.asked, self.say = path, cells, say
+        self.place = self.cells = self.lines = 0
+        with contextlib.suppress(OSError):
+            os.unlink(path)
+
+    def look(self):
+        try:
+            with open(self.path, "rb") as handle:
+                handle.seek(self.place)
+                text = handle.read()
+        except (IOError, OSError):
+            return
+        end = text.rfind(b"\n") + 1
+        if not end:
+            return
+        self.place += end
+        self.cells += text.count(b"\nMASTER\t", 0, end) + (1 if text.startswith(b"MASTER\t") else 0)
+        self.lines += text.count(b"\n", 0, end)
+        # The cell whose line was written last is still being described.
+        done = {"done": max(0, self.cells - 1), "total": max(self.asked, self.cells)} if self.asked else {}
+        self.say("", stage="read", detail="{:,} cell{}, {:,} records".format(self.cells, "" if self.cells == 1 else "s", self.lines), **done)
 
 
 # ---- the exports ------------------------------------------------------------------------------------------------
@@ -262,7 +293,7 @@ class Exporter(object):
         if self.virtuoso and not self.virtuoso.alive():
             self.close()
         if not self.virtuoso:
-            say("Starting Virtuoso")
+            say("Starting Virtuoso", stage="start")
             try:
                 self.virtuoso = Virtuoso(self.cds_lib, self.define, self.cadence_env, self.directory,
                                          log or os.path.join(self.directory, "virtuoso.log"), lambda virtuoso: setattr(self, "running", virtuoso))
@@ -301,19 +332,21 @@ class Exporter(object):
         known = set() if roots is None else set(
             key for key, master in self.design.masters.items() if master.kind == "cell" and key not in roots)
         virtuoso = self._skill(request.get("log"), say)
-        say("Exporting %s" % ("%s/%s/%s" % tuple(identity) if roots is None else ", ".join(key.split("/")[1] for key in sorted(roots))))
+        say("Exporting %s" % ("%s/%s/%s" % tuple(identity) if roots is None else ", ".join(key.split("/")[1] for key in sorted(roots))), stage="read")
         path = os.path.join(self.directory, "dump.tsv")
+        watch = DumpWatch(path, len(roots) if roots else None, say)
         quoted = virtuoso.quoted
         identities = lambda keys: "list(%s)" % " ".join("list(%s)" % " ".join(quoted(part) for part in key.split("/")) for key in sorted(keys))
         since = time.time()
         try:
             virtuoso.call("vl3dExport(list(%s) %s ?roots %s ?known list(%s) ?technology %s ?records %d)" % (
                 " ".join(quoted(part) for part in identity), quoted(path), "nil" if roots is None else identities(roots),
-                " ".join(quoted(key) for key in sorted(known)), "t" if roots is None else "nil", request["limits"]["records"]))
+                " ".join(quoted(key) for key in sorted(known)), "t" if roots is None else "nil", request["limits"]["records"]), look=watch.look)
         except SessionError:
             if not virtuoso.alive():
                 self.virtuoso = None
             raise
+        say("", stage="convert")
         # The limit is one for Virtuoso; what it wrote is read as a whole.
         dump = converter.read_dump(path, dict(request["limits"], records=request["limits"]["records"] + 100000))
         if request.get("raw_dir"):
@@ -367,6 +400,7 @@ class Exporter(object):
                 and os.path.dirname(path) == request["data_dir"] and item["pieces"] is assembly.pieces and item["stamps"] == [file_stamp(path), file_stamp(path + ".gz")]]
         if done:
             return dict(done[0][1]["result"], state="same", added=0, removed=0)
+        say("", stage="convert")
         registry = converter.load_profile_registry(profile_dirs=request.get("profile_dirs") or [], explicit_profile=request.get("profile") or None)
         header = converter.convert_design(self.design, assembly, request["limits"], registry)
         name = converter.layout_name(header)
@@ -385,7 +419,8 @@ class Exporter(object):
             header["exportId"] = last["id"]
             return {"name": name, "entry": converter.manifest_entry(header, name), "state": "same", "added": 0, "removed": 0}
         header["exportId"] = hashlib.sha1(os.urandom(20)).hexdigest()[:20]
-        data, packed = assembly.files(header)
+        say("", stage="write", detail="{:,} shapes".format(header["shapeCount"]))
+        data, packed = assembly.files(header, lambda done, total: say("", stage="write", done=done, total=total))
         delta = None
         if changes is not None and len(changes["added"]) <= max(2000, DELTA_SHARE * changes["shapeCount"]):
             delta = self._delta(assembly, header, last, changes)
@@ -582,8 +617,8 @@ def serve(cds_lib, define, cadence_env, directory, minutes, users=()):
                 connection.settimeout(30)
                 stream = connection.makefile("rwb")
 
-                def say(message, stream=stream):
-                    stream.write((json.dumps({"say": message}) + "\n").encode("utf-8"))
+                def say(message, stream=stream, **progress):
+                    stream.write((json.dumps(dict(progress, say=message)) + "\n").encode("utf-8"))
                     stream.flush()
 
                 try:
@@ -641,7 +676,7 @@ def ask(directory, request, say=None):
             if "answer" in message:
                 return message["answer"]
             if say:
-                say(message.get("say", ""))
+                say(message.pop("say", ""), **message)
     raise SessionError("The export process ended while it was working; see %s" % os.path.join(directory, "session.log"))
 
 
@@ -776,7 +811,13 @@ def run(arguments):
     if request["users"] == [[None]]:
         raise SessionError("The viewer that asked for this export has ended")
     quiet = arguments.json
-    say = (lambda message: None) if quiet else (lambda message: print(message, flush=True))
+
+    def say(message, **progress):
+        if quiet:  # for tools/server.mjs
+            print("VL3D_EXPORT_PROGRESS %s" % json.dumps(dict(progress, message=message)), flush=True)
+        elif message:
+            print(message, flush=True)
+
     if arguments.action == "push":
         request.update(dump=os.path.abspath(arguments.dump), top=arguments.top, unsaved=[item for item in arguments.unsaved.split(",") if item])
         return finish(arguments, ask_or_start(arguments, directory, arguments.minutes or DEFAULT_MINUTES, request, say))

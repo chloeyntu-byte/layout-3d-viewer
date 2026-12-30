@@ -16,7 +16,8 @@ import { refreshHighlightedMasterPaths, updateHierarchyPanel } from './panels/hi
 import { changedNames, mapRuns, stackChanged } from '../layout-delta.js';
 import { scopedNetKey } from '../model.js';
 import { activateLayout, fetchLayout, layoutDeltas, requestExport } from './loader.js';
-import { beginLayoutLoad, exactCachedRecord, finishLayoutLoad, mergeManifestEntry, waitForImport } from './load-ui.js';
+import { beginLayoutLoad, cancelCurrentLoad, exactCachedRecord, finishLayoutLoad, followOperation, mergeManifestEntry } from './load-ui.js';
+import { beginLoadTask, endLoadTask, importStep } from './load-task.js';
 import { compareLayouts, findSamePin, findSameShape, hiddenAfterReload, recentred, reloadStep, stateId } from './reload-state.js';
 
 const LOOK_MS = 500;
@@ -158,13 +159,14 @@ async function readNew(state, signal) {
     const response = await fetch(new URL('../../api/layouts/reimport', SRC_URL), { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ key }), signal });
     const operation = await response.json().catch(() => ({}));
     if (!response.ok) throw responseError(operation, `Layout import failed (${response.status})`);
-    entry = (await waitForImport(operation, () => !signal.aborted))?.entry;
+    entry = (await followOperation(operation, () => !signal.aborted, { onProgress: importStep }))?.entry;
   } else if (state.sourceChanged && state.kind === 'oa') {
     if (!record) throw codedError('E2015', 'Load the library again: this page no longer has its cell list');
     // Also in a page opened by its address, without a library: the server knows how the layout was exported.
     show('loading', 'exporting…'); // the scene stays usable
     entry = await requestExport(record, true, signal);
   }
+  if (signal.aborted) throw new DOMException('Reload was cancelled', 'AbortError');
   if (!entry?.path) throw codedError('E8006', 'The layout is no longer listed by the server');
   mergeManifestEntry(entry);
   return { data: await fetchLayout(entry, signal, S.currentElectricalData), entry };
@@ -202,11 +204,12 @@ export async function reloadLayout(known = null) {
   watched.loading = true;
   show('loading', 'reloading…');
   const controller = new AbortController();
-  const superseded = () => S.currentElectricalData !== before || Boolean(S.pendingLoadKey);
-  let state = known;
+  const superseded = () => S.currentElectricalData !== before || Boolean(S.pendingLoadKey) || controller.signal.aborted;
+  let state = known, shown = false, task = null;
   try {
     state ||= await lookAt(key);
     if (!state) throw codedError('E8006', 'The local server does not answer');
+    task = beginLoadTask(`Reloading ${S.currentData.cell}`, { key, what: 'reload', cancel: () => { controller.abort(); if (S.pendingLoadKey === key) cancelCurrentLoad(); } });
     const { data, entry } = await readNew(state, controller.signal);
     if (!data?.cell || !Array.isArray(data.shapes) || !Array.isArray(data.instances)) throw codedError('E9003', 'Unsupported layout JSON: expected cell, shapes, and instances');
     if (superseded()) return false;
@@ -218,7 +221,6 @@ export async function reloadLayout(known = null) {
     let saved = null, done = false;
     try {
       done = await activateLayout(data, entry?.path || sourceName, generation, startedAt, {
-        quiet: true,
         changed,
         beforeCommit: async () => { await quiet(); saved ||= captureForReload(); },
         afterLoaded: (inPlace) => {
@@ -229,6 +231,7 @@ export async function reloadLayout(known = null) {
       });
     } finally { finishLayoutLoad(generation, key); }
     if (!done) return false;
+    shown = true;
     // The state asked for before reading: a change while reading is found by the next look.
     const after = state.sourceChanged ? await lookAt(key) : state;
     watched.known = after?.revision || state.revision;
@@ -240,12 +243,17 @@ export async function reloadLayout(known = null) {
     return true;
   } catch (error) {
     watched.failed = stateId(state);
+    if (controller.signal.aborted) return false;
+    endLoadTask(error, task);
     const { code, message } = errorDetails(error);
     show('failed', 'reload failed', `${code ? `${code}: ` : ''}${message}. The layout on screen is the last one that could be read; click to try again`);
     console.warn('Layout reload failed', error);
     return false;
   } finally {
     watched.loading = false;
+    if (!shown && task) endLoadTask(null, task);
+    // Not again by itself until the file changes once more.
+    if (controller.signal.aborted) { watched.failed = stateId(state); show('changed', 'file changed — reload'); }
     if (byId('reloadStatus')?.dataset.state === 'loading') show('idle');
     schedule();
   }

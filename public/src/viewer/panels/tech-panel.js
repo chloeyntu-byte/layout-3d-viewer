@@ -1,9 +1,10 @@
-// "Technology" window: the layer table of api.tech (kit.table) with the origin of every value, and an editor
-// for the chosen layer or its whole class. Not a modal: the 3D view stays usable, so a changed limit can be
+// "Technology" window: the layer tables of api.tech (kit.table) with the origin of every value, an editor for the chosen
+// layer or its whole class, and the views of tech-panel-stack.js: dielectrics, and what each drawn layer is. Not a modal: the 3D view stays usable, so a changed limit can be
 // judged on the layout at once. Imported on first use.
 import { createKit } from '../../kit/index.js';
 import { el } from '../../kit/dom.js';
 import { parseJson, saveJson } from './json-file.js';
+import { createCompleteness, createDielectricsView, createLayersView, createWidthTable, unusedNote } from './tech-panel-stack.js';
 
 const kit = createKit();
 // Origin of a value -> [badge text, badge kind, explanation].
@@ -15,10 +16,13 @@ const ORIGIN = {
   derived: ['derived', 'neutral', 'Computed from other values of the layer'],
   layout: ['drawn', 'neutral', 'Measured on the drawn cuts'],
 };
-const limit = (key, title, unit, help) => ({ key, title, unit, help, limit: true, scale: 1, width: title === 'Average' ? 122 : 112 });
-const MATERIAL = { key: 'material', title: 'Material', width: 110, options: [['Cu', 'Copper'], ['Al', 'Aluminium'], ['Au', 'Gold'], ['W', 'Tungsten']] };
-const SHEET = { key: 'sheetResistanceOhmSq', title: 'Sheet R', unit: 'mΩ/□', scale: 1e-3, width: 120 };
-const THICKNESS = { key: 'thicknessUm', title: 'Thickness', short: 't', unit: 'µm', scale: 1, width: 128, thickness: true, help: 'thickness; sets sheet resistance, skin depth share and current density' };
+const limit = (key, title, unit, help) => ({ key, title, unit, help, limit: true, scale: 1, width: title === 'Average' ? 118 : 106 });
+const MATERIAL = { key: 'material', title: 'Material', width: 126, options: [['Cu', 'Copper'], ['Al', 'Aluminium'], ['Au', 'Gold'], ['W', 'Tungsten']] };
+const SHEET = { key: 'sheetResistanceOhmSq', title: 'Sheet R', unit: 'mΩ/□', scale: 1e-3, width: 108 };
+const THICKNESS = { key: 'thicknessUm', title: 'Thickness', short: 't', unit: 'µm', scale: 1, width: 116, thickness: true, help: 'thickness; sets sheet resistance, skin depth share and current density' };
+const HEIGHT = { key: 'zBottomUm', title: 'Height', unit: 'µm', scale: 1, width: 108, any: true, single: true, thickness: true, help: 'height of the bottom face in the stack' };
+const GAP = { key: 'gapBelowUm', title: 'Gap below', unit: 'µm', scale: 1, any: true, thickness: true, editorOnly: true, help: 'dielectric down to the next wire or the substrate' };
+const MOVE = { key: 'moveAbove', title: 'Layers above', editorOnly: true, plain: true, options: [[true, 'Move along'], [false, 'Stay where they are']], help: 'What happens to the layers above when the thickness, height or gap of this one changes' };
 // A thickness nobody measured: the drawing's placeholder height.
 const PLACEHOLDER = ['placeholder', 'warn', 'The layout has no real layer data: a drawing height, not your process'];
 // Default limits are an estimate, not process rules (docs/EXTENSION_API.md, "Default limits").
@@ -32,11 +36,11 @@ const ASSUMPTIONS = [
 ];
 const VIEWS = {
   metal: {
-    title: 'Metals', roles: ['metal'], groupTitle: 'Thickness and material',
+    title: 'Metals', roles: ['metal'], groupTitle: 'Thickness and material', widths: true,
     fields: [
-      THICKNESS, MATERIAL,
+      THICKNESS, HEIGHT, GAP, MOVE, MATERIAL,
       { key: 'thickClass', title: 'Class', options: [['thick', 'Thick'], ['thin', 'Thin']], editorOnly: true },
-      { key: 'conductivitySPerM', title: 'Conductivity', short: 'σ', unit: 'MS/m', scale: 1e6, width: 108, help: 'conductivity' },
+      { key: 'conductivitySPerM', title: 'Conductivity', short: 'σ', unit: 'MS/m', scale: 1e6, width: 100, help: 'conductivity' },
       SHEET,
       limit('jAvgMaPerUm2', 'Average', 'mA/µm²', 'average (DC) current density limit, electromigration'),
       limit('jRmsMaPerUm2', 'RMS', 'mA/µm²', 'RMS current density limit, self-heating'),
@@ -47,7 +51,9 @@ const VIEWS = {
   cut: {
     title: 'Vias and contacts', roles: ['via', 'contact'], groupTitle: 'Kind',
     fields: [
-      { key: 'cutSizeUm', title: 'Cut size', unit: 'µm', width: 142, fixed: true },
+      { key: 'lowerLayer', title: 'From', width: 104, layers: true, help: 'the layer it stands on' },
+      { key: 'upperLayer', title: 'To', width: 104, layers: true, help: 'the layer above it' },
+      { key: 'cutSizeUm', title: 'Cut size', unit: 'µm', width: 142, pair: true },
       { ...THICKNESS, title: 'Height', short: 'Height', help: 'from the metal below to the metal above' },
       { ...MATERIAL, title: 'Fill' },
       { key: 'resistancePerCutOhm', title: 'R per cut', unit: 'Ω', scale: 1, width: 124 },
@@ -57,12 +63,13 @@ const VIEWS = {
     ],
     group: (layer) => (layer.role === 'via' ? 'Vias' : 'Contacts'),
   },
-  poly: { title: 'Poly', roles: ['poly'], fields: [THICKNESS, { ...SHEET, unit: 'Ω/□', scale: 1 }], group: () => 'Poly' },
+  poly: { title: 'Poly and diffusion', roles: ['poly', 'active'], fields: [THICKNESS, HEIGHT, GAP, MOVE, { ...SHEET, unit: 'Ω/□', scale: 1 }], group: (layer) => (layer.role === 'poly' ? 'Poly' : 'Diffusion') },
 };
 
-const readValue = (layer, field) => (field.limit ? layer.limits[field.key] : layer[field.key]) ?? null;
+const GUESSED = new Set(['assumed', 'default']);
+const readValue = (layer, field) => (field === MOVE ? layer.moveAbove !== false : field.limit ? layer.limits[field.key] : layer[field.key]) ?? null;
 const rounded = (value) => (value == null ? null : Number(Number(value).toPrecision(4)));
-const shown = (value, field) => (Array.isArray(value) ? value.map(rounded).join(' × ') : field.options ? value : String(rounded(value / field.scale)));
+const shown = (value, field) => (Array.isArray(value) ? value.map(rounded).join(' × ') : field.options || field.layers ? (field.options?.find(([option]) => option === value)?.[1] ?? String(value)) : String(rounded(value / field.scale)));
 const same = (list) => list.every((value) => value === list[0]);
 
 const originOf = (source, field) => (field?.thickness && source === 'assumed' ? PLACEHOLDER : field?.limit && source === 'default' ? ESTIMATE : ORIGIN[source]) || [];
@@ -94,6 +101,7 @@ function createPanel(tech, subscribe) {
   const chosen = {};         // view id -> layer name
   let wholeClass = false;
   let editor = null;         // { key, update }
+  let estimated = false;     // some limits are
 
   const root = el('section', 'vl3d-kit tech-panel');
   root.id = 'techPanel';
@@ -111,7 +119,10 @@ function createPanel(tech, subscribe) {
   const assumed = el('div', 'tech-assumptions');
   assumed.setAttribute('role', 'group');
   assumed.setAttribute('aria-label', 'Assumptions of the estimated limits');
-  notice.append(noticeText, assumed);
+  const assumptions = kit.button('Assumptions', { quiet: true, title: 'What the estimate starts from', onClick: () => { assumed.hidden = !assumed.hidden; assumptions.setAttribute('aria-expanded', String(!assumed.hidden)); } });
+  assumed.id = 'techAssumptions'; assumed.hidden = true;
+  assumptions.setAttribute('aria-expanded', 'false'); assumptions.setAttribute('aria-controls', assumed.id);
+  notice.append(noticeText, assumptions, assumed);
   const assumptionInputs = ASSUMPTIONS.map(([key, name, unit, help, step]) => {
     const box = el('label', 'tech-assumption', el('span', '', name));
     box.title = help;
@@ -120,8 +131,8 @@ function createPanel(tech, subscribe) {
     assumed.append(box);
     return { key, box, input };
   });
-  const heights = el('div', 'tech-notice tech-heights');
-  heights.setAttribute('role', 'note');
+  const go = (id, layer) => { tabs?.select(id); if (layer && VIEWS[id]) { chosen[id] = layer; wholeClass = false; tables.get(id)?.locate(layer); showEditor(); } };
+  const summary = createCompleteness(kit, { go, importProfile: () => chooseFile() });
   const body = el('div', 'tech-body');
   const form = el('section', 'tech-editor');
   const status = el('p', 'tech-status');
@@ -144,9 +155,10 @@ function createPanel(tech, subscribe) {
   const importButton = kit.button('Import…', { icon: 'folder', title: 'Replace your values by those of a layer profile or an exported technology file (JSON)', onClick: chooseFile });
   const exportButton = kit.button('Export', { icon: 'download', title: 'Save the table and your values as JSON', onClick: exportFile });
   foot.append(status, undo, reset, importButton, exportButton, file);
-  root.append(head, heights, notice, body, form, foot);
+  root.append(head, summary.element, notice, body, form, foot);
 
   function aboveZero(value) { return value > 0 ? '' : 'Must be above 0'; }
+  const special = { dielectric: createDielectricsView(kit, tech, { commit }), layers: createLayersView(kit, tech, { commit, saveProfile }) };
   function say(text, isError = false) { status.textContent = text; status.classList.toggle('is-error', isError); }
 
   function commit(change, text, remember = true) {
@@ -164,14 +176,14 @@ function createPanel(tech, subscribe) {
     }
   }
 
-  const layersOf = (id) => tech.get().layers.filter((layer) => VIEWS[id].roles.includes(layer.role)).sort((a, b) => b.zTopUm - a.zTopUm);
+  const layersOf = (id) => tech.get().layers.filter((layer) => VIEWS[id]?.roles.includes(layer.role) && !layer.sameAs).sort((a, b) => b.zTopUm - a.zTopUm);
 
   // ---- tables -------------------------------------------------------------------------------------------
   function cell(row, field) {
     const value = readValue(row.layer, field);
     if (value == null) return el('span', 'vl3d-kit-na', '—');
     const node = el('span', 'tech-cell', el('span', 'vl3d-kit-num', shown(value, field)));
-    if (!field.fixed || Array.isArray(value)) node.append(originBadge(row.layer.sources[field.key], field));
+    node.append(originBadge(row.layer.sources[field.key], field));
     return node;
   }
 
@@ -183,9 +195,9 @@ function createPanel(tech, subscribe) {
     const table = kit.table(container, {
       id: `technology-${id}`, label: `${spec.title} of the technology`, noun: 'layer', rowKey: 'name', search: false, exports: false, columnMenu: false,
       groupings: id === 'metal' || id === 'cut' ? [['group', spec.groupTitle]] : [], groupBy: id === 'metal' ? 'group' : '',
-      columns: [{ key: 'name', title: 'Layer', width: 70, grow: true, fixed: true },
+      columns: [{ key: 'name', title: 'Layer', width: 66, grow: true, fixed: true },
         ...spec.fields.filter((field) => !field.editorOnly).map((field) => ({
-          key: field.key, title: field.unit ? `${field.short || field.title}, ${field.unit}` : field.title, width: field.width, align: 'left', numeric: !field.options, help: field.help,
+          key: field.key, title: field.unit ? `${field.short || field.title}, ${field.unit}` : field.title, width: field.width, align: 'left', numeric: !field.options && !field.layers, help: field.help,
           render: (row) => cell(row, field), note: (row) => originOf(row.layer.sources[field.key], field)[2] || '',
         }))],
       rows: rowsOf(id),
@@ -201,7 +213,7 @@ function createPanel(tech, subscribe) {
 
   // ---- editor: the chosen layer, or every layer of its class -------------------------------------------------
   function showEditor() {
-    const all = tech.get() ? layersOf(view) : [];
+    const all = tech.get() && VIEWS[view] ? layersOf(view) : [];
     const current = all.find((layer) => layer.name === chosen[view]);
     form.hidden = !current;
     if (!current) { editor = null; return; }
@@ -244,14 +256,27 @@ function createPanel(tech, subscribe) {
         caption.append(origin);
         box.append(caption);
         let control;
-        if (field.options) {
+        if (field.help) box.title = field.help;
+        const options = field.options || (field.layers ? tech.get().layers.filter((layer) => ['metal', 'poly', 'active'].includes(layer.role) && !layer.sameAs).map((layer) => [layer.name, layer.name]) : null);
+        if (options) {
           control = el('select');
           control.setAttribute('aria-label', `${label} ${field.title}`);
-          for (const [value, text] of [['', 'mixed'], ...field.options]) control.append(new Option(text, value));
-          control.addEventListener('change', () => { if (control.value) setValue(field, control.value); });
+          for (const [value, text] of [['', field.layers ? 'choose' : 'mixed'], ...options]) control.append(new Option(text, value));
+          control.addEventListener('change', () => { const found = options.find(([value]) => String(value) === control.value); if (found) setValue(field, field.key === 'moveAbove' && found[0] ? null : found[0]); });
+          box.append(control);
+        } else if (field.pair) {
+          control = el('input', 'vl3d-kit-text');
+          Object.assign(control, { type: 'text', inputMode: 'decimal', placeholder: 'width × height' });
+          control.setAttribute('aria-label', `${label} ${field.title} (${field.unit})`);
+          control.addEventListener('change', () => {
+            const sides = control.value.split(/[x×*,;]|\s+/).map((part) => part.trim()).filter(Boolean).map(Number);
+            if (!sides.length) setValue(field, null);
+            else setValue(field, sides.length === 1 ? [sides[0], sides[0]] : sides);
+          });
+          control.addEventListener('keydown', (event) => { if (event.key === 'Enter') control.blur(); });
           box.append(control);
         } else {
-          control = kit.numberInput(box, { value: null, unit: field.unit, label: `${label} ${field.title}`, required: false, validate: aboveZero,
+          control = kit.numberInput(box, { value: null, unit: field.unit, label: `${label} ${field.title}`, required: false, validate: field.any ? undefined : aboveZero, retype: () => layers().some((layer) => GUESSED.has(layer.sources[field.key])),
             onChange: (value) => setValue(field, value == null ? null : value * field.scale) });
         }
         holder.append(box);
@@ -259,7 +284,8 @@ function createPanel(tech, subscribe) {
           const now = layers();
           const values = now.map((layer) => readValue(layer, field));
           const equal = same(values);
-          if (field.options) { control.value = equal ? values[0] ?? '' : ''; control.options[0].hidden = equal; }
+          if (options) { control.value = equal ? String(values[0] ?? '') : ''; control.options[0].hidden = equal && values[0] != null; }
+          else if (field.pair) { const text = equal && values[0] ? shown(values[0], field) : ''; if (document.activeElement !== control || control.value === box.dataset.shown) control.value = text; box.dataset.shown = text; }
           else {
             // A number being typed stays when something else refreshes the window (a reloaded layout file).
             const next = equal && values[0] != null ? rounded(values[0] / field.scale) : null;
@@ -268,22 +294,34 @@ function createPanel(tech, subscribe) {
             if (!typing) box.dataset.shown = control.input.value;
             control.input.placeholder = equal ? 'none' : 'mixed';
           }
-          const sources = [...new Set(now.map((layer) => layer.sources[field.key]).filter(Boolean))];
+          const sources = field.plain ? [] : [...new Set(now.map((layer) => layer.sources[field.key]).filter(Boolean))];
           const hadFocus = origin.contains(document.activeElement);
           origin.replaceChildren(...sources.map((source) => originBadge(source, field)));
           if (sources.includes('user')) {
             const revert = kit.button('Undo', { quiet: true, title: `Back to the profile or default ${field.title.toLowerCase()}`, onClick: () => setValue(field, null) });
             origin.append(revert);
+          } else if (sources.some((source) => GUESSED.has(source)) && now.every((layer) => readValue(layer, field) != null)) {
+            origin.append(kit.button('Confirm', { quiet: true, title: `The ${field.title.toLowerCase()} is right: take it as yours`, onClick: () => {
+              const patch = Object.fromEntries(layers().map((layer) => [layer.name, field.limit ? { limits: { [field.key]: readValue(layer, field) } } : { [field.key]: readValue(layer, field) }]));
+              commit(() => tech.set({ layers: patch }), `${label}: ${field.title.toLowerCase()} confirmed`);
+            } }));
           }
-          if (hadFocus) (field.options ? control : control.input).focus();
+          if (hadFocus) (control.input || control).focus();
         });
       }
       return holder;
     };
-    const editable = spec.fields.filter((field) => !field.fixed);
+    const editable = spec.fields.filter((field) => !(field.single && names.length > 1));
     const limits = editable.filter((field) => field.limit);
     if (limits.length) form.append(grid(limits, 'is-limits'));
     form.append(grid(editable.filter((field) => !field.limit), ''));
+    if (spec.widths && names.length === 1) {
+      const widths = createWidthTable(kit, tech, { commit, name: names[0] });
+      form.append(widths.element);
+      updates.push(widths.update);
+    }
+    const unused = unusedNote(kit, view);
+    if (unused) form.append(unused);
     editor = { key, update: () => updates.forEach((update) => update()) };
     if (focused) form.querySelector(`[data-field="${focused}"] :is(input, select)`)?.focus();
   }
@@ -303,14 +341,12 @@ function createPanel(tech, subscribe) {
     thresholdInput.setDisabled(!table);
     reset.disabled = !table || !Object.keys(tech.edits()).length;
     undo.disabled = !history.length;
-    const layerCount = table ? table.layers.filter((layer) => Object.values(VIEWS).some((spec) => spec.roles.includes(layer.role))).length : 0;
-    if (!layerCount) {
+    if (!table?.layers.length) {
       destroyTables();
       signature = '';
-      identity.textContent = ''; notice.hidden = true; heights.hidden = true; form.hidden = true;
+      identity.textContent = ''; notice.hidden = true; summary.element.hidden = true; form.hidden = true;
       body.replaceChildren();
-      kit.empty(body, table ? { icon: 'cube', title: 'No conductor layers', text: 'This layout has no layer known as metal, via, contact or poly. Open it with a layer profile.' }
-        : { icon: 'cube', title: 'No layout', text: 'Open a layout to see its layers.' });
+      kit.empty(body, { icon: 'cube', title: 'No layout', text: 'Open a layout to see its layers.' });
       return;
     }
     // Undo reaches back within one technology, also across cells, reloads of the file and closing this window.
@@ -321,28 +357,20 @@ function createPanel(tech, subscribe) {
       undo.disabled = !history.length;
     }
     const [kind, ...rest] = table.technologyId.split(':');
-    identity.textContent = `${kind === 'profile' ? 'Layer profile' : 'No layer profile, library'} ${rest.join(':')}`;
+    identity.textContent = `${{ profile: 'Layer profile', layout: 'No layer profile, layout' }[kind] || 'No layer profile, library'} ${rest.join(':')}`;
     thresholdInput.set(table.thickThresholdUm);
     const automatic = table.thickThresholdSource === 'derived';
     threshold.title = automatic ? `Metals at least this thick are "Thick" unless you set their class. ${table.routingThicknessUm ? `Chosen from the layers: 2.5 × ${rounded(table.routingThicknessUm)} µm, the thinnest routing metals (at least 0.5, at most 2 µm).` : ''}`
       : 'Metals at least this thick are "Thick" unless you set their class. Your value; clear the box to go back to the automatic one.';
     thresholdNote.replaceChildren(automatic ? kit.badge('auto', { title: threshold.title }) : originBadge('user'));
 
-    // Without a real stack every result that uses a thickness is only as good as the placeholder.
-    const metals = table.layers.filter((layer) => layer.role === 'metal');
-    const guessed = metals.filter((layer) => layer.sources.thicknessUm === 'assumed');
-    heights.hidden = !guessed.length;
-    if (guessed.length) {
-      const text = el('p', '', el('strong', '', `${guessed.length === metals.length ? 'All' : `${guessed.length} of ${metals.length}`} metal thicknesses are placeholders. `));
-      text.append('Skin depth, sheet resistance and current density need the real ones: type them below or load your process\'s layer profile. They change the analysis only, not the heights drawn in 3D.');
-      heights.replaceChildren(text, kit.button('Import profile…', { icon: 'folder', title: 'A layer profile or an exported technology file (JSON)', onClick: chooseFile }));
-    }
-
+    summary.update(tech.completeness(), table);
     const limits = { profile: 0, user: 0, default: 0 };
     for (const layer of table.layers) for (const key of Object.keys(layer.limits)) limits[layer.sources[key]] += 1;
-    notice.hidden = !limits.default;
+    notice.hidden = !limits.default || !['metal', 'cut'].includes(view);
+    estimated = limits.default > 0;
     noticeText.replaceChildren(el('strong', '', `${limits.default} of ${limits.default + limits.user + limits.profile} current limits are estimated from material and self-heating. `),
-      'They are not process rules: edit them, or the assumptions:');
+      'They are not process rules.');
     for (const { key, box, input } of assumptionInputs) {
       const typing = document.activeElement === input.input && input.input.value !== box.dataset.shown;
       if (!typing || input.value !== table.assumptions[key]) input.set(table.assumptions[key]);
@@ -356,12 +384,16 @@ function createPanel(tech, subscribe) {
       destroyTables();
       body.replaceChildren();
       const present = Object.entries(VIEWS).filter(([id]) => layersOf(id).length);
-      if (!present.some(([id]) => id === view)) view = present[0][0];
-      tabs = kit.tabs(body, { label: 'Layers shown', active: view, tabs: present.map(([id, spec]) => ({ id, title: spec.title, render: (panel) => buildTable(id, panel) })),
-        onChange: (id) => { view = id; wholeClass = false; placeThreshold(); showEditor(); } });
+      // Nothing is known as a conductor yet: begin with what each layer is.
+      if (!special[view] && !present.some(([id]) => id === view)) view = present[0]?.[0] || 'layers';
+      tabs = kit.tabs(body, { label: 'Layers shown', active: view,
+        tabs: [...present.map(([id, spec]) => ({ id, title: spec.title, render: (panel) => buildTable(id, panel) })),
+          { id: 'dielectric', title: 'Dielectrics', render: (panel) => special.dielectric.mount(panel) }, { id: 'layers', title: 'Layer roles', render: (panel) => special.layers.mount(panel) }],
+        onChange: (id) => { view = id; wholeClass = false; notice.hidden = !estimated || !['metal', 'cut'].includes(view); placeThreshold(); showEditor(); } });
       for (const [id] of present) tabs.setNote(id, String(layersOf(id).length));
       placeThreshold();
     } else {
+      for (const other of Object.values(special)) other.update();
       for (const [id, tableView] of tables) { tableView.setRows(rowsOf(id)); if (chosen[id]) tableView.locate(chosen[id]); }
     }
     showEditor();
@@ -369,6 +401,11 @@ function createPanel(tech, subscribe) {
 
   // The thick/thin threshold concerns metals only: it sits in the bar of their table.
   function placeThreshold() { if (view === 'metal') tables.get('metal')?.element.querySelector('.vl3d-kit-table-bar').append(threshold); }
+
+  function saveProfile() {
+    const profile = tech.exportProfile();
+    say(`Saved ${saveJson(`${profile.id}-layer-profile`, profile)}. Give it as PDK profile when you open the file again: then the 3D view uses these heights, too`);
+  }
 
   function exportFile() {
     const content = { note: 'VL3D technology table. "edits" are the values to import; "layers" is the resulting table, for reading. Limits with source "default" are estimated from material, thickness and the assumptions; they are not process rules.', ...tech.export() };
@@ -423,11 +460,11 @@ function createPanel(tech, subscribe) {
     show({ role, layer } = {}) {
       const name = layer ? String(layer).toUpperCase() : '';
       const wanted = name ? tech.get()?.layers.find((entry) => entry.name === name)?.role : role;
-      const id = Object.keys(VIEWS).find((key) => key === wanted || VIEWS[key].roles.includes(wanted));
+      const id = special[wanted] ? wanted : Object.keys(VIEWS).find((key) => key === wanted || VIEWS[key].roles.includes(wanted));
       if (id && !tabs) view = id;
       refresh();
       if (id) tabs?.select(id);
-      if (name && layersOf(view).some((entry) => entry.name === name)) {
+      if (name && VIEWS[view] && layersOf(view).some((entry) => entry.name === name)) {
         chosen[view] = name; wholeClass = false;
         tables.get(view)?.locate(name);
         showEditor();

@@ -2,7 +2,7 @@
 import * as THREE from '../../vendor/three.module.min.js';
 import { excludedShape, shapeFootprints, footprintBBox, isAxisAlignedRectangle, prismBuffers, axisAlignedRectBBox } from '../geometry.js';
 import { S, app } from './state.js';
-import { byId, instancesToggle, loadingText, params, routingToggle, viaMerge, wireframeToggle } from './dom.js';
+import { byId, instancesToggle, params, routingToggle, viaMerge, wireframeToggle } from './dom.js';
 import { boxCenter, boxSize, clamp, niceStep } from './util.js';
 import { currentTheme, styleSpec } from './theme.js';
 import { axisRoot, connectorRoot, gridRoot, instanceRoot, pinRoot, routingRoot } from './scene-graph.js';
@@ -682,16 +682,12 @@ const nextMacrotask = (() => {
 })();
 
 // Runs a build generator in slices of ~BUILD_SLICE_MS, yielding to the event loop in between so the
-// page keeps painting the progress text and stays cancelable. Returns false when superseded.
-export async function runBuildSliced(generator, generation, prefix = '') {
+// page keeps painting its progress (`onStep`) and stays cancelable. Returns false when superseded.
+export async function runBuildSliced(generator, generation, onStep = null) {
   let sliceStartedAt = performance.now();
   for (let step = generator.next(); !step.done; step = generator.next()) {
     if (performance.now() - sliceStartedAt < BUILD_SLICE_MS) continue;
-    const progress = step.value;
-    if (progress?.label && loadingText) {
-      const percent = progress.total > 1 ? ` · ${Math.round((progress.done / progress.total) * 100)}%` : '';
-      loadingText.textContent = `${prefix}${progress.label}${percent}`;
-    }
+    if (step.value) onStep?.(step.value);
     await nextMacrotask();
     if (generation !== S.loadGeneration) return false;
     sliceStartedAt = performance.now();

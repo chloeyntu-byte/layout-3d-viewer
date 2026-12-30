@@ -102,7 +102,7 @@ try {
   assert.equal(await shapeCount(), 5);
   assert.match((await status()).text, /^reloaded \d\d:\d\d:\d\d$/); assert.match((await status()).title, /2 cells changed: TOP, UNIT/);
   assert.deepEqual(await view(), before, 'camera, selection, layers, section and mode as before');
-  assert.equal(await page.locator('#loadingOverlay').isHidden(), true);
+  assert.equal(await page.evaluate(() => document.querySelector('#sceneGuide').hidden), true);
   assert.deepEqual(await page.evaluate(() => window.probeLog), [['activate', 'avg', 1], ['deactivate'], ['reloaded', null, { cells: ['TOP', 'UNIT'], layers: ['M1', 'M2', 'M3'] }], ['activate', 'peak', 1]]);
 
   // what changed, in numbers: both shapes of I1 moved, one came

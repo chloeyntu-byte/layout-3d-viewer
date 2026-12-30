@@ -30,6 +30,7 @@ import { sectionReading } from './options/section-ruler.js';
 S.extensionHooks = attachViewer({
   scene, camera, controls, canvas, viewport,
   data: () => S.currentData,
+  labelsChanged: () => { S.screenOverlayDirty = true; },
   electricalData: () => S.currentElectricalData,
   index: () => S.currentIndex,
   bounds: () => S.currentBounds,

@@ -465,10 +465,15 @@ export function createPassivesService(host) {
       if (!s) return [];
       for (;;) {
         if (!s.list) {
-          const job = new SharedJob((signal, emit) => recogniseAll(s, signal, emit));
+          // A caller that follows the progress shows it itself: one search is one row.
+          const task = options.onProgress ? null : host.task?.({ id: 'passives', title: 'Finding inductors and transformers' });
+          const job = new SharedJob((signal, emit) => recogniseAll(s, signal, (progress) => { task?.update({ fraction: progress.fraction }); emit(progress); }));
+          job.promise.then((list) => task?.done(`${list.length} found`), (error) => (error.name === 'AbortError' ? task?.cancelled() : task?.fail(error)));
           s.list = job;
+          job.task = task;
           job.promise.catch(() => { if (s.list === job) s.list = null; });
         }
+        if (options.onProgress && s.list.task) { host.dropTask('passives'); s.list.task = null; }
         try {
           return [...await s.list.join(options)];
         } catch (error) {

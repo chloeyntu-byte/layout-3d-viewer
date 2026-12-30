@@ -1466,7 +1466,7 @@ async function exerciseStalePrepareGuard(page, profile, timeout) {
     assert(duringSearch.disabled === true, 'search repaint re-enabled the cell selector during prepare', duringSearch);
     assert(duringSearch.selectedKey === originalKey, 'search repaint did not preserve the current ready choice', duringSearch);
 
-    await page.click('#cancelLoadBtn');
+    await page.click('.vl3d-task[data-task="layout"] .vl3d-task-close');
     releaseResponse();
     await withTimeout(responseDone, timeout, 'slow prepare intercepted response');
     await page.waitForFunction((key) => {

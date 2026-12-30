@@ -213,6 +213,7 @@ try {
   await panel.locator('.tech-foot').getByRole('button', { name: 'Undo' }).click();
   assert.equal((await limitOf('M1')).limits.jRmsMaPerUm2, rmsBefore);
   // A changed assumption moves the estimated limits, not the values of the profile or the user.
+  await panel.getByRole('button', { name: 'Assumptions' }).click();
   const rise = panel.locator('.tech-assumption').filter({ hasText: 'Heating' }).locator('input');
   assert.equal(await rise.inputValue(), '10');
   await rise.fill('5');

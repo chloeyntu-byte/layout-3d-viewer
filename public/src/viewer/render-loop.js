@@ -9,6 +9,7 @@ import { controls } from './controls.js';
 import { beginFastMode, endFastModeSoon } from './motion.js';
 import { attitudeContext, axisContext, drawAttitudeOverlay, drawScaleOverlay } from './overlays-2d.js';
 import { styledInFront, uploadPendingColors } from './colors.js';
+import { tasks } from '../task-area.js';
 import { mainPass, overlayHooks, preHooks, prepareHooks, sceneHooks } from './option-registry.js';
 
 // While moving: at most 1x. At rest: supersample a little (also on 1x screens) within a pixel
@@ -95,7 +96,50 @@ function drawScene() {
   for (let index = 0; index < sceneHooks.length; index += 1) sceneHooks[index].run();
 }
 
+// ---- when a picture is on screen -------------------------------------------------------------------------
+// Without a GPU the drawing itself happens after render() has returned and may take seconds.
+const SLOW_FRAME_MS = 900;
+let announced = false; // the row that says so has been painted
+function drawnNow() {
+  const gl = renderer.getContext();
+  const sync = typeof gl.fenceSync === 'function' ? gl.fenceSync(gl.SYNC_GPU_COMMANDS_COMPLETE, 0) : null;
+  if (!sync) return new Promise((resolve) => requestAnimationFrame(resolve));
+  gl.flush();
+  return new Promise((resolve) => {
+    const look = () => {
+      const state = gl.isContextLost() ? gl.WAIT_FAILED : gl.clientWaitSync(sync, 0, 0);
+      if (state === gl.TIMEOUT_EXPIRED) setTimeout(look, 30); else { gl.deleteSync(sync); resolve(); }
+    };
+    setTimeout(look, 0);
+  });
+}
+/** Resolves when everything asked for until now is drawn. */
+S.frameDrawn = async () => {
+  while (S.renderPending) await new Promise((resolve) => setTimeout(resolve, 16));
+  await drawnNow();
+};
+
+// Drawing all of the layout again took long last time: say so and let the browser show it, then draw.
+function announceSlowFrame() {
+  if (announced || !S.frameBase || S.fullFrameMs < SLOW_FRAME_MS || S.fastMode || controls.autoRotate || S.layerAdjusting || !S.currentData || S.layoutBuilding || S.pendingLoadKey) return false;
+  if (tasks.records().some((task) => task.endedAt === null && task.stage === 'draw')) return false; // somebody says so already
+  announced = true;
+  tasks.start({ id: 'draw', title: 'Drawing the layout' }).paint().then(() => requestAnimationFrame(renderFrame));
+  return true;
+}
+function timeFullFrame(startedAt) {
+  const whole = !S.fastMode && S.currentData && (S.lastFrame ? S.lastFrame.path === 'base' || S.lastFrame.path === 'direct' : S.frameWasBase);
+  if (!whole && !announced) return;
+  const mine = announced;
+  announced = false;
+  drawnNow().then(() => {
+    if (whole) S.fullFrameMs = performance.now() - startedAt;
+    if (mine) { tasks.finish('viewer/draw'); }
+  });
+}
+
 function renderFrame() {
+  if (announceSlowFrame()) return; // stays pending; continues when the row is on screen
   const startedAt = performance.now();
   S.renderPending = false;
   if (controls.autoRotate) {
@@ -112,6 +156,7 @@ function renderFrame() {
   }
   S.extensionHooks.beforeRender(S.fastMode); // extension-host hook: hides opted-in overlay groups in fast mode
   const baseDirty = S.frameBase, colorsTouched = S.frameColors, boxes = S.frameBoxes;
+  S.frameWasBase = S.frameBase;
   S.frameBase = S.frameColors = false;
   S.frameBoxes = [];
   if (!mainPass.run || !mainPass.run(baseDirty, colorsTouched, boxes)) drawScene();
@@ -127,6 +172,7 @@ function renderFrame() {
   app.drawSelectedPinAnnotation();
   S.extensionHooks.afterRender(); // extension-host hook: labels re-placed only when the camera moved
   S.lastRenderMs = performance.now() - startedAt;
+  timeFullFrame(startedAt);
   S.renderSerial += 1;
   const tailAt = performance.now();
   app.updatePerformanceInfo();

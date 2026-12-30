@@ -3,7 +3,7 @@
 // is a view option (options/*.js); a kind that is off computes no candidates.
 import * as THREE from '../../vendor/three.module.min.js';
 import { mergeBBoxes } from '../model.js';
-import { edgeArrow, estimateTextWidth, onScreen, placeLabels } from '../label-layout.js';
+import { besideBoxes, edgeArrow, estimateTextWidth, onScreen, placeLabels } from '../label-layout.js';
 import { S, app } from './state.js';
 import { byId, pinsToggle } from './dom.js';
 import { boxCenter } from './util.js';
@@ -127,11 +127,13 @@ export function updateScreenOverlays(cameraMoved) {
   const textCandidates = textLabelCandidates();
   const textPlaced = placeLabels([...occupied, ...textCandidates], viewportSize, { offsets: [10, 24], maxCount: occupied.length + 40 })
     .filter((item) => item.index >= occupied.length).map((item) => ({ ...item, index: item.index - occupied.length }));
-  const moduleCandidates = moduleLabelCandidates();
+  const theirs = S.extensionHooks.labelBoxes(); // of plugins: they lie on top
+  const moduleCandidates = besideBoxes(moduleLabelCandidates(), theirs);
   const sideCandidates = app.layerSideLabelCandidates();
   const sidePlaced = placeLabels(sideCandidates, viewportSize, { center: true, maxCount: 24 });
   const blockers = [...occupied, ...textPlaced.map((item) => ({ ...textCandidates[item.index], priority: 1e9 })),
-    ...sidePlaced.map((item) => ({ ...sideCandidates[item.index], priority: 1e9 }))];
+    ...sidePlaced.map((item) => ({ ...sideCandidates[item.index], priority: 1e9 })),
+    ...theirs.map((box) => ({ x: (box.left + box.right) / 2, y: (box.top + box.bottom) / 2, width: box.right - box.left, height: box.bottom - box.top, priority: 1e9 }))];
   const modulePlaced = placeLabels([...blockers, ...moduleCandidates], viewportSize, { center: true, maxCount: blockers.length + getOption('moduleLabels') })
     .filter((item) => item.index >= blockers.length).map((item) => ({ ...item, index: item.index - blockers.length }));
   const items = [

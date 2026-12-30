@@ -1294,7 +1294,6 @@ body.light-theme .button.accent-button {
   text-align: right;
 }
 
-.loading-overlay,
 .drop-overlay {
   position: fixed;
   inset: 0;
@@ -1302,48 +1301,6 @@ body.light-theme .button.accent-button {
   display: grid;
   place-items: center;
   background: rgba(4, 7, 10, 0.58);
-}
-
-.loading-card {
-  min-width: min(360px, calc(100vw - 32px));
-  display: flex;
-  align-items: center;
-  gap: 13px;
-  padding: 16px 18px;
-  color: var(--text);
-  border: 1px solid var(--line-strong);
-  border-radius: 9px;
-  background: var(--panel);
-  box-shadow: var(--shadow);
-}
-
-.loading-card > div {
-  display: grid;
-  gap: 3px;
-}
-
-.loading-cancel {
-  flex: 0 0 auto;
-  margin-left: auto;
-}
-
-.loading-card strong {
-  font-size: 12px;
-}
-
-.loading-card span:not(.spinner) {
-  color: var(--muted);
-  font-size: 10px;
-}
-
-.spinner {
-  width: 24px;
-  height: 24px;
-  flex: 0 0 24px;
-  border: 2px solid var(--line-strong);
-  border-top-color: var(--accent-2);
-  border-radius: 50%;
-  animation: spin 760ms linear infinite;
 }
 
 .drop-overlay {
@@ -1404,12 +1361,6 @@ body.light-theme .button.accent-button {
   border-top: 2px solid var(--accent-2);
   border-left: 2px solid var(--accent-2);
   transform: translateX(-50%) rotate(45deg);
-}
-
-@keyframes spin {
-  to {
-    transform: rotate(360deg);
-  }
 }
 
 * {
@@ -1870,21 +1821,24 @@ body[data-vl3d-style="studio"] .vl3d-dock, body[data-vl3d-style="studio"] .vl3d-
 .tech-head { display: flex; align-items: center; gap: 10px; padding: 8px 8px 8px 14px; border-bottom: 1px solid var(--line); cursor: move; touch-action: none; user-select: none; }
 .tech-head h2 { margin: 0; font-size: 15px; }
 .tech-identity { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; color: var(--muted); }
-.tech-notice { margin: 0; padding: 7px 14px; border-bottom: 1px solid var(--line); background: color-mix(in srgb, var(--warn) 13%, transparent); line-height: 1.45; }
+.tech-notice { margin: 0; padding: 4px 14px; border-bottom: 1px solid var(--line); background: color-mix(in srgb, var(--warn) 13%, transparent); line-height: 1.45; }
+.tech-assumptions[hidden] { display: none; }
 .tech-assumptions { display: flex; flex-wrap: wrap; align-items: center; gap: 4px 14px; margin-top: 5px; }
 .tech-assumption { display: inline-flex; align-items: center; gap: 6px; color: var(--muted); }
 .tech-assumption.is-user > span:first-child { color: var(--text); font-weight: 700; }
 .tech-assumption .vl3d-kit-number { width: 104px; }
-.tech-body { flex: 1 1 0; min-height: 120px; padding: 6px 14px 10px; }
+.tech-panel > .tech-body { flex: 1 1 0; }
+.tech-body { min-height: 150px; overflow: hidden; padding: 6px 14px 10px; }
 .tech-cell { display: inline-flex; align-items: center; gap: 6px; }
 .tech-threshold { display: inline-flex; align-items: center; gap: 6px; color: var(--muted); }
 .tech-threshold .vl3d-kit-number { width: 92px; }
-.tech-editor { max-height: 50%; overflow: auto; padding: 8px 14px 10px; border-top: 1px solid var(--line-strong); background: var(--surface-raised); }
+.tech-panel > .tech-editor { flex: 0 1 auto; min-height: 96px; }
+.tech-editor { max-height: 55%; overflow: auto; padding: 8px 14px 10px; border-top: 1px solid var(--line-strong); background: var(--surface-raised); }
 .tech-editor-head { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 4px 20px; }
 .tech-editor-head h3 { margin: 0; font-size: 13px; }
 .tech-editor-head .vl3d-kit-form { flex: 0 1 420px; min-width: 260px; }
 .tech-fields { margin-top: 6px; display: grid; grid-template-columns: repeat(auto-fit, minmax(150px, 1fr)); gap: 6px 14px; }
-.tech-field { display: grid; align-content: start; gap: 3px; min-width: 0; }
+.tech-field { display: grid; grid-template-columns: minmax(0, 1fr); align-content: start; gap: 3px; min-width: 0; }
 .tech-field-head { display: flex; align-items: center; justify-content: space-between; gap: 6px; }
 .tech-field-head > span:first-child { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .tech-field input[type="text"], .tech-field select { width: 100%; min-width: 0; background: var(--surface); }
@@ -1928,9 +1882,6 @@ body[data-vl3d-style="studio"] .tech-panel { box-shadow: none; }
 @media (max-width: 900px) { .view-toolbar > .toolbar-cluster { flex: 0 1 auto; } }
 
 /* Technology: placeholder layer heights, with the way out next to them. */
-.tech-heights { display: flex; align-items: center; justify-content: space-between; gap: 14px; }
-.tech-heights p { margin: 0; }
-.tech-heights .vl3d-kit-btn { flex: none; }
 
 /* The active mode's panel: the same heading for every plugin. */
 .inspector-mode-slot > details > summary { padding: 2px 0 6px; color: var(--text); font-size: 13px; font-weight: 700; }
@@ -1995,3 +1946,45 @@ body[data-vl3d-style="studio"] .topbar-secondary > .appearance-controls { box-sh
 .vl3d-ext-legends { bottom: max(84px, calc(var(--vl3d-tasks-height, 0px) + 92px)); }
 @media (max-width: 560px) { .vl3d-tasks { right: 8px; bottom: 64px; width: 240px; } .vl3d-ext-legends { bottom: max(64px, calc(var(--vl3d-tasks-height, 0px) + 72px)); } }
 @media (prefers-reduced-motion: reduce) { .vl3d-task.is-unknown .vl3d-task-sweep { width: 100%; opacity: 0.35; animation: none; } }
+
+/* ---- Technology window: completeness, dielectrics, layer roles (panels/tech-panel-stack.js) ---- */
+.tech-complete { border-bottom: 1px solid var(--line); }
+.tech-complete[hidden], .tech-complete-list[hidden] { display: none; }
+.tech-heights { display: flex; align-items: center; gap: 4px 8px; margin: 0; padding: 4px 14px; background: color-mix(in srgb, var(--warn) 13%, transparent); line-height: 1.45; }
+.tech-heights[hidden] { display: none; }
+.tech-complete-bar { display: flex; flex-wrap: wrap; align-items: center; gap: 2px 8px; padding: 5px 14px; }
+.tech-complete-title { color: var(--muted); }
+.tech-heights strong { flex: none; }
+.tech-heights .vl3d-kit-btn { flex: none; margin-left: auto; }
+.tech-problems { margin-left: auto; color: var(--danger); }
+.tech-complete-list { max-height: 190px; overflow: auto; padding: 4px 14px 8px; border-top: 1px solid var(--line); background: var(--surface-raised); }
+.tech-check { display: grid; grid-template-columns: 110px 150px 72px minmax(0, 1fr) auto; align-items: center; gap: 8px; min-height: 28px; }
+.tech-check .vl3d-kit-badge { justify-self: start; }
+.tech-check .vl3d-kit-btn { min-height: 24px; }
+.tech-check-names { overflow: hidden; color: var(--muted); text-overflow: ellipsis; white-space: nowrap; }
+.tech-complete-note, .tech-problem { margin: 5px 0 0; color: var(--muted); }
+.tech-problem { color: var(--text); }
+.tech-unused { margin: 6px 0; color: var(--muted); line-height: 1.5; }
+.tech-stack-view { height: 100%; min-height: 0; overflow: auto; }
+.tech-stack-bar { position: sticky; top: 0; z-index: 1; display: flex; flex-wrap: wrap; align-items: center; gap: 6px; padding-bottom: 6px; background: var(--panel); }
+.tech-stack-text { flex: 1 1 240px; color: var(--muted); line-height: 1.4; }
+.tech-slabs { border: 1px solid var(--line); border-radius: 6px; background: var(--surface); }
+.tech-slabs:empty { display: none; }
+.tech-slab { display: grid; grid-template-columns: minmax(110px, 1.3fr) minmax(110px, 1fr) minmax(112px, 0.8fr) minmax(76px, 0.6fr) 60px 30px; align-items: center; gap: 8px; padding: 3px 8px; }
+.tech-layers .tech-slab { grid-template-columns: minmax(110px, 1.3fr) 62px 74px minmax(110px, 1fr) minmax(110px, 1fr) 104px; }
+.tech-slab + .tech-slab { border-top: 1px solid color-mix(in srgb, var(--line) 70%, transparent); }
+.tech-slab[hidden] { display: none; }
+.tech-slab.is-head { min-height: 26px; background: var(--surface-raised); color: var(--muted); font-size: 11px; font-weight: 700; }
+.tech-slab > span { min-width: 0; font-variant-numeric: tabular-nums; }
+.tech-slab .vl3d-kit-text, .tech-slab select { width: 100%; min-width: 0; min-height: 26px; }
+.tech-slab .is-number { color: var(--muted); }
+.tech-layer-name { overflow: hidden; font-weight: 600; text-overflow: ellipsis; white-space: nowrap; }
+.tech-layer-find { flex: 0 1 150px; min-width: 100px; min-height: 28px; }
+.tech-ground { margin-top: 12px; }
+.tech-widths { margin-top: 8px; }
+.tech-widths summary { cursor: pointer; font-weight: 600; }
+.tech-width-none { color: var(--muted); font-weight: 400; }
+.tech-width-rows { display: flex; flex-wrap: wrap; align-items: center; gap: 6px 14px; margin-top: 6px; }
+.tech-width-row { display: inline-flex; align-items: center; gap: 4px; }
+.tech-width-row .vl3d-kit-number { width: 112px; }
+@media (max-width: 900px) { .tech-check { grid-template-columns: 80px minmax(0, 1fr) auto auto; } .tech-check-names { display: none; } }

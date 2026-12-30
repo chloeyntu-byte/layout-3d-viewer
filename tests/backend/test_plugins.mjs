@@ -46,7 +46,7 @@ function plugin(base, name, manifest = {}) {
 const starts = join(directory, 'starts.log');
 const failFlag = join(directory, 'fail');
 const backend = { service: 'fake-core', command: [process.execPath, 'service.mjs', '--port', '{port}'], cwd: '{extensionDir}/..', env: { STARTS: starts, FAIL_FLAG: failFlag, PYTHONPATH: '{extensionDir}/..' } };
-const alpha = plugin(suite, 'alpha', { backend, activation: 'lazy', modes: [{ id: 'alpha-mode', title: 'Alpha', shortLabel: 'A mode' }], settings: true, description: 'First' });
+const alpha = plugin(suite, 'alpha', { backend, activation: 'lazy', modes: [{ id: 'alpha-mode', title: 'Alpha', shortLabel: 'A mode' }], settings: true, technology: ['roles', 'not/a name'], description: 'First' });
 plugin(suite, 'beta', { backend });
 plugin(suite, 'gamma');
 mkdirSync(join(suite, 'not-a-plugin'));
@@ -91,6 +91,7 @@ assert.equal(registry.rejected.length, 0, 'an installed copy of an explicit moun
 assert.equal(registry.shadowed[0].id, 'gamma');
 assert.deepEqual(registry.publicList().extensions[1].backend, { service: 'fake-core', state: 'stopped' });
 assert.equal(registry.publicList().extensions[0].backend, null);
+assert.deepEqual(registry.publicList().extensions.map((entry) => entry.technology), [[], ['roles'], []]);
 const [first, second] = await Promise.all(['alpha', 'beta'].map((id) => registry.ensureBackend(registry.require(id))));
 assert.equal(first.port, second.port, 'two plugins, one service process');
 assert.equal(startCount(), 1);

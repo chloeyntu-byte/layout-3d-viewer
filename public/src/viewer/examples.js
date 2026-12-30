@@ -4,7 +4,8 @@ import { S } from './state.js';
 import { byId, params } from './dom.js';
 import { codedError, errorDetails, escapeHtml, responseError } from './util.js';
 import { applyViewState, decodeViewState } from './bookmarks.js';
-import { beginLayoutLoad, closeLibraryDialog, finishLayoutLoad, hideLoading, loadPublicExample, showLoadIssue, showLoading } from './load-ui.js';
+import { beginLayoutLoad, closeLibraryDialog, cancelCurrentLoad, finishLayoutLoad, loadPublicExample, showLoadIssue } from './load-ui.js';
+import { beginLoadTask, endLoadTask } from './load-task.js';
 import { activateLayout } from './loader.js';
 
 // ---- examples menu ------------------------------------------------------------------------------
@@ -59,7 +60,7 @@ export async function loadExample(id) {
   const startedAt = performance.now();
   const controller = new AbortController(); S.loadController = controller;
   S.pendingExampleId = id;
-  showLoading(`Opening example ${id}…`);
+  beginLoadTask(`Opening the example ${id}`, { key, cancel: cancelCurrentLoad });
   try {
     const response = await fetch(new URL(`../../api/examples/${encodeURIComponent(id)}`, SRC_URL), { signal: controller.signal });
     if (!response.ok) throw responseError(await response.json().catch(() => ({})), `Example ${id} is unavailable`);
@@ -70,8 +71,8 @@ export async function loadExample(id) {
     return done;
   } catch (error) {
     if (generation !== S.loadGeneration || error?.name === 'AbortError') return false;
-    showLoadIssue(errorDetails(error).code ? error : codedError('E8006', `Example request failed: ${error.message}`, error)); return false;
-  } finally { S.pendingExampleId = ''; if (generation === S.loadGeneration) hideLoading(); finishLayoutLoad(generation, key); }
+    endLoadTask(error); showLoadIssue(errorDetails(error).code ? error : codedError('E8006', `Example request failed: ${error.message}`, error)); return false;
+  } finally { S.pendingExampleId = ''; finishLayoutLoad(generation, key); }
 }
 
 // `?viewState=` (a copied view link): applied once, after the first layout of the page loaded.

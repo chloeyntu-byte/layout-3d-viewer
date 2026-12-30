@@ -22,6 +22,7 @@ import stat
 import subprocess
 import sys
 import tempfile
+import time
 
 # Support both direct CLI execution and importlib-based embedded callers.
 _TOOLS_DIRECTORY = os.path.dirname(os.path.abspath(__file__))
@@ -871,6 +872,26 @@ class GdstkImporter(object):
         self.used_instance_names = {}
         self.labels = []
         self.labels_truncated = False
+        self.work_done = self.work_total = 0
+        self.told_at = time.time()
+
+    def work_below(self, cell, known):
+        """Figures and placements that traverse() visits from `cell` on; `known` holds the cells counted before."""
+        if cell.name not in known:
+            known[cell.name] = 0  # a cell inside itself is not followed
+            total = 1 + len(cell.polygons) + len(cell.paths)
+            for reference in cell.references:
+                master = self.master_for_reference(reference)
+                if master is not None:
+                    total += len(self.reference_offsets(reference)) * self.work_below(master, known)
+            known[cell.name] = total
+        return known[cell.name]
+
+    def tell(self, cell):
+        self.work_done += 1 + len(cell.polygons) + len(cell.paths)
+        if time.time() - self.told_at > 0.3:
+            self.told_at = time.time()
+            progress("Placing cells", "shapes", self.work_done, max(self.work_total, self.work_done))
 
     def select_top(self):
         top_cells = sorted(self.layout.top_level(), key=lambda cell: cell.name)
@@ -1068,6 +1089,7 @@ class GdstkImporter(object):
             return
         self.max_depth_reached = max(self.max_depth_reached, depth)
         self.emit_cell_shapes(cell, path, transform)
+        self.tell(cell)
         if self.truncated:
             return
         if depth >= self.max_depth:
@@ -1132,6 +1154,8 @@ class GdstkImporter(object):
         top_cell, candidates = self.select_top()
         self.collect_layer_metadata()
         root_path = safe_segment(top_cell.name)
+        self.work_total = self.work_below(top_cell, {})
+        progress("Placing cells", "shapes", 0, self.work_total)
         self.traverse(top_cell, root_path, affine_identity(), 0, [])
         layers = self.build_layers()
         unclassified = sorted(
@@ -1250,8 +1274,10 @@ def import_with_gdstk(path, original_path, kind, arguments, layer_map, technolog
     gdstk = resolve_gdstk()
     try:
         layout = read_gdstk_layout(gdstk, path, kind)
+    except MemoryError:
+        raise
     except Exception as error:
-        raise StreamImportError("E6004", "gdstk could not read the stream: %s" % error, {"parser": "gdstk"})
+        raise StreamImportError("E6004", "gdstk could not read the stream: %s" % reason(error), {"parser": "gdstk"})
     if not layout.cells:
         raise StreamImportError("E6004", "gdstk read an empty stream database", {"parser": "gdstk"})
     effective_layer_map = layer_map
@@ -1681,7 +1707,7 @@ def main():
             parser_path = decompress_input(
                 input_path, kind, arguments.max_expanded_bytes, temporary_directory,
             )
-        progress("Reading %s" % os.path.basename(input_path))
+        progress("Reading %s" % os.path.basename(input_path), "import")
         if kind == "json":
             payload = read_json_input(input_path, compressed, arguments.max_expanded_bytes)
             if arguments.top and arguments.top != payload["cell"]:
@@ -1710,12 +1736,14 @@ def main():
                     except StreamImportError as error:
                         if error.code == "E6002" or selected_parser == "gdstk":
                             raise
-                        failures.append({"parser": "gdstk", "message": str(error)})
+                        failures.append({"parser": "gdstk", "message": reason(error)})
                         payload = None
                     except Exception as error:
+                        if isinstance(error, MemoryError):
+                            raise StreamImportError("E6004", reason(error), {"parser": "gdstk"})
                         if selected_parser == "gdstk":
-                            raise StreamImportError("E6007", str(error), {"parser": "gdstk"})
-                        failures.append({"parser": "gdstk", "message": str(error)})
+                            raise StreamImportError("E6007", reason(error), {"parser": "gdstk"})
+                        failures.append({"parser": "gdstk", "message": reason(error)})
                         payload = None
                 else:
                     payload = None
@@ -1727,12 +1755,12 @@ def main():
                     except StreamImportError as error:
                         if error.code == "E6002":
                             raise
-                        failures.append({"parser": "klayout", "message": str(error)})
+                        failures.append({"parser": "klayout", "message": reason(error)})
                         if all(failure["message"].lower().find("unavailable") >= 0 or
                                failure["message"].lower().find("not found") >= 0
                                for failure in failures):
                             raise StreamImportError("E6007", "No usable stream parser is available", {"parsers": failures})
-                        raise StreamImportError("E6004", "All available stream parsers failed", {"parsers": failures})
+                        raise StreamImportError("E6004", "No parser could read the file: %s" % "; ".join("%(parser)s: %(message)s" % failure for failure in failures), {"parsers": failures})
                 status = payload.get("exportStatus") or {}
                 needed = [name for name, limited in (("max_depth", "depthLimited"), ("max_shapes", "truncated"))
                           if status.get(limited) and name in raisable]
@@ -1741,7 +1769,7 @@ def main():
                 for name in needed:
                     raised[name] = [getattr(arguments, name), raisable.pop(name)]
                     setattr(arguments, name, raised[name][1])
-                progress("This layout needs higher limits; importing again")
+                progress("This layout needs higher limits; importing again", "import")
             payload = finalize_stream_payload(
                 payload, arguments.resource_mode, arguments.max_depth, arguments.max_shapes,
             )
@@ -1754,7 +1782,7 @@ def main():
             payload["sourceFile"] = os.path.basename(input_path)
 
         assert_source_unchanged(input_path, initial_source)
-        progress("Writing %d shapes" % len(payload.get("shapes", ())))
+        progress("Writing {:,} shapes".format(len(payload.get("shapes", ()))), "write")
         write_layout_outputs(output_path, payload, arguments.force, not arguments.no_backup)
         if manifest_path:
             update_manifest(
@@ -1781,9 +1809,16 @@ def main():
         shutil.rmtree(temporary_directory, ignore_errors=True)
 
 
-def progress(message):
-    """Shown by the viewer while the import runs."""
-    print("VL3D_IMPORT_PROGRESS %s" % json.dumps({"phase": "import", "message": message}), flush=True)
+def progress(message, stage, done=None, total=None):
+    """Shown by the viewer while the import runs (tools/server.mjs)."""
+    print("VL3D_IMPORT_PROGRESS %s" % json.dumps({"stage": stage, "message": message, "done": done, "total": total}), flush=True)
+
+
+def reason(error):
+    """What went wrong, also for exceptions without a text of their own."""
+    if isinstance(error, MemoryError) or "bad_alloc" in str(error):
+        return "The import ran out of memory. Close other programs, choose a smaller top cell or use a machine with more memory"
+    return str(error).strip() or type(error).__name__
 
 
 if __name__ == "__main__":
@@ -1806,7 +1841,7 @@ if __name__ == "__main__":
         print("ERROR: VL3D-E6005 %s" % error, file=sys.stderr)
         sys.exit(2)
     except Exception as error:
-        marker = {"code": "VL3D-E6004", "message": str(error), "details": {}}
+        marker = {"code": "VL3D-E6004", "message": reason(error), "details": {}}
         print("VL3D_IMPORT_ERROR %s" % json.dumps(marker, separators=(",", ":"), sort_keys=True), file=sys.stderr)
-        print("ERROR: VL3D-E6004 %s" % error, file=sys.stderr)
+        print("ERROR: VL3D-E6004 %s" % reason(error), file=sys.stderr)
         sys.exit(1)

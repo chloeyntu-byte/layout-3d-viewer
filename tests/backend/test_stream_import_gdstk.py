@@ -92,6 +92,13 @@ def main():
         assert marker["code"] == "VL3D-E6002"
         assert marker["details"]["topCells"] == ["TOP_A", "TOP_B"]
 
+        # The work is counted before it starts: top (1 + 1 figure), and three times child (2) with grand (2).
+        counted = run([sys.executable, importer_path, gds, "--top", "TOP_A", "--output", os.path.join(temporary, "counted.json"), "--parser", "gdstk"])
+        steps = [json.loads(line.split(" ", 1)[1]) for line in counted.stdout.splitlines() if line.startswith("VL3D_IMPORT_PROGRESS ")]
+        assert [step["stage"] for step in steps] == ["import", "shapes", "write"], steps
+        assert (steps[1]["done"], steps[1]["total"]) == (0, 14), steps
+        assert "memory" in importer.reason(MemoryError()) and importer.reason(KeyError()) == "KeyError"
+
         layer_map_path = os.path.join(temporary, "layers.json")
         with open(layer_map_path, "w") as handle:
             json.dump({

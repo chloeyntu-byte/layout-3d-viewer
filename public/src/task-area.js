@@ -129,11 +129,12 @@ function drawRow(row, task) {
   row.element.dataset.state = view.state;
   set(row.title, view.title);
   row.title.title = view.title;
-  // The share of the whole; without stage weights the share of the current stage, said as such in the line below.
+  // The share of the whole; without stage weights the bar shows the current stage, and the line below says so.
   const share = view.state === 'done' ? 1 : view.fraction ?? view.stageFraction;
   const known = view.state === 'done' || view.known || view.stageFraction !== null;
-  const percent = share === null ? null : Math.floor(share * 100 + 1e-6);
-  set(row.amount, !running || percent === null || !known ? '' : `${Math.min(99, percent)}%`);
+  const percent = share === null ? null : Math.min(running ? 99 : 100, Math.floor(share * 100 + 1e-6));
+  const whole = view.fraction !== null;
+  set(row.amount, !running || percent === null || !known || !whole ? '' : `${percent}%`);
   row.element.classList.toggle('is-unknown', running && !known);
   row.bar.style.transform = `scaleX(${share ?? 0})`;
   row.track.setAttribute('aria-label', view.title);
@@ -141,8 +142,8 @@ function drawRow(row, task) {
   const elapsed = duration(view.elapsedS);
   if (running) {
     const count = view.total > 0 && view.done !== null ? `${Math.round(view.done).toLocaleString('en-US')} of ${Math.round(view.total).toLocaleString('en-US')}` : '';
-    const stage = [view.stageLabel, view.detail || count].filter(Boolean).join(' · ');
-    set(row.step, view.state === 'cancelling' ? 'Cancelling…' : [view.stageCount > 1 && view.stageNumber ? `${view.stageNumber}/${view.stageCount}` : '', stage || 'Working'].filter(Boolean).join('  '));
+    const stage = [view.stageLabel, !whole && view.stageFraction !== null ? `${percent}%` : '', view.detail || count].filter(Boolean).join(' · ');
+    set(row.step, view.state === 'cancelling' ? 'Cancelling…' : [view.stageCount > 1 && view.stageNumber ? `${view.stageNumber}/${view.stageCount}` : '', stage || 'Working'].filter(Boolean).join(' '));
     set(row.time, view.etaS !== null ? `${elapsed} · about ${roughDuration(view.etaS)} left` : view.lastS && view.elapsedS < view.lastS * 1.5 ? `${elapsed} · last time ${roughDuration(view.lastS)}` : elapsed);
   } else {
     set(row.step, view.message || { done: 'Done', failed: 'Failed', cancelled: 'Cancelled' }[view.state]);

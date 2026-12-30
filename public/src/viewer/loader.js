@@ -3,7 +3,7 @@ import { buildLayoutIndexSteps } from '../model.js';
 import { SRC_URL } from './dom.js';
 import { S, app } from './state.js';
 import { loadPhases, viewHistory } from './state.js';
-import { byId, cellSearch, cellSelect, findInput, hierarchyDepthInput, libraryLabel, loadLibraryBtn, loadingText } from './dom.js';
+import { byId, cellSearch, cellSelect, findInput, hierarchyDepthInput, libraryLabel, loadLibraryBtn } from './dom.js';
 import { codedError, computeBounds, errorDetails, responseError } from './util.js';
 import { completeRoutingStack, computeLayerMeta, connectorSpan, defaultLayerVisibility, normalizedLayerName, rebuildLayerMeta } from './layers.js';
 import { controls } from './controls.js';
@@ -24,7 +24,8 @@ import { updateNetPanel } from './panels/nets.js';
 import { updateInspector } from './panels/inspector.js';
 import { scheduleSearchIndex } from './find.js';
 import { updateLayout } from './layout-update.js';
-import { beginLayoutLoad, entryKey, finishLayoutLoad, hideLoading, mergeManifestEntry, renderCatalogOptions, selectTypedRecord, showLoading } from './load-ui.js';
+import { beginLayoutLoad, cancelCurrentLoad, entryKey, finishLayoutLoad, followOperation, mergeManifestEntry, renderCatalogOptions, selectTypedRecord } from './load-ui.js';
+import { announceDrawing, beginLoadTask, endLoadTask, exportStep, finishLoadTask, loadStep, sliceSteps } from './load-task.js';
 
 let lastFetchTiming = null;
 let workerTiming = null;
@@ -101,17 +102,14 @@ function readLayoutInWorker(request, signal, onProgress, former = null) {
   });
 }
 
-function showReadProgress(label) {
-  return (done, total) => {
-    if (loadingText && total > 0) loadingText.textContent = `${label} · ${Math.round((done / total) * 100)}%`;
-  };
-}
+const showReadProgress = (done, total) => { if (total > 0) loadStep('parse', { done, total }); };
 
 export async function fetchLayout(entry, signal, former = null) {
   const requestedAt = performance.now();
+  loadStep('read');
   const url = new URL(`../${entry.path}`, SRC_URL);
   try {
-    const data = await readLayoutInWorker({ url: url.href, ...(former?.exportId ? { deltaUrl: new URL(`../../api/layouts/delta?${new URLSearchParams({ key: entryKey(entry), from: former.exportId })}`, SRC_URL).href } : {}) }, signal, showReadProgress(`Reading ${entry.cell || entry.path}`), former);
+    const data = await readLayoutInWorker({ url: url.href, ...(former?.exportId ? { deltaUrl: new URL(`../../api/layouts/delta?${new URLSearchParams({ key: entryKey(entry), from: former.exportId })}`, SRC_URL).href } : {}) }, signal, showReadProgress, former);
     lastFetchTiming = { readMs: performance.now() - requestedAt, reader: layoutDeltas.has(data) ? 'worker-delta' : 'worker', ...workerTiming };
     return data;
   } catch (error) {
@@ -150,7 +148,7 @@ export async function requestExport(record, refresh, signal, wanted = () => true
   try {
     response = await fetch(new URL('../../api/layouts/prepare', SRC_URL), {
       method: 'POST',
-      headers: { 'content-type': 'application/json' },
+      headers: { 'content-type': 'application/json', prefer: 'respond-async' },
       body: JSON.stringify({
         sessionId: S.librarySession?.sessionId || '',
         library: record.library,
@@ -164,9 +162,11 @@ export async function requestExport(record, refresh, signal, wanted = () => true
     if (error?.name === 'AbortError') throw error;
     throw codedError('E8006', `OA preparation request failed: ${error.message}`, error);
   }
-  const payload = await response.json().catch(() => ({}));
-  if (!wanted() || signal.aborted) return null;
-  if (!response.ok) throw responseError(payload, `OA preparation failed (${response.status})`);
+  const answer = await response.json().catch(() => ({}));
+  if (!response.ok && wanted() && !signal.aborted) throw responseError(answer, `OA preparation failed (${response.status})`);
+  // Virtuoso may take minutes: the server answers with an operation that tells how far it is.
+  const payload = answer.operationId ? await followOperation(answer, () => wanted() && !signal.aborted, { onProgress: exportStep, name: 'Layout export', minutes: 20 }) : answer;
+  if (!payload || !wanted() || signal.aborted) return null;
   if (entryKey(payload.entry) !== record.key) throw codedError('E9003', 'OA preparation returned a different layout identity');
   record.entry = payload.entry;
   record.cacheState = 'ready';
@@ -182,7 +182,6 @@ export async function prepareSelectedLayout(record, refresh, generation, signal)
     throw codedError('E7002', `${record.key} has no usable cache`);
   }
   if (!S.oaApiAvailable) throw codedError('E3001', 'OA one-click loading is unavailable in this server mode');
-  showLoading(`${refresh ? 'Refreshing' : 'Exporting'} ${record.key}`);
   const entry = await requestExport(record, refresh, signal, () => generation === S.loadGeneration && S.pendingLoadKey === record.key);
   if (entry) renderCatalogOptions(cellSearch?.value || '', record.key);
   return entry;
@@ -195,6 +194,7 @@ export async function loadSelectedCell(refresh = false) {
   if (!record) throw codedError('E2015', 'Select a layout cell');
   const generation = beginLayoutLoad(key);
   const startedAt = performance.now();
+  beginLoadTask(`${refresh ? 'Refreshing' : 'Opening'} ${record.cell}`, { key, cancel: cancelCurrentLoad });
   try {
     const prepareRequest = new AbortController();
     S.prepareController = prepareRequest;
@@ -204,7 +204,6 @@ export async function loadSelectedCell(refresh = false) {
     if (record.sourceType === 'oa') app.noteLoadStart(key); // the file may be new since beginLayoutLoad()
     const controller = new AbortController();
     S.loadController = controller;
-    showLoading(`Loading ${entry.library || ''}/${entry.cell}/${entry.view || ''}`);
     const data = await fetchLayout(entry, controller.signal);
     if (S.loadController === controller) S.loadController = null;
     if (generation !== S.loadGeneration || S.pendingLoadKey !== key) return false;
@@ -219,6 +218,7 @@ export async function loadSelectedCell(refresh = false) {
     return true;
   } catch (error) {
     if (generation !== S.loadGeneration || S.pendingLoadKey !== key || error?.name === 'AbortError') return false;
+    endLoadTask(error);
     if (errorDetails(error).code) throw error;
     throw codedError('E9001', `Layout activation failed: ${error.message}`, error);
   } finally {
@@ -228,7 +228,7 @@ export async function loadSelectedCell(refresh = false) {
 
 async function decodeLocalFile(file) {
   try {
-    const data = await readLayoutInWorker({ file }, null, showReadProgress(`Opening ${file.name}`));
+    const data = await readLayoutInWorker({ file }, null, showReadProgress);
     lastFetchTiming = { reader: 'worker' };
     return data;
   } catch (error) {
@@ -262,7 +262,7 @@ export async function loadLocalFile(file) {
   const key = `local/${file.name}`;
   const generation = beginLayoutLoad(key);
   const startedAt = performance.now();
-  showLoading(`Opening ${file.name}`);
+  beginLoadTask(`Opening ${file.name}`, { key, cancel: cancelCurrentLoad });
   try {
     let data;
     try {
@@ -275,6 +275,7 @@ export async function loadLocalFile(file) {
     return await activateLayout(data, file.name, generation, startedAt);
   } catch (error) {
     if (generation !== S.loadGeneration || S.pendingLoadKey !== key || error?.name === 'AbortError') return false;
+    endLoadTask(error);
     throw error;
   } finally {
     finishLayoutLoad(generation, key);
@@ -299,8 +300,7 @@ function* copyInputRecords(records, target, delta, shown) {
   }
 }
 
-// `options` (a reload of the layout on screen, viewer/reload.js): { quiet } keeps the scene in view
-// instead of the loading card, { beforeCommit } is awaited right before the scene is swapped and
+// `options` (a reload of the layout on screen, viewer/reload.js): { beforeCommit } is awaited right before the scene is swapped and
 // { afterLoaded } runs right after it, before the first frame of the new scene. { changed } says what is
 // new (reload.js, describeChange); extensions get it with 'layout:loaded'.
 export async function activateLayout(rawData, sourceName, generation, startedAt, options = {}) {
@@ -317,8 +317,8 @@ export async function activateLayout(rawData, sourceName, generation, startedAt,
   if (delta && options.changed) {
     const current = () => generation === S.loadGeneration;
     try {
-      const updated = await updateLayout(rawData, delta, { startedAt, phases, changed: options.changed, ready: () => options.beforeCommit?.(), current });
-      if (updated) options.afterLoaded?.(true);
+      const updated = await updateLayout(rawData, delta, { startedAt, phases, changed: options.changed, ready: async () => { await options.beforeCommit?.(); await announceDrawing(); }, current });
+      if (updated) { options.afterLoaded?.(true); finishLoadTask(); }
       if (updated !== null) return updated;
     } catch (error) { // half-way: the long way below replaces everything
       console.warn('The layout could not be updated in place; it is built anew', error);
@@ -335,7 +335,7 @@ export async function activateLayout(rawData, sourceName, generation, startedAt,
     let shapes = rawData.shapes;
     if (Array.isArray(rawData.shapes)) {
       shapes = new Array(rawData.shapes.length);
-      if (!(await runBuildSliced(copyInputRecords(rawData.shapes, shapes, delta, S.currentData?.shapes), generation))) return false;
+      if (!(await runBuildSliced(copyInputRecords(rawData.shapes, shapes, delta, S.currentData?.shapes), generation, sliceSteps('index', 0, 0.2)))) return false;
     }
     const normalized = completeRoutingStack({
       ...rawData,
@@ -354,21 +354,23 @@ export async function activateLayout(rawData, sourceName, generation, startedAt,
     });
     let index = null;
     const collectIndex = function* collectIndex() { index = yield* indexSteps; };
-    if (!(await runBuildSliced(collectIndex(), generation, `${normalized.cell} · `))) return false;
+    if (!(await runBuildSliced(collectIndex(), generation, sliceSteps('index', 0.2, 1)))) return false;
     phase('indexMs');
-    if (!options.quiet) showLoading(`Building GPU batches for ${normalized.cell}`);
+    loadStep('shapes');
     await new Promise((resolve) => requestAnimationFrame(resolve));
     if (generation !== S.loadGeneration) return false;
     phaseAt = performance.now();
     const resolvedMeta = computeLayerMeta(normalized.layers || []);
     const plan = createBuildPlan(normalized, bounds, resolvedMeta.meta, resolvedMeta.fillColors);
-    if (!(await runBuildSliced(prepareRoutingRecords(plan), generation, `${normalized.cell} · `))) return false;
+    if (!(await runBuildSliced(prepareRoutingRecords(plan), generation, sliceSteps('shapes')))) return false;
     phase('prepareRoutingMs');
     const viaGrid = automaticViaLodFor(normalized, resolvedMeta.meta);
     const physical = physicalMode();
-    if (!(await runBuildSliced(prepareConnectorRecords(plan, viaGrid, physical), generation, `${normalized.cell} · `))) return false;
+    loadStep('vias');
+    if (!(await runBuildSliced(prepareConnectorRecords(plan, viaGrid, physical), generation, sliceSteps('vias')))) return false;
     phase('prepareConnectorMs');
     if (options.beforeCommit) await options.beforeCommit();
+    await announceDrawing();
     if (generation !== S.loadGeneration) return false;
 
     const moved = !S.currentBounds || bounds.centerX !== S.currentBounds.centerX || bounds.centerY !== S.currentBounds.centerY;
@@ -449,7 +451,6 @@ export async function activateLayout(rawData, sourceName, generation, startedAt,
     updateStats();
     updateInspector();
     fitCamera();
-    hideLoading();
     phase('panelsMs');
     schedulePickIndexWarmup();
     for (const hook of prepareHooks) hook.run(); // idle-time preparation of enabled view options
@@ -465,6 +466,7 @@ export async function activateLayout(rawData, sourceName, generation, startedAt,
     S.extensionHooks.layoutLoaded(options.changed || null); // extension-host hook: 'layout:loaded'
     if (options.afterLoaded) options.afterLoaded(); else app.noteLoaded();
     requestRender();
+    finishLoadTask(`${normalized.shapes.length.toLocaleString('en-US')} shapes`);
     return true;
   } finally {
     S.layoutBuilding = false;

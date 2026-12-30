@@ -17,6 +17,7 @@ from concurrent.futures import ThreadPoolExecutor
 import hashlib
 import json
 import struct
+import time
 import zlib
 
 from json_files import worker_count
@@ -598,8 +599,9 @@ class Assembly(object):
             blocks.append(block)
         return blocks
 
-    def files(self, header):
-        """(JSON bytes, gzip bytes) of the layout. `header`: the other top-level fields, as values."""
+    def files(self, header, tell=None):
+        """(JSON bytes, gzip bytes) of the layout. `header`: the other top-level fields, as values. `tell(done, total)`
+        hears a few times a second how many bytes have been packed."""
         names = sorted(set(header) | set(STREAMS))
         runs = []       # (text or None, block or None, stream)
         for number, name in enumerate(names):
@@ -632,7 +634,13 @@ class Assembly(object):
                 entry = old if old is not None and old[0] == block else (block, pool.submit(deflate, text))
                 kept[name][block[0].path] = entry
                 waiting.append(entry[1])
-            packed = [item.result() for item in waiting]
+            packed, done, told = [], 0, time.time()
+            for item, text in zip(waiting, texts):
+                packed.append(item.result())
+                done += len(text)
+                if tell and time.time() - told > 0.3:
+                    told = time.time()
+                    tell(done, len(data))
             crc = checksum.result()
         self._blocks = kept
         packed = [b"\x1f\x8b\x08\x00\x00\x00\x00\x00\x00\xff"] + packed + [

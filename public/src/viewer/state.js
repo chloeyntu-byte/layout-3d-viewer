@@ -109,6 +109,9 @@ export const S = {
   pendingColorUploads: new Set(),
   // declared by viewer/render-loop.js
   frameTail: undefined,
+  frameWasBase: false,
+  frameDrawn: () => Promise.resolve(),
+  fullFrameMs: 0, // what the last drawing of the whole layout took until it was on screen
   overlayDirty: true,
   // Viewport and overlay sizes are cached on resize: reading clientWidth/getBoundingClientRect inside
   // a frame forces a synchronous layout whenever the panels changed text since the last frame.
