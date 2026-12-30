@@ -1,4 +1,5 @@
 // The server side of "reload when the file changes": which files are looked at and when a change counts.
+import '../fixtures/own_config.mjs';
 import assert from 'node:assert/strict';
 import { spawn } from 'node:child_process';
 import { mkdirSync, mkdtempSync, readFileSync, renameSync, rmSync, statSync, utimesSync, writeFileSync } from 'node:fs';

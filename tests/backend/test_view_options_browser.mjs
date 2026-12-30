@@ -1,6 +1,7 @@
 // Browser regression for the view options registry: registry contents, the generated
 // View options panel with the existing control ids, presets, "off = no hooks/listeners/DOM", the
 // low-resource preset and persistence.
+import '../fixtures/own_config.mjs';
 import assert from 'node:assert/strict';
 import { spawn } from 'node:child_process';
 import { accessSync, constants, mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';

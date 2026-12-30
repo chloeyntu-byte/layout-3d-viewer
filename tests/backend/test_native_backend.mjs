@@ -1,4 +1,5 @@
 #!/usr/bin/env node
+import '../fixtures/own_config.mjs';
 import assert from 'node:assert/strict';
 import { spawn } from 'node:child_process';
 import {

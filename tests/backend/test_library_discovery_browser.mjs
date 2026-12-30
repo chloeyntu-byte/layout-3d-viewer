@@ -20,10 +20,10 @@ mkdirSync(join(directory, 'data'));
 writeFileSync(join(directory, 'data/manifest.json'), JSON.stringify({ schemaVersion: 2, cells: [] }));
 // The viewer opens no OA library as root (VL3D-E3011). Finding cells needs no layout tool, so as root the
 // server of this test simply runs as `nobody`, in a directory of its own.
-const asUser = {};
+const asUser = { env: { ...process.env, HOME: directory, VL3D_CONFIG_DIR: join(directory, 'config'), XDG_CONFIG_HOME: join(directory, 'xdg-config'), XDG_DATA_HOME: join(directory, 'xdg') } };
 if (process.getuid?.() === 0) {
   const [uid, gid] = ['-u', '-g'].map((flag) => Number(execFileSync('id', [flag, 'nobody'], { encoding: 'utf8' })));
-  Object.assign(asUser, { uid, gid, env: { ...process.env, HOME: directory } });
+  Object.assign(asUser, { uid, gid });
   execFileSync('chown', ['-R', `${uid}:${gid}`, directory]);
 }
 const child = spawn(process.execPath, [join(root, 'tools/server.mjs'), '--root', root,

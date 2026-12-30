@@ -165,6 +165,7 @@ try {
       columns: [{ key: 'net', title: 'Net', fixed: true, width: 90, grow: true }, { key: 'c', title: 'C total', kind: 'cap' }, { key: 'r', title: 'R', kind: 'ohm', priority: 1 }, { key: 'layers', title: 'Layers', width: 150, priority: 2 }, { key: 'module', title: 'Module' }],
       source: { async page(request) {
         const total = window.__served.rows;
+        if (window.__served.slow) await new Promise((done) => setTimeout(done, window.__served.slow));
         if (request.locate) await new Promise((done) => setTimeout(done, 220)); // several refreshes happen meanwhile
         const rows = Array.from({ length: total }, (_, index) => ({ net: `NET_WITH_A_LONG_NAME_${index}`, c: total - index, r: index, layers: 'M1 M2 M3', module: 'TOP' }));
         if (window.__served.turned) rows.reverse();
@@ -238,6 +239,30 @@ try {
   await page.mouse.up(); await page.waitForTimeout(200);
   assert.equal(during[2], pressed, 'the pressed row stays where it is');
   assert.deepEqual(await page.evaluate(() => [window.__chosen, window.__table.selectedRow()?.net]), [pressed, pressed]);
+  // The answer to another sort takes a while: the former rows stay, and a click on one of them counts, before and after it arrives.
+  const slowly = (ms) => page.evaluate((wait) => { window.__served.slow = wait; window.__chosen = ''; }, ms);
+  const nameOf = (index) => table.locator('.vl3d-kit-tr[data-key]').nth(index).getAttribute('data-key');
+  await slowly(1500);
+  await page.evaluate(() => { document.querySelector('#inspectorModeSlot .vl3d-kit-body').scrollTop = 120; }); await page.waitForTimeout(100);
+  await table.locator('.vl3d-kit-th button[data-key="c"]').click();
+  await page.waitForTimeout(100); // the list has jumped to its top and was drawn again
+  assert.equal(await table.locator('.vl3d-kit-frame').getAttribute('aria-busy'), 'true');
+  const old = await nameOf(3);
+  await page.evaluate(() => { window.__served.turned = false; });
+  await table.locator('.vl3d-kit-tr[data-key]').nth(3).click();
+  assert.deepEqual(await page.evaluate(() => [window.__chosen, window.__table.selectedRow()?.net]), [old, old]);
+  assert.equal(await table.locator('.vl3d-kit-tr[aria-selected="true"]').getAttribute('data-key'), old);
+  await page.waitForFunction(() => !document.querySelector('#inspectorModeSlot .vl3d-kit-frame').hasAttribute('aria-busy'), undefined, { timeout: 5000 });
+  assert.notEqual(await nameOf(3), old, 'the new order');
+  assert.equal(await page.evaluate(() => window.__table.selectedRow()?.net), old, 'the choice went along to its new place');
+  // The same with the keyboard, during a search.
+  await table.locator('input[type="search"]').fill('NET'); await page.waitForTimeout(350);
+  await table.locator('.vl3d-kit-body').focus(); await page.keyboard.press('ArrowDown'); await page.waitForTimeout(250);
+  assert.ok((await page.evaluate(() => window.__chosen)).startsWith('NET_'));
+  await page.waitForFunction(() => !document.querySelector('#inspectorModeSlot .vl3d-kit-frame').hasAttribute('aria-busy'), undefined, { timeout: 5000 });
+  await slowly(0);
+  await page.evaluate(async (net) => { window.__served.turned = true; window.__table.setSearch(''); await window.__table.locate({ net }); }, pressed);
+  await page.waitForTimeout(100);
   assert.equal(await table.locator('.vl3d-kit-tr[aria-selected="true"]').getAttribute('data-key'), pressed);
   // Released elsewhere: no click, and the rows that arrived are drawn.
   await page.evaluate(() => { window.__chosen = ''; document.querySelector('#inspectorModeSlot .vl3d-kit-body').scrollTop = 0; }); await page.waitForTimeout(150);

@@ -2,6 +2,7 @@
 // kind of edit the scene is the one a full build of the same file gives, record by record; the parts of the picture
 // that were drawn again are those of a full redraw; batches without a change, the camera, the selection and the dock
 // of an active mode are the same objects as before; and layouts it does not cover go the long way.
+import '../fixtures/own_config.mjs';
 import assert from 'node:assert/strict';
 import { spawn } from 'node:child_process';
 import { accessSync, constants, mkdirSync, mkdtempSync, renameSync, rmSync, writeFileSync } from 'node:fs';

@@ -1,6 +1,7 @@
 // Browser regression of the view option render.base-cache: a still frame put together from the stored
 // layout and a fresh overlay pass shows what a full frame shows (except the smoothing of outlines), is
 // given up in every state it cannot represent, and costs a fraction of a full frame.
+import '../fixtures/own_config.mjs';
 import assert from 'node:assert/strict';
 import { spawn } from 'node:child_process';
 import { accessSync, constants, mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';

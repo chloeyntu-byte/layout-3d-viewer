@@ -90,6 +90,8 @@ Export and import
 
 - An import that ran out of memory, or whose process was killed, says so instead of failing with `VL3D-E6004` and no reason.
 - Module names move out from under the labels of plugins.
+- `kit.table`: while the answer to another sort, search or grouping is on its way, the rows on screen stay usable instead of ignoring clicks.
+- *Technology… (edited)*: values saved earlier are visible without opening the window, which says on opening which layers they concern.
 - The *Analysis* menu stays inside the window.
 - `kit.table`: a click is no longer lost, or given to another row, when results arrive between press and release.
 - Shapes that are only kept ready (`overlay.focus`), or left over from the last selection, are neither drawn nor looked at while nothing is selected or coloured.

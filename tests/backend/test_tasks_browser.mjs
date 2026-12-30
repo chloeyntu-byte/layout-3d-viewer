@@ -191,11 +191,17 @@ try {
   await pause(600); // stored on the server a moment later
   await open('BLANK');
   assert.equal(await page.evaluate(() => JSON.stringify(window.VL3D.tech.get().layers)), before, 'kept');
+  assert.equal(await page.locator('#technologyBtn').textContent(), 'Technology… (edited)', 'saved values are seen without opening the window');
+  await page.evaluate(() => window.VL3D.tech.set({ layers: { M77: { thicknessUm: 1 } } }));
+  await page.locator('#technologyBtn').click();
+  assert.match(await panel.locator('.tech-status').textContent(), /^Your saved values are in effect: 7 layers and general values\. Not in this layout: M77\./);
+  await page.keyboard.press('Escape');
   await page.evaluate(() => window.VL3D.tech.reset());
   await page.evaluate((file) => window.VL3D.tech.import(file), profile);
   assert.deepEqual(await page.evaluate(() => { const layers = window.VL3D.tech.get().layers; return layers.map((layer) => [layer.name, layer.zBottomUm]); }), JSON.parse(before).map((layer) => [layer.name, layer.zBottomUm]), 'the profile gives the same stack');
   await open('LARGE');
   assert.equal(await page.evaluate(() => Object.keys(window.VL3D.tech.edits()).length), 0, 'another unnamed stream file is another technology');
+  assert.equal(await page.locator('#technologyBtn').textContent(), 'Technology…');
   assert.deepEqual(errors, []);
   console.log('Task area browser test passed: stages of opening, cancelling, backend start, rows, and a technology from nothing');
 } catch (error) {

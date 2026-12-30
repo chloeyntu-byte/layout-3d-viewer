@@ -327,6 +327,17 @@ function createPanel(tech, subscribe) {
   }
 
   // ---- everything -------------------------------------------------------------------------------------------
+  // Values from an earlier visit: said when the window opens, also those that no tab shows because the layer is not drawn here.
+  function sayEdits() {
+    const { layers = {}, dielectricBasis, ...rest } = tech.edits();
+    void dielectricBasis;
+    const own = Object.keys(layers).length; const others = Object.keys(rest).length;
+    if (!tech.get() || !own && !others) return;
+    const here = new Set(tech.get().layers.map((layer) => layer.name.toUpperCase()));
+    const absent = Object.keys(layers).filter((name) => !here.has(name));
+    say(`Your saved values are in effect: ${[own ? `${own} ${own === 1 ? 'layer' : 'layers'}` : '', others ? 'general values' : ''].filter(Boolean).join(' and ')}.${absent.length ? ` Not in this layout: ${absent.slice(0, 4).join(', ')}${absent.length > 4 ? ', …' : ''}.` : ''} “Reset all” drops them`);
+  }
+
   function destroyTables() {
     for (const table of tables.values()) table.destroy();
     tables.clear();
@@ -463,6 +474,7 @@ function createPanel(tech, subscribe) {
       const id = special[wanted] ? wanted : Object.keys(VIEWS).find((key) => key === wanted || VIEWS[key].roles.includes(wanted));
       if (id && !tabs) view = id;
       refresh();
+      sayEdits();
       if (id) tabs?.select(id);
       if (name && VIEWS[view] && layersOf(view).some((entry) => entry.name === name)) {
         chosen[view] = name; wholeClass = false;

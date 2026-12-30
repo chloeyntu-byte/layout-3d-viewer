@@ -39,7 +39,8 @@ export function createTable(container, options = {}) {
   const actions = options.rowActions || [];
   const state = {
     search: options.search?.value || '', groupBy: options.groupBy ?? store.get('group', ''), sort: defaultSort, collapsed: new Set(),
-    pages: new Map(), loading: new Set(), generation: 0, view: 0, meta: null, flat: flatten(0, null, null),
+    pages: new Map(), former: null, // the pages of the last view, shown and usable until the first of the next one is there
+    loading: new Set(), generation: 0, view: 0, meta: null, flat: flatten(0, null, null),
     cursor: -1, selected: null, selectedSignature: null, error: null, destroyed: false,
   };
   if (!groupings.some(([value]) => value === state.groupBy)) state.groupBy = '';
@@ -197,7 +198,7 @@ export function createTable(container, options = {}) {
     page, pageSize: PAGE_SIZE, sort: state.sort, search: state.search.trim() || null, groupBy: state.groupBy || null,
     columns: shown.map((column) => column.key), ...extra,
   });
-  const rowAt = (index) => state.pages.get(Math.floor(index / PAGE_SIZE))?.[index % PAGE_SIZE] || null;
+  const rowAt = (index) => (state.pages.get(Math.floor(index / PAGE_SIZE)) || state.former?.pages.get(Math.floor(index / PAGE_SIZE)))?.[index % PAGE_SIZE] || null;
 
   function applyMeta(result) {
     state.meta = result;
@@ -223,11 +224,16 @@ export function createTable(container, options = {}) {
     }
   }
   function keepPage(result, page) {
+    // Another order: a row chosen meanwhile is found again below by its key, not by the place it had.
+    const moved = Boolean(state.former?.moved && state.cursor >= 0);
+    if (moved) state.cursor = -1;
+    state.former = null;
+    frame.removeAttribute('aria-busy');
     state.pages.set(page, result.rows);
     state.error = null;
     applyMeta(result);
     // New results may have moved the chosen row: the cursor stays on it, not on its old place.
-    if (state.selected != null && state.cursor >= 0) {
+    if (state.selected != null && (state.cursor >= 0 || moved)) {
       const at = result.rows.findIndex((row) => rowKey(row) === state.selected);
       const index = at < 0 ? -1 : state.flat.indexOfRow(page * PAGE_SIZE + at);
       if (index >= 0) state.cursor = index;
@@ -235,6 +241,7 @@ export function createTable(container, options = {}) {
     noticeSelected(result.rows);
   }
   function failed(error) {
+    frame.removeAttribute('aria-busy');
     state.error = error;
     showMessage();
     options.onStatus?.({ total: state.meta?.total || 0, pending: 0, meta: state.meta, error });
@@ -258,7 +265,9 @@ export function createTable(container, options = {}) {
   function restart(keepScroll = false) {
     state.generation += 1;
     state.view += 1;
-    state.pages.clear();
+    if (state.pages.size) state.former = { pages: state.pages, moved: false };
+    if (state.former) { state.former.moved ||= !keepScroll; frame.setAttribute('aria-busy', 'true'); }
+    state.pages = new Map();
     state.loading.clear();
     state.error = null;
     if (!keepScroll) { body.scrollTop = 0; state.cursor = -1; }
@@ -480,7 +489,7 @@ export function createTable(container, options = {}) {
     if (key === undefined) return null;
     const known = (row) => row != null && String(rowKey(row)) === key;
     if (item?.type === 'row' && known(rowAt(item.index))) return { index, row: rowAt(item.index) };
-    for (const [page, rows] of state.pages) {
+    for (const [page, rows] of [...state.pages, ...(state.former?.pages || [])]) {
       const at = rows.findIndex(known);
       if (at >= 0) return { index: state.flat.indexOfRow(page * PAGE_SIZE + at), row: rows[at] };
     }

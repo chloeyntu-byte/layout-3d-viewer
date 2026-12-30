@@ -2,6 +2,7 @@
 // in the record colour pass, legend, panel, labels, pick, toWorld against real mesh vertices, backend
 // proxy, static deployment without /api/extensions, and the 100 000-shape shapeScalars timing.
 // Screenshots go to VL3D_EXTENSION_OUTPUT (default: a temporary directory that is removed).
+import '../fixtures/own_config.mjs';
 import assert from 'node:assert/strict';
 import { spawn } from 'node:child_process';
 import { accessSync, constants, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';

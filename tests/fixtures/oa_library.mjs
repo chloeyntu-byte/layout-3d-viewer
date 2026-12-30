@@ -1,4 +1,5 @@
 // A small OA library with a stand-in for Virtuoso, for tests of the server and of the page.
+import './own_config.mjs';
 import { spawn, spawnSync } from 'node:child_process';
 import { chmodSync, chownSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, statSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';

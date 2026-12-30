@@ -128,6 +128,15 @@ async function main() {
   bindReload();
   bindPassivesPanel();
   byId('technologyBtn')?.addEventListener('click', () => window.VL3D.tech.openPanel());
+  // Values somebody entered earlier count in every analysis: visible without opening the window.
+  const markTechnology = () => {
+    const button = byId('technologyBtn'); if (!button) return;
+    const edited = Object.keys(window.VL3D.tech.edits()).length > 0;
+    button.classList.toggle('is-edited', edited);
+    button.textContent = edited ? 'Technology… (edited)' : 'Technology…';
+    button.title = `Materials, heights, conductivity and current limits of the layers${edited ? '. Values you saved for this technology are in effect' : ''}`;
+  };
+  for (const type of ['layout:loaded', 'tech:changed']) window.VL3D.on(type, markTechnology);
   // View options: build the panel (adopting the existing controls), then turn the enabled ones on.
   buildViewOptionsPanel();
   const viewOptionStart = startupOverrides({ params, gl: renderer.getContext() });

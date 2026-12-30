@@ -2,6 +2,7 @@
 //  * lod.screen-size: merged geometry for software rendering shows the same picture, follows colours,
 //    layer visibility and the motion preview, and leaves nothing behind when it is turned off;
 //  * sectionRuler: layer column, physical widths on the cut face, the Measure tool, clean removal.
+import '../fixtures/own_config.mjs';
 import assert from 'node:assert/strict';
 import { spawn } from 'node:child_process';
 import { accessSync, constants, mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';

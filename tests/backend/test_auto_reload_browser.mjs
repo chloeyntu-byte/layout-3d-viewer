@@ -1,6 +1,7 @@
 // Browser regression of reload.auto: rewriting the opened layout file updates the scene and keeps
 // camera, layers, selection, section and analysis mode; a half-written or broken file leaves the scene
 // alone; the option can ask instead, or not look at all.
+import '../fixtures/own_config.mjs';
 import assert from 'node:assert/strict';
 import { spawn } from 'node:child_process';
 import { accessSync, constants, mkdirSync, mkdtempSync, readFileSync, renameSync, rmSync, writeFileSync } from 'node:fs';

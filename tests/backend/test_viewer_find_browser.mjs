@@ -1,5 +1,6 @@
 // Browser test for finding and pointing: find -> preview -> select, multi-net legend, hover tooltip,
 // click / context menu, section plane, minimap jump, saved views, examples menu and URL.
+import '../fixtures/own_config.mjs';
 import assert from 'node:assert/strict';
 import { spawn } from 'node:child_process';
 import { accessSync, constants, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
