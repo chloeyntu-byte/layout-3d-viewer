@@ -17,22 +17,23 @@ about installing, managing and packaging plugins; what the browser module can do
 
 | Plugin | Modes | Backend |
 |---|---|---|
-| **RCprobe** | parasitic C and R per net; coupling neighbours | Python, shared |
-| **EMprobe** | magnetic field of coils, skin depth against line width, keep-out list | none, runs in the browser |
-| **Iprobe** | simulated currents on the layout, current density against each layer's limits | Python, shared |
+| [**RCprobe**](https://github.com/chloeyntu-byte/vl3d-rcprobe) | parasitic C and R per net; coupling neighbours | Python, shared |
+| [**EMprobe**](https://github.com/chloeyntu-byte/vl3d-emprobe) | magnetic field of coils, skin depth against line width, keep-out list | none, runs in the browser |
+| [**Iprobe**](https://github.com/chloeyntu-byte/vl3d-iprobe) | simulated currents on the layout, current density against each layer's limits | Python, shared |
 
-All three are in one repository. With a copy of it, one command starts the viewer with them:
-
-```
-vl3d web --plugins <probes repository>/plugins
-```
-
-or, to have them every time:
+Each is in a repository of its own. RCprobe and Iprobe are Python packages that bring their plugin along; both need
+[probecore](https://github.com/chloeyntu-byte/vl3d-probecore), the backend they share. EMprobe is a plugin folder and nothing else.
 
 ```
-vl3d plugins add <probes repository>/plugins
-vl3d plugins doctor
+$PY -m pip install git+https://github.com/chloeyntu-byte/vl3d-probecore git+https://github.com/chloeyntu-byte/vl3d-rcprobe git+https://github.com/chloeyntu-byte/vl3d-iprobe
+vl3d plugins add "$($PY -m probecore plugins)"
+git clone https://github.com/chloeyntu-byte/vl3d-emprobe
+vl3d plugins add ./vl3d-emprobe
+VL3D_PYTHON=$PY vl3d plugins doctor
 ```
+
+`probecore plugins` prints the folder pip put the plugins in; a plugin installed later into the same Python shows up there
+by itself.
 
 RCprobe and Iprobe share one Python process. It uses the interpreter the viewer uses (`VL3D_PYTHON`, else the configured
 one, else `python3`), which needs `numpy`; `doctor` starts it once and says what is missing.

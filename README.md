@@ -33,18 +33,21 @@ The viewer has no analysis of its own. Three official plugins add it, each as en
 
 | Plugin | What it does |
 |---|---|
-| **RCprobe** | parasitic capacitance and resistance: a table per net, and the strongest coupling neighbours of the selected net in 3D |
-| **EMprobe** | the magnetic field around inductors and transformers as a point cloud, shells or a slice; how much of each line's width the skin depth uses; a keep-out list |
-| **Iprobe** | currents from a transient simulation mapped onto the layout, and current density per line width against each layer's limits |
+| [**RCprobe**](https://github.com/chloeyntu-byte/vl3d-rcprobe) | parasitic capacitance and resistance: a table per net, and the strongest coupling neighbours of the selected net in 3D |
+| [**EMprobe**](https://github.com/chloeyntu-byte/vl3d-emprobe) | the magnetic field around inductors and transformers as a point cloud, shells or a slice; how much of each line's width the skin depth uses; a keep-out list |
+| [**Iprobe**](https://github.com/chloeyntu-byte/vl3d-iprobe) | currents from a transient simulation mapped onto the layout, and current density per line width against each layer's limits |
 
-They are quick engineering estimates for layout iterations, not sign-off tools. The three live together in one repository of their own; get it, then start the viewer with its `plugins` folder:
+They are quick engineering estimates for layout iterations, not sign-off tools. Each has a repository of its own, so take the ones you need; RCprobe and Iprobe share a small Python package, [probecore](https://github.com/chloeyntu-byte/vl3d-probecore). All three:
 
 ```bash
-./bin/vl3d web --plugins /path/to/probes/plugins      # just this once
-./bin/vl3d plugins add /path/to/probes/plugins        # from now on
+PY=/path/to/python                                     # 3.6 or newer with numpy
+$PY -m pip install git+https://github.com/chloeyntu-byte/vl3d-probecore git+https://github.com/chloeyntu-byte/vl3d-rcprobe git+https://github.com/chloeyntu-byte/vl3d-iprobe
+./bin/vl3d plugins add "$($PY -m probecore plugins)"   # RCprobe and Iprobe
+git clone https://github.com/chloeyntu-byte/vl3d-emprobe && ./bin/vl3d plugins add ./vl3d-emprobe
+VL3D_PYTHON=$PY ./bin/vl3d web
 ```
 
-RCprobe and Iprobe have a Python backend (3.6 or newer with `numpy`); EMprobe runs in the browser alone. *Analysis ▾ → Manage plugins…* shows what is installed and why something does not start.
+RCprobe and Iprobe run in one Python process; EMprobe runs in the browser alone. Without internet access, download the archives from the release pages instead; each README says how to install them. *Analysis ▾ → Manage plugins…* shows what is installed and why something does not start.
 
 ![Magnetic field around an LC VCO's inductor as three translucent shells, and a contour slice through two coils driven in anti-phase](docs/screenshots/web-field.webp)
 

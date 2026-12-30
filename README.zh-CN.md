@@ -33,18 +33,21 @@ IC 版图的三维引擎。打开 JSON、GDSII、OASIS（可选 Virtuoso OA 库�
 
 | 插件 | 做什么 |
 |---|---|
-| **RCprobe** | 寄生电容与电阻：逐条 net 列表，并在三维里标出所选 net 耦合最强的邻居 |
-| **EMprobe** | 电感和变压器周围的磁场（点云、等值壳或切面），趋肤深度占线宽的多少，以及禁区清单 |
-| **Iprobe** | 把瞬态仿真的电流映射到版图上，按每段线宽计算电流密度，并与各层限值比较 |
+| [**RCprobe**](https://github.com/chloeyntu-byte/vl3d-rcprobe) | 寄生电容与电阻：逐条 net 列表，并在三维里标出所选 net 耦合最强的邻居 |
+| [**EMprobe**](https://github.com/chloeyntu-byte/vl3d-emprobe) | 电感和变压器周围的磁场（点云、等值壳或切面），趋肤深度占线宽的多少，以及禁区清单 |
+| [**Iprobe**](https://github.com/chloeyntu-byte/vl3d-iprobe) | 把瞬态仿真的电流映射到版图上，按每段线宽计算电流密度，并与各层限值比较 |
 
-它们是方便版图迭代的快速工程估算，不是签核工具。三个插件放在它们自己的一个仓库里；取得该仓库后，用其中的 `plugins` 文件夹启动查看器：
+它们是方便版图迭代的快速工程估算，不是签核工具。三个插件各有自己的仓库，需要哪个装哪个；RCprobe 和 Iprobe 共用一个小的 Python 包 [probecore](https://github.com/chloeyntu-byte/vl3d-probecore)。三个都装：
 
 ```bash
-./bin/vl3d web --plugins /path/to/probes/plugins      # 只用这一次
-./bin/vl3d plugins add /path/to/probes/plugins        # 以后一直使用
+PY=/path/to/python                                     # 3.6 及以上，带 numpy
+$PY -m pip install git+https://github.com/chloeyntu-byte/vl3d-probecore git+https://github.com/chloeyntu-byte/vl3d-rcprobe git+https://github.com/chloeyntu-byte/vl3d-iprobe
+./bin/vl3d plugins add "$($PY -m probecore plugins)"   # RCprobe 和 Iprobe
+git clone https://github.com/chloeyntu-byte/vl3d-emprobe && ./bin/vl3d plugins add ./vl3d-emprobe
+VL3D_PYTHON=$PY ./bin/vl3d web
 ```
 
-RCprobe 和 Iprobe 带 Python 后端（3.6 及以上，需要 `numpy`）；EMprobe 只在浏览器里运行。*Analysis ▾ → Manage plugins…* 列出已安装的插件，并说明没能启动的原因。
+RCprobe 和 Iprobe 共用一个 Python 进程；EMprobe 只在浏览器里运行。不能联网的机器从各仓库的 Releases 页下载压缩包安装，方法见各自的 README。*Analysis ▾ → Manage plugins…* 列出已安装的插件，并说明没能启动的原因。
 
 ![LC VCO 电感周围的磁场，三层半透明等值壳；右侧为两个反相线圈的等高线切面](docs/screenshots/web-field.webp)
 
