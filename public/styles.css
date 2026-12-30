@@ -1958,3 +1958,40 @@ body[data-vl3d-style="studio"] .topbar-secondary > .appearance-controls { box-sh
 .inspector-section > summary.section-title-row::before { content: ""; flex: none; align-self: center; width: 0; height: 0; margin-right: 2px; border: 4px solid transparent; border-left: 6px solid var(--muted); border-right: 0; }
 .inspector-section[open] > summary.section-title-row::before { transform: rotate(90deg); }
 .inspector-section > summary.section-title-row > h3 { flex: 1; font-size: 12px; }
+
+/* ---- task area (public/src/task-area.js): what is running, lower right of the picture ---- */
+.vl3d-tasks { position: absolute; right: 12px; bottom: 84px; z-index: 8; display: flex; flex-direction: column; align-items: flex-end; gap: 6px; width: 296px; max-width: calc(100% - 24px); pointer-events: none; color: var(--text); font-size: 12px; }
+.vl3d-tasks[hidden], .vl3d-tasks-list[hidden], .vl3d-tasks-more[hidden] { display: none; }
+.vl3d-tasks > * { pointer-events: auto; }
+.vl3d-tasks-list { display: grid; width: 100%; overflow: hidden; border: 1px solid var(--line-strong); border-radius: 7px; background: var(--surface); box-shadow: var(--shadow); }
+.vl3d-task { display: grid; grid-template-columns: minmax(0, 1fr) auto auto; align-items: center; gap: 2px 8px; padding: 7px 10px 8px; }
+.vl3d-task + .vl3d-task { border-top: 1px solid var(--line); }
+.vl3d-task-title { min-height: 22px; overflow: hidden; font-size: 12px; font-weight: 650; line-height: 22px; text-overflow: ellipsis; white-space: nowrap; }
+.vl3d-task-amount { font-variant-numeric: tabular-nums; font-weight: 650; }
+.vl3d-task-close { min-height: 22px; padding: 0 7px; border: 1px solid var(--line); border-radius: 5px; background: transparent; color: var(--muted); font-size: 11px; }
+.vl3d-task-close:hover { border-color: var(--line-strong); color: var(--text); }
+.vl3d-task-close:focus-visible, .vl3d-tasks-badge:focus-visible { outline: 2px solid var(--focus); outline-offset: 1px; }
+.vl3d-task-close[hidden] { display: none; }
+.vl3d-task-track { position: relative; grid-column: 1 / -1; height: 4px; margin: 3px 0 2px; overflow: hidden; border-radius: 2px; background: var(--line); }
+.vl3d-task-bar { position: absolute; inset: 0; background: var(--accent-2); transform: scaleX(0); transform-origin: left; }
+.vl3d-task-sweep { position: absolute; inset: 0 auto 0 0; display: none; width: 25%; background: var(--accent-2); }
+/* Unknown length: a sweep in few steps. Transforms run beside the page's thread, so it moves while that is busy. */
+.vl3d-task.is-unknown .vl3d-task-bar { opacity: 0.45; }
+.vl3d-task.is-unknown .vl3d-task-sweep { display: block; animation: vl3d-task-sweep 2.4s steps(20) infinite; }
+@keyframes vl3d-task-sweep { from { transform: translateX(-100%); } to { transform: translateX(400%); } }
+.vl3d-task-step { grid-column: 1 / -1; overflow: hidden; color: var(--muted); text-overflow: ellipsis; white-space: nowrap; }
+.vl3d-task-time { grid-column: 1 / -1; color: var(--muted); font-size: 11px; font-variant-numeric: tabular-nums; }
+.vl3d-task[data-state="done"] .vl3d-task-bar { background: var(--ok); }
+.vl3d-task[data-state="failed"] .vl3d-task-bar { background: var(--danger); }
+.vl3d-task[data-state="failed"] .vl3d-task-step { display: -webkit-box; overflow: hidden; color: var(--text); overflow-wrap: anywhere; white-space: normal; -webkit-box-orient: vertical; -webkit-line-clamp: 4; }
+.vl3d-tasks-more { margin: 0; padding: 1px 8px; border-radius: 9px; background: var(--surface); color: var(--muted); font-size: 11px; }
+.vl3d-tasks-badge { display: inline-flex; align-items: center; gap: 7px; min-height: 24px; padding: 0 9px; border: 1px solid var(--line-strong); border-radius: 12px; background: var(--surface); color: var(--text); font-size: 11.5px; font-weight: 600; font-variant-numeric: tabular-nums; }
+.vl3d-tasks-dot { width: 7px; height: 7px; border-radius: 50%; background: var(--ok); }
+.vl3d-tasks.is-running .vl3d-tasks-dot { background: var(--accent-2); }
+.vl3d-tasks.has-failed .vl3d-tasks-dot { background: var(--danger); }
+.vl3d-tasks-chevron { width: 6px; height: 6px; margin-top: -3px; border: solid currentColor; border-width: 0 1.5px 1.5px 0; transform: rotate(45deg); }
+.vl3d-tasks.is-collapsed .vl3d-tasks-chevron { margin-top: 3px; transform: rotate(-135deg); }
+.vl3d-tasks-live { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); white-space: nowrap; }
+.vl3d-ext-legends { bottom: max(84px, calc(var(--vl3d-tasks-height, 0px) + 92px)); }
+@media (max-width: 560px) { .vl3d-tasks { right: 8px; bottom: 64px; width: 240px; } .vl3d-ext-legends { bottom: max(64px, calc(var(--vl3d-tasks-height, 0px) + 72px)); } }
+@media (prefers-reduced-motion: reduce) { .vl3d-task.is-unknown .vl3d-task-sweep { width: 100%; opacity: 0.35; animation: none; } }

@@ -23,6 +23,7 @@ import { createUserStore } from './viewer/user-store.js';
 import { emFieldLeftovers } from './passives-migration.js';
 import { createPassivesService } from './viewer/passives.js'; // engine-services
 import { createTechService } from './viewer/tech.js'; // engine-services
+import { onTasksChanged, tasks } from './task-area.js';
 
 export const EXTENSION_API_VERSION = 1;
 const EVENT_TYPES = new Set([
@@ -32,6 +33,7 @@ const EVENT_TYPES = new Set([
   'plugins:changed', // engine-platform
   'layout:reloaded', // [engine-render]
   'passives:changed', 'tech:changed', // engine-services
+  'tasks:changed',
 ]);
 // Overlays draw after the layout (three.js sorts by the nearest Group's renderOrder first), so
 // transparent extension materials with depthTest:true / depthWrite:false are occluded by metal.
@@ -1530,6 +1532,8 @@ function createApi(owner, descriptor = {}) {
       // ---- engine-platform: shared components and the plugin's settings page ----
       kit,
       settings: (options) => registerSettings(owner, options),
+      // Waits, shown in the lower right of the picture (task-area.js).
+      tasks: Object.freeze({ start: (spec) => tasks.start(spec, owner), list: () => tasks.list() }),
       // ---- /engine-platform ----
     }),
     backend: Object.freeze({
@@ -1619,6 +1623,7 @@ function disposeOwner(owner) {
   if (shapeLayer?.owner === owner) clearShapeLayer();
   clearOpacity(owner);
   settingsPages.delete(owner);
+  tasks.dropSource(owner);
 }
 
 async function loadBuiltins() {
@@ -2410,6 +2415,14 @@ const hooks = Object.freeze({
   boot: bootExtensions,
   serverLayoutKey,
   viewerReady: () => viewerReadyResolve?.(),
+});
+
+// 'tasks:changed' { tasks, running }: at most ten times a second while something runs, at once when one starts or ends.
+let tasksTimer = null;
+onTasksChanged((task, what) => {
+  if (!listenerCount('tasks:changed') || what === 'paint') return;
+  const tell = () => { clearTimeout(tasksTimer); tasksTimer = null; emit('tasks:changed', () => { const list = tasks.list(); return { tasks: list, running: list.filter((entry) => entry.state === 'running').length }; }); };
+  if (what !== 'updated') tell(); else tasksTimer ??= setTimeout(tell, 100);
 });
 
 export function attachViewer(viewerBridge) {

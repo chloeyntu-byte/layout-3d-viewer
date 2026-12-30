@@ -208,6 +208,7 @@ is loaded. API objects are frozen; event handlers run inside `try/catch`.
 | `mode:changed` | `{ id, previous }` | the active analysis mode changed (`id: null` = Off) |
 | `excitation:changed` | `{ source }` | the excitation document was set (`source` of the document) or cleared (`null`) |
 | `plugins:changed` | `{ plugins }` | a plugin was switched, found or lost, or a backend state seen by the page changed (`plugins.list()`) |
+| `tasks:changed` | `{ tasks, running }` | a [task](#tasks) started, advanced or ended |
 | `passives:changed` | `{ reason, layout }` | the user's list (`reason: 'user'` or `'import'`) or the word table (`'patterns'`) of `api.passives` changed; call `list()` again. Not sent when a layout is loaded or reloaded: use `layout:loaded` |
 | `tech:changed` | `{ technologyId, source }` | a technology value was edited (`source: 'user'`), imported (`'import'`) or reset (`'reset'`). Not sent when a layout loads: use `layout:loaded` |
 
@@ -310,6 +311,7 @@ Picks behind the section plane or inside a hidden module are skipped by the view
 | `selectionAction({ id, label, title?, when(selection), run(selection) })` | button in the inspector's selection actions while `when` returns true; returns `{ remove }` |
 | `toast(message, { kind?, ms?, action? })` | `info`, `warn` or `error`; `action: { label, run }` adds a button |
 | `kit` | tables, forms, tabs and states in the viewer's look, see [UI kit](#ui-kit) |
+| `tasks` | `start(spec)`, `list()`: progress of everything that takes longer, see [Tasks](#tasks) |
 | `settings({ title?, render(container) })` | the plugin's page in the plugin manager. `render` builds it each time it is opened and may return a clean-up function. Declare `"settings": true` in the manifest of a lazy plugin |
 | `theme()` | `{ name:'dark'|'light', style:'metal'|'studio', css:{ accent, text, muted, panel, border } }` (current CSS custom properties) |
 
@@ -471,6 +473,54 @@ kit.format.text(kit.format.amp(1.2e-3));   // "1.200 mA"
 
 `numberInput` accepts `5.8e7` and `1,200`, checks `min`, `max`, `integer`, `required` and `validate(value) → reason`, keeps the old value while the entry is
 wrong and says why; ↑ ↓ step (Shift ×10), Escape restores. Badge kinds: `neutral`, `info`, `ok`, `warn`, `error`. Icons: the keys of `kit.icons`.
+
+## Tasks
+
+Everything that may take longer than about a second is a task: a row in the lower right of the picture with its stage,
+its share, the time so far and, when it can be told, the time left. The viewer reports loading, exporting, importing
+and reloading there; plugins report theirs.
+
+```js
+const task = api.ui.tasks.start({
+  id: 'full-extraction',            // stable; starting the same id again takes the row over
+  title: 'Full extraction',
+  stages: [{ id: 'index', label: 'Indexing', weight: 1 }, { id: 'pairs', label: 'Coupled pairs', weight: 4 }],
+  cancel: () => api.backend.json(`jobs/${job}/cancel`, {}),
+});
+task.update({ stage: 'pairs', done: 1200, total: 5400 });
+task.done('412 nets');              // or task.fail(error), task.cancelled()
+```
+
+`start(spec)`:
+
+| Field | Meaning |
+|---|---|
+| `id` | Belongs to the plugin; two plugins may use the same. A second `start` with it replaces the row, and the former handle has no effect any more |
+| `title` | What is running, for a reader: *Full extraction* |
+| `stages` | `[{ id, label, weight? }]`. `weight` is the usual share of the time. With a weight on every stage the bar shows the whole task; otherwise it shows the current stage and its number (`2/4`). The first stage is current until `update({ stage })` |
+| `cancel` | Shows a *Cancel* button. The row ends as cancelled when the function has returned or its promise has settled |
+| `signal` | An `AbortSignal` (a mode's `ctx.signal`): the row ends when it fires |
+| `elapsedS` | The work has been running this long already, for example a job of the backend found again |
+| `kind` | The name under which the duration of a finished run is remembered (default `id`). While the time left is unknown the row says *last time 30 s* |
+| `source` | Set by the host: the plugin's id, or `viewer` |
+
+The handle:
+
+* `update({ stage, done, total, fraction, etaS, detail, title, cancel })`: every field may be left out and keeps its
+  value. `done`, `total` and `fraction` (0 to 1) are those **of the current stage**; a new stage clears them, `detail`
+  and `etaS`. With neither a count nor a fraction the length is unknown: the bar sweeps and only stage and time are shown.
+* `etaS`: seconds left according to the caller; it counts down and disappears when overdue. `null` says that it cannot
+  be told. Without `etaS` the viewer measures the speed and shows the time left only while the speed is steady.
+* `done(detail?)`, `fail(message)`, `cancelled(detail?)`: a failed row stays until it is dismissed, the others leave after
+  a moment. A `fail` after the user cancelled counts as cancelled. All later calls have no effect.
+* `await task.paint()`: shows the row at once and resolves when it has been painted. Use it before work that blocks the page.
+* `active`: `false` when it has ended or was taken over.
+
+Report progress only from work that was done or from a stage that was reached, never from a timer. Rows appear after
+0.4 s, so short work may be reported too. `api.ui.tasks.list()` returns
+`{ id, source, title, state, stage, stageLabel, stageNumber, stageCount, fraction, stageFraction, known, done, total, detail, message, elapsedS, etaS, cancellable }`
+per task (`state`: `running`, `cancelling`, `done`, `failed`, `cancelled`); `tasks:changed` hands over `{ tasks, running }`,
+at most ten times a second. Rows of a plugin disappear when it is switched off; leaving a mode does not end them.
 
 ## Plugins
 
@@ -859,7 +909,7 @@ Details worth knowing when you write an extension:
     excitation error code is `VL3D-E2025` with `error.field`; mode panels live in the inspector; the
     reference lazy example is `examples/extension-hello/lazy-mode/` (a separate mount, so the startup
     example keeps working unchanged).
-22. Added in 1.3.0: `overlay.shapeOpacity`, `overlay.points`, `overlay.arrows`, `ui.kit`, `ui.settings`, `plugins`,
+22. Added in 1.3.0: `overlay.shapeOpacity`, `overlay.points`, `overlay.arrows`, `ui.kit`, `ui.settings`, `ui.tasks`, `plugins`,
     `backend.service` and the event `plugins:changed`. `modes.list()` entries carry the plugin's name in `plugin`, and
     modes of one plugin are listed together.
 23. Engine services: `api.passives` and `api.tech` are the same objects for every extension and for
