@@ -6,6 +6,7 @@
 tests/backend/test_layer_recognition.py:@layout\.json
 tests/backend/test_trace_metadata.py:@layout\.json
 tools/STREAM_IMPORT.md:@(layout|view)\.json
+tools/STREAM_IMPORT.zh-CN.md:@(layout|view)\.json
 tools/build_stress_layout.py:@layout\.json
 tools/test_doctor.mjs:@layout\.json(\.gz)?
 tools/test_pdk_compat.py:@layout\.json
