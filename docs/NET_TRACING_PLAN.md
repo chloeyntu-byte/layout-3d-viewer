@@ -119,4 +119,4 @@ Repeated Refresh does not establish that evidence. Keep the result limited;
 do not set a completeness flag merely to hide this warning. The current engine
 stops at declared device terminals, and its confirmed routing subset is useful
 without claiming raw Full-tracer or LVS equivalence. See the actionable table in
-[Usage](USAGE.md#看到不完整后如何处理).
+[Usage](USAGE.md#when-a-trace-is-incomplete).

@@ -37,17 +37,27 @@ IC 版图的三维引擎。打开 JSON、GDSII、OASIS（可选 Virtuoso OA 库�
 | [**EMprobe**](https://github.com/chloeyntu-byte/vl3d-emprobe) | 电感和变压器周围的磁场（点云、等值壳或切面），趋肤深度占线宽的多少，以及禁区清单 |
 | [**Iprobe**](https://github.com/chloeyntu-byte/vl3d-iprobe) | 把瞬态仿真的电流映射到版图上，按每段线宽计算电流密度，并与各层限值比较 |
 
-它们是方便版图迭代的快速工程估算，不是签核工具。三个插件各有自己的仓库，需要哪个装哪个；RCprobe 和 Iprobe 共用一个小的 Python 包 [probecore](https://github.com/chloeyntu-byte/vl3d-probecore)。三个都装：
+它们是方便版图迭代的快速工程估算，不是签核工具。三个插件各有自己的仓库，需要哪个装哪个；RCprobe 和 Iprobe 共用一个小的 Python 包 [probecore](https://github.com/chloeyntu-byte/vl3d-probecore)。下面的命令把查看器、Python 环境和三个插件装在当前目录里并启动查看器，需要 git、Node.js 18 和 Python 3.6 以上。整段粘贴到 `bash` 里执行（平时用 csh / tcsh 的先输入 `bash`）；已经有查看器的，去掉第一行，把 `VL3D` 指到自己的 `bin/vl3d`。
 
+<!-- check: web rcprobe iprobe emprobe -->
 ```bash
-PY=/path/to/python                                     # 3.6 及以上，带 numpy
+git clone https://github.com/chloeyntu-byte/layout-3d-viewer
+VL3D=$PWD/layout-3d-viewer/bin/vl3d
+# a Python environment for the viewer and its plugins; any python3 from 3.6 on
+python3 -m venv vl3d-python
+PY=$PWD/vl3d-python/bin/python
+$PY -m pip install --upgrade pip
+$PY -m pip install --only-binary :all: numpy scipy "gdstk<1" ijson
 $PY -m pip install git+https://github.com/chloeyntu-byte/vl3d-probecore git+https://github.com/chloeyntu-byte/vl3d-rcprobe git+https://github.com/chloeyntu-byte/vl3d-iprobe
-./bin/vl3d plugins add "$($PY -m probecore plugins)"   # RCprobe 和 Iprobe
-git clone https://github.com/chloeyntu-byte/vl3d-emprobe && ./bin/vl3d plugins add ./vl3d-emprobe
-VL3D_PYTHON=$PY ./bin/vl3d web
+$VL3D plugins add "$($PY -m probecore plugins)"
+git clone https://github.com/chloeyntu-byte/vl3d-emprobe
+$VL3D plugins add ./vl3d-emprobe
+# remember this Python, then start
+$VL3D setup --python $PY --write
+$VL3D web
 ```
 
-RCprobe 和 Iprobe 共用一个 Python 进程；EMprobe 只在浏览器里运行。不能联网的机器从各仓库的 Releases 页下载压缩包安装，方法见各自的 README。*Analysis ▾ → Manage plugins…* 列出已安装的插件，并说明没能启动的原因。
+以后启动：`layout-3d-viewer/bin/vl3d web`。RCprobe 和 Iprobe 共用一个 Python 进程；EMprobe 只在浏览器里运行。scipy 可以不装，最大的电源 net 的电阻会多花一两秒。不能联网的机器见 [probecore 的 README](https://github.com/chloeyntu-byte/vl3d-probecore#everything-at-once)。*Analysis ▾ → Manage plugins…* 列出已安装的插件，并说明没能启动的原因。
 
 ![LC VCO 电感周围的磁场，三层半透明等值壳；右侧为两个反相线圈的等高线切面](docs/screenshots/web-field.webp)
 
@@ -77,6 +87,7 @@ RCprobe 和 Iprobe 共用一个 Python 进程；EMprobe 只在浏览器里运行
 ## 环境要求
 
 - Node.js 18 及以上（启动器与本地后端），Python 3.6 及以上并带 Tk。
+- 读 GDSII / OASIS 和追踪连接要用 Python 包 `gdstk`、`numpy`、`ijson`；上面的命令和下面的原生环境里都有。
 - 原生客户端的 Python 包（由 `vl3d setup --native --install` 装入私有虚拟环境）：`numpy`、`ijson`、`gdstk`、`PyOpenGL`、`pyopengltk`（版本固定在 `requirements-native.txt`）。
 - 原生客户端需要 X11/OpenGL 桌面会话；浏览器客户端需要支持 WebGL 2 的浏览器。
 - **可选**：用于 OA 库的 Cadence Virtuoso 及其 license 和你自己的 PDK；用于流文件回退解析的 KLayout。打开 JSON / GDS / OASIS 或内置示例都不需要这些。本仓库**不**包含 Cadence、PDK、license 或真实版图。
@@ -94,7 +105,7 @@ git clone <本仓库地址> layout-3d-viewer && cd layout-3d-viewer
 
 浏览器客户端：运行 `./bin/vl3d web --no-oa`，打开它打印的地址。*Examples* 菜单列出自带示例。想看插件是什么样，可加 `--plugins examples/plugins` 启动，再到 *Analysis ▾* 里选两个示例模式之一。
 
-仓库不包含 `node_modules`，运行查看器也不需要它。需要跑浏览器回归测试的开发者执行 `npm ci`（只按 `package-lock.json` 安装 `playwright-core`，不会下载浏览器）。可用 **Open file**，或在 *Load setup* 中填写 `.json`、`.gds`、`.oas` 路径来打开自己的版图。更多安装说明见 [docs/INSTALL.md](docs/INSTALL.md)，使用说明见 [docs/USAGE.md](docs/USAGE.md)。
+仓库不包含 `node_modules`，运行查看器也不需要它。需要跑浏览器回归测试的开发者执行 `npm ci`（只按 `package-lock.json` 安装 `playwright-core`，不会下载浏览器）。可用 **Open file**，或在 *Load setup* 中填写 `.json`、`.gds`、`.oas` 路径来打开自己的版图。更多安装说明见 [docs/INSTALL.zh-CN.md](docs/INSTALL.zh-CN.md)，使用说明见 [docs/USAGE.zh-CN.md](docs/USAGE.zh-CN.md)。
 
 ### 自带 layer profile
 
@@ -109,7 +120,7 @@ OA 加载是可选功能，需要你自己的环境。可在 *Load setup* / *Adv
 - 你的 license 设置（`CDS_LIC_FILE` / `LM_LICENSE_FILE`，原样透传）；
 - 如上所述的你自己的工艺 profile。
 
-OA 库只读打开，结果缓存在 `$XDG_CACHE_HOME/vl3d`。导出后有一个 `virtuoso -nograph` 待命 10 分钟，下次导出只要几秒；它占一个 license，可以关掉，也可以改用 `tools/vl3d_push.il` 从自己的 Virtuoso 推送。Virtuoso 不会以 root 身份启动（见 [docs/USAGE.md](docs/USAGE.md)）。可用 `--no-oa` 关闭 OA 启动。
+OA 库只读打开，结果缓存在 `$XDG_CACHE_HOME/vl3d`。导出后有一个 `virtuoso -nograph` 待命 10 分钟，下次导出只要几秒；它占一个 license，可以关掉，也可以改用 `tools/vl3d_push.il` 从自己的 Virtuoso 推送。Virtuoso 不会以 root 身份启动（见 [docs/USAGE.zh-CN.md](docs/USAGE.zh-CN.md)）。可用 `--no-oa` 关闭 OA 启动。
 
 ## 命令行（供 agent 使用）
 
@@ -132,7 +143,7 @@ npm test                                                     # 单元与集成�
 
 - 不是 DRC、LVS、寄生提取或签核工具，装了插件也一样。物理追踪只使用已确认的 via 端点和真实的平面接触；有歧义、被截断或被取消的结果会标注为不完整。
 - 没有校准 Z/厚度数据的层叠按近似绘制，界面会明确提示；显示 Z 缩放不会改变数据。
-- GDSII / OASIS 不含 net、terminal、pin 语义；除非提供 pin 注解文件，否则只有几何和层次（见 [docs/PIN_ANNOTATION.md](docs/PIN_ANNOTATION.md)）。
+- GDSII / OASIS 不含 net、terminal、pin 语义；除非提供 pin 注解文件，否则只有几何和层次（见 [docs/PIN_ANNOTATION.zh-CN.md](docs/PIN_ANNOTATION.zh-CN.md)）。
 - 版图 JSON 必须已经是微米单位（见 [docs/LAYOUT_JSON.md](docs/LAYOUT_JSON.md)）。
 - 截图按钮截取的是不含 pin 标签覆盖层的三维场景。复制到剪贴板仅限 Linux，需要 `wl-copy` 或 `xclip`，否则请用 *Save screenshot*。
 - 无源器件按名字识别，识别不到的需手动标记；没有 pin 时端口是推测的。各插件估算的适用范围见它们自己的文档。

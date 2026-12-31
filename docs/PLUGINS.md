@@ -24,16 +24,26 @@ about installing, managing and packaging plugins; what the browser module can do
 Each is in a repository of its own. RCprobe and Iprobe are Python packages that bring their plugin along; both need
 [probecore](https://github.com/chloeyntu-byte/vl3d-probecore), the backend they share. EMprobe is a plugin folder and nothing else.
 
-```
+<!-- check: web rcprobe iprobe emprobe -->
+```bash
+git clone https://github.com/chloeyntu-byte/layout-3d-viewer
+VL3D=$PWD/layout-3d-viewer/bin/vl3d
+# a Python environment for the viewer and its plugins; any python3 from 3.6 on
+python3 -m venv vl3d-python
+PY=$PWD/vl3d-python/bin/python
+$PY -m pip install --upgrade pip
+$PY -m pip install --only-binary :all: numpy scipy "gdstk<1" ijson
 $PY -m pip install git+https://github.com/chloeyntu-byte/vl3d-probecore git+https://github.com/chloeyntu-byte/vl3d-rcprobe git+https://github.com/chloeyntu-byte/vl3d-iprobe
-vl3d plugins add "$($PY -m probecore plugins)"
+$VL3D plugins add "$($PY -m probecore plugins)"
 git clone https://github.com/chloeyntu-byte/vl3d-emprobe
-vl3d plugins add ./vl3d-emprobe
-VL3D_PYTHON=$PY vl3d plugins doctor
+$VL3D plugins add ./vl3d-emprobe
+# remember this Python, then start
+$VL3D setup --python $PY --write
+$VL3D web
 ```
 
 `probecore plugins` prints the folder pip put the plugins in; a plugin installed later into the same Python shows up there
-by itself.
+by itself. `vl3d setup --python FILE --write` makes the viewer remember the interpreter; `vl3d plugins doctor` checks the plugins.
 
 RCprobe and Iprobe share one Python process. It uses the interpreter the viewer uses (`VL3D_PYTHON`, else the configured
 one, else `python3`), which needs `numpy`; `doctor` starts it once and says what is missing.

@@ -1,13 +1,12 @@
-# 给 GDS/OAS 或 JSON 添加明确的 pin
+# Giving pins to a GDS/OAS or JSON layout
 
-GDS/OAS 通常没有 OA terminal/net 语义。VL3D 不会把文字标签、最近的走线或相同
-名字猜成 pin。本流程把你明确给出的端口图形追加到**新 JSON**，保留原 shape、
-原有 pin、层级、名称、尺寸和世界坐标。不需要 Cadence；注解工具仅使用 Python 3.6+
-标准库。它不执行器件提取，也不会把未指定的 net 填成 terminal 名。
+[中文](PIN_ANNOTATION.zh-CN.md)
 
-## 先跑公开示例
+GDS and OAS files usually have no OA terminals or nets. VL3D does not guess pins from text labels, from the nearest wire or from equal names. This procedure adds the port figures you name to a **new JSON file** and keeps the shapes, pins, hierarchy, names, sizes and world coordinates that are there. It needs no Cadence; the tool uses only the standard library of Python 3.6 or later. It extracts no devices, and it does not use the terminal name as the net name when you give no net.
 
-在工程根目录运行，输出文件必须尚不存在：
+## Try it with the example
+
+In the project directory; the output file must not exist yet:
 
 ```bash
 python3 tools/annotate_pins.py examples/pin-annotation-layout.json \
@@ -15,15 +14,11 @@ python3 tools/annotate_pins.py examples/pin-annotation-layout.json \
   --output /tmp/vl3d-annotated-example.json
 ```
 
-用 VL3D 的 JSON 文件入口打开输出。在 `ANNOTATE/ROUTE` 下选 **A**，Physical
-geometry 使用 M1/M3 上的两个端口图形作为同一 terminal 的种子，追出 8 个图形。
-`ANNOTATE/CROSSING` 也叫 **A**，但属于另一实例，只连接自己的 M2 线。两个名称
-不会因为相同而合并。示例完全合成，没有 PDK 或私有版图数据。
+Open the output in VL3D as a JSON file. Under `ANNOTATE/ROUTE` select **A**: Physical geometry starts from the two port figures on M1 and M3, which belong to one terminal, and finds 8 shapes. `ANNOTATE/CROSSING` has an **A**, too, but it belongs to another instance and connects only to its own M2 line. Two names are not joined because they are equal. The example is entirely synthetic, without PDK or private layout data.
 
-## 为自己的版图建立 sidecar
+## A sidecar for your own layout
 
-1. 先将 GDS/OAS 导入为 VL3D JSON，确认 top cell、层级路径与 layer map。
-   可以使用界面的文件导入入口；独立脚本示例：
+1. Import the GDS or OAS file as VL3D JSON and check the top cell, the hierarchy paths and the layer map. Use the file import of the window, or the script:
 
    ```bash
    python3 tools/import_stream_layout.py /absolute/chip.gds \
@@ -31,22 +26,18 @@ geometry 使用 M1/M3 上的两个端口图形作为同一 terminal 的种子，
      --output /absolute/new-chip.json
    ```
 
-   输出同时包含 JSON 和 gzip。GDS 读取需要现有 gdstk 或完整 KLayout；可以按
-   [stream 导入说明](../tools/STREAM_IMPORT.md) 配置。注解工具本身不读取 GDS。
+   It writes a JSON file and a gzip copy. Reading GDS needs gdstk or a complete KLayout; see the [stream import notes](../tools/STREAM_IMPORT.md). The annotation tool itself does not read GDS.
 
-2. 对这份 JSON 生成身份和候选路径模板。选择一个新的 sidecar 文件名：
+2. Make a template with the identity of this JSON and the paths to choose from. Use a new file name:
 
    ```bash
    python3 tools/annotate_pins.py /absolute/new-chip.json --inspect \
      > /absolute/chip-pins-template.json
    ```
 
-   模板列出 `availableHierarchyPaths`、`availableLayers` 和当前 pin 图形数。
-   保留它给出的 `source` 与 `units`，只按已知版图定义编辑 `pins`。
-   `source.geometryDigest` 绑定物理几何、层级和源身份；不要自行编造它。
+   The template lists `availableHierarchyPaths`, `availableLayers` and the number of pin figures there are. Keep its `source` and `units`, and edit only `pins`, from what you know about the layout. `source.geometryDigest` ties the sidecar to the geometry, the hierarchy and the identity of the source; do not make one up.
 
-3. 每个 pin figure 写一条记录。以下是**格式示例**；路径、层名和坐标必须换成
-   你自己的真实值，不能直接套用：
+3. Write one record for each pin figure. This shows the **format only**; path, layer and coordinates have to be your own:
 
    ```json
    {
@@ -58,19 +49,11 @@ geometry 使用 M1/M3 上的两个端口图形作为同一 terminal 的种子，
    }
    ```
 
-   坐标已经位于 top layout 的 world 坐标系，与 `units` 完全一致。源 JSON 必须符合
-   [查看器的微米单位合同](LAYOUT_JSON.md)；不能只改单位文字来冒充转换。工具不会再次
-   旋转、平移、缩放或转换单位。`worldBBox` 只用于你明确声明的矩形 pin，不是
-   从走线外框猜端口。也可用 `points: [[x,y], ...]` 提供简单多边形；同时提供
-   bbox 时，必须与这些点的精确边界相等。凹多边形可用，自交、零面积、非有限
-   数值会拒绝；当前 sidecar 不接受带孔 pin 或中心线 path，应提供实际端口多边形。
+   Coordinates are world coordinates of the top layout, in exactly the `units` given. The source JSON has to follow the viewer's [micrometre contract](LAYOUT_JSON.md); changing the word in `units` is no conversion. The tool does not rotate, move, scale or convert anything. `worldBBox` is for a rectangular pin you declare, not for the outline of a wire. `points: [[x,y], ...]` gives a simple polygon instead; with both, the box has to be the exact outline of the points. Concave polygons are fine; self-intersections, zero area and values that are not finite are refused. A sidecar takes no pins with holes and no centre-line paths: give the polygon of the port.
 
-   同一实例同一 terminal 的多 figure 可重复 `hierPath` + `terminal`，各条填写
-   原始层和图形。不同实例中的同名 terminal 使用不同完整路径。`name` 可省略，
-   默认沿用 terminal；提供的 Unicode、大小写和空格原样保留。`net` 可选，省略
-   时为空，物理追踪不要求 net 名。已有 pin 不被覆盖；重复图形和冲突 id 会报错。
+   Several figures of one terminal repeat `hierPath` and `terminal`, each with its own layer and figure. Terminals of the same name in different instances have different full paths. `name` may be left out and is then the terminal; Unicode, case and spaces are kept. `net` is optional and stays empty when it is left out; physical tracing needs no net name. Existing pins are not replaced, and duplicate figures or conflicting ids are errors.
 
-4. 输出到另一个尚不存在的 JSON，再打开它：
+4. Write another new JSON file and open it:
 
    ```bash
    python3 tools/annotate_pins.py /absolute/new-chip.json \
@@ -78,38 +61,28 @@ geometry 使用 M1/M3 上的两个端口图形作为同一 terminal 的种子，
      --output /absolute/new-chip-with-pins.json
    ```
 
-   成功只增加 pin 记录、pinCount 和注解来源摘要。源文件与已有输出不可覆盖；
-   失败不会发布半成品。重新生成时请选择新输出名。原 JSON 和 `.json.gz` 都可
-   作为输入，独立工具的输出是 `.json`。
+   Only pin records, `pinCount` and a summary of where the annotation came from are added. The source and files that exist are never overwritten, and a failure leaves no half-written file. Choose a new name to do it again. The input may be `.json` or `.json.gz`; the output of the script is `.json`.
 
-## 在主加载流程使用
+## While loading a layout
 
-主 **Load** 的本机 JSON/GDS/OAS 导入允许填写可选 pin annotations 文件，使用
-服务器本机的**绝对 `.json` 路径**。对应接口是：
+The import of a local JSON, GDS or OAS file under **Load** has an optional field for a pin annotation file: the **absolute path** of a `.json` file on the computer that runs the viewer. The request behind it:
 
 ```json
 POST /api/streams/import
 {"path":"/absolute/chip.gds","top":"TOP","library":"STREAM","layerMapPath":"/absolute/layers.json","pinAnnotationsPath":"/absolute/chip-pins-template.json"}
 ```
 
-先按相同 top/library/layer map 导入并检查 JSON，再生成 sidecar。直接重新导入原
-GDS 时，必须保持这些选项与物理几何不变。服务器先转换，再校验注解，最后发布
-新的缓存 JSON/gzip；校验失败显示 E6009，并保留原输入和先前有效缓存。注解内容
-摘要和修改时间写入结果，注解改变后不会复用旧物理追踪结果。已有完整 pins 的
-annotated JSON 可以直接打开，不要再次重复应用同一 sidecar。
+Import the layout once with the same top cell, library and layer map, check the JSON, and then make the sidecar. When the GDS file is imported again, these settings and the geometry must be the same. The server converts first, then checks the annotations, and then publishes a new cached JSON and gzip. When the check fails it shows E6009 and keeps the input and the last valid cache. The digest and the time of the annotations are part of the result, so changed annotations do not reuse an old trace. An annotated JSON that has all its pins can be opened as it is; do not apply the sidecar to it again.
 
-## 报错与边界
+## Errors and limits
 
-| 报错/现象 | 处理 |
+| Error or symptom | What to do |
 |---|---|
-| Source identity / geometryDigest 不匹配 | 对当前转换后的 JSON 重新 `--inspect`；核对 top、library、层名与几何是否已变，复核原注解后再迁移。 |
-| units 不一致 | 按源 JSON 单位提供真实坐标；工具不隐式换算。 |
-| hierarchy / layer 不存在 | 从模板候选项复制准确路径/层名；先修 layer map 再建立新模板。 |
-| invalid polygon / bbox | 使用真实端口边界，修正自交、零面积或不相等的 bbox；工具不扩大端口以求连接。 |
-| 多个分量 / missing seed | 检查多个 figure 是否确属一个 terminal、是否确实接触导体，以及 VIA 端点规则；不会自动跨空隙接线。 |
-| 已有输出 / duplicate pin | 选择新输出名；不要重复应用已经写入的注解。 |
+| Source identity / geometryDigest does not match | Run `--inspect` again on the JSON of the present conversion. See whether the top cell, library, layer names or geometry changed, and check the old annotations before you carry them over. |
+| Different units | Give the coordinates in the units of the source JSON; the tool converts nothing. |
+| Hierarchy path or layer does not exist | Copy the exact path or layer from the template. Correct the layer map first, then make a new template. |
+| Invalid polygon / bbox | Use the real outline of the port and remove self-intersections, zero area or a box that differs from the points. The tool does not enlarge a port to make it connect. |
+| Several components / missing seed | Do the figures belong to one terminal, do they touch a conductor, are the via end points right? Nothing is connected across a gap. |
+| Output exists / duplicate pin | Choose a new output name; do not apply annotations that are already in the file. |
 
-注解确认了 pin 身份和几何，**没有证明设备边界与工艺规则完整**。GDS 缺少器件
-语义时，Physical 结果可能仍标记 limited；这是需要技术证据的另一问题。见
-[追踪合同](NET_TRACING_PLAN.md#interpreting-incomplete-rules) 与
-[具体处理表](USAGE.md#看到不完整后如何处理)。不要为了去掉提示而虚报完整性。
+Annotations establish the identity and the geometry of pins. They **do not prove that device boundaries and technology rules are complete**. Without device information in the GDS, a physical trace may still be marked limited; that is another matter and needs evidence from the technology. See the [tracing contract](NET_TRACING_PLAN.md#interpreting-incomplete-rules) and the [table of what to do](USAGE.md#when-a-trace-is-incomplete). Do not declare a layout complete just to make the notice go away.

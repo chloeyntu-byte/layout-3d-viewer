@@ -37,17 +37,27 @@ The viewer has no analysis of its own. Three official plugins add it, each as en
 | [**EMprobe**](https://github.com/chloeyntu-byte/vl3d-emprobe) | the magnetic field around inductors and transformers as a point cloud, shells or a slice; how much of each line's width the skin depth uses; a keep-out list |
 | [**Iprobe**](https://github.com/chloeyntu-byte/vl3d-iprobe) | currents from a transient simulation mapped onto the layout, and current density per line width against each layer's limits |
 
-They are quick engineering estimates for layout iterations, not sign-off tools. Each has a repository of its own, so take the ones you need; RCprobe and Iprobe share a small Python package, [probecore](https://github.com/chloeyntu-byte/vl3d-probecore). All three:
+They are quick engineering estimates for layout iterations, not sign-off tools. Each has a repository of its own, so take the ones you need; RCprobe and Iprobe share a small Python package, [probecore](https://github.com/chloeyntu-byte/vl3d-probecore). The commands below put the viewer, a Python environment and all three into the current folder and start the viewer. They need git, Node.js 18 and Python 3.6 or later. Paste them into `bash` (type `bash` first if you use csh or tcsh); leave out the first line and set `VL3D` to your `bin/vl3d` if you have the viewer already.
 
+<!-- check: web rcprobe iprobe emprobe -->
 ```bash
-PY=/path/to/python                                     # 3.6 or newer with numpy
+git clone https://github.com/chloeyntu-byte/layout-3d-viewer
+VL3D=$PWD/layout-3d-viewer/bin/vl3d
+# a Python environment for the viewer and its plugins; any python3 from 3.6 on
+python3 -m venv vl3d-python
+PY=$PWD/vl3d-python/bin/python
+$PY -m pip install --upgrade pip
+$PY -m pip install --only-binary :all: numpy scipy "gdstk<1" ijson
 $PY -m pip install git+https://github.com/chloeyntu-byte/vl3d-probecore git+https://github.com/chloeyntu-byte/vl3d-rcprobe git+https://github.com/chloeyntu-byte/vl3d-iprobe
-./bin/vl3d plugins add "$($PY -m probecore plugins)"   # RCprobe and Iprobe
-git clone https://github.com/chloeyntu-byte/vl3d-emprobe && ./bin/vl3d plugins add ./vl3d-emprobe
-VL3D_PYTHON=$PY ./bin/vl3d web
+$VL3D plugins add "$($PY -m probecore plugins)"
+git clone https://github.com/chloeyntu-byte/vl3d-emprobe
+$VL3D plugins add ./vl3d-emprobe
+# remember this Python, then start
+$VL3D setup --python $PY --write
+$VL3D web
 ```
 
-RCprobe and Iprobe run in one Python process; EMprobe runs in the browser alone. Without internet access, download the archives from the release pages instead; each README says how to install them. *Analysis ▾ → Manage plugins…* shows what is installed and why something does not start.
+Later, start it with `layout-3d-viewer/bin/vl3d web`. RCprobe and Iprobe run in one Python process; EMprobe runs in the browser alone. scipy is optional: without it the resistance of the largest supply nets takes a second or two longer. For computers without internet access see the [README of probecore](https://github.com/chloeyntu-byte/vl3d-probecore#everything-at-once). *Analysis ▾ → Manage plugins…* shows what is installed and why something does not start.
 
 ![Magnetic field around an LC VCO's inductor as three translucent shells, and a contour slice through two coils driven in anti-phase](docs/screenshots/web-field.webp)
 
@@ -77,6 +87,7 @@ The native desktop client is shown in `docs/screenshots/01–06` with the bundle
 ## Requirements
 
 - Node.js 18 or newer (launcher and local backend) and Python 3.6 or newer with Tk.
+- Reading GDSII / OASIS and tracing connections: the Python packages `gdstk`, `numpy` and `ijson`. The commands above and the native environment below have them.
 - Native client Python packages (installed into a private virtual environment by `vl3d setup --native --install`): `numpy`, `ijson`, `gdstk`, `PyOpenGL`, `pyopengltk` (pinned in `requirements-native.txt`).
 - An X11/OpenGL desktop session for the native client; a WebGL 2 browser for the browser client.
 - **Optional**: Cadence Virtuoso with its license and your own PDK for OA libraries; KLayout for the stream fallback parser. None of these are needed for JSON / GDS / OASIS files or for the bundled example. Cadence, PDKs, licenses and real layouts are **not** distributed with this repository.
@@ -92,7 +103,7 @@ git clone <this repository> layout-3d-viewer && cd layout-3d-viewer
 
 In the window click **Load example**. It opens `examples/octagon-inductor.json`, a fully synthetic octagonal inductor (regenerate it with `python3 tools/make_example_inductor.py`). Select the `UNDERPASS` module, then pin `P2`: the trace follows the M5 underpass through the V5 via array into the M6 spiral (6 shapes).
 
-For the browser client run `./bin/vl3d web --no-oa` and open the printed address. *Examples* lists the bundled layouts. To see what a plugin looks like, start it with `--plugins examples/plugins` and choose one of the two example modes under *Analysis ▾*.
+For the browser client run `./bin/vl3d web --no-oa` and open the printed address; the environment made above also reads GDS files for it. *Examples* lists the bundled layouts. To see what a plugin looks like, start it with `--plugins examples/plugins` and choose one of the two example modes under *Analysis ▾*.
 
 `node_modules` is not part of the repository and is not needed to run the viewer. Developers who want the browser regression tests run `npm ci` (this installs only `playwright-core` from `package-lock.json`; no browser is downloaded). Layout files can be opened with **Open file** or any `.json`, `.gds`, `.oas` path in *Load setup*. More install details are in [docs/INSTALL.md](docs/INSTALL.md), usage in [docs/USAGE.md](docs/USAGE.md).
 

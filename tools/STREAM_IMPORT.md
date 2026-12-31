@@ -1,12 +1,14 @@
-# GDSII/OASIS 导入 VL3D
+# Importing GDSII and OASIS into VL3D
 
-默认使用 `gdstk` 读取 GDSII/OASIS；`./bin/vl3d setup --native --install` 会把兼容版本安装到用户级隔离环境，不修改系统 Python。完整 KLayout 仍作为可选兼容后备，本项目不会安装、修复或修改系统 KLayout。
+[中文](STREAM_IMPORT.zh-CN.md)
 
-仅在显式使用 `--parser klayout`、传入 `--klayout`，或自动模式下 `gdstk` 不可用时需要 KLayout。KLayout 必须包含与主程序同版本的 database plugins；若插件缺失，应由系统维护者恢复完整安装，或通过 `KLAYOUT_BIN` / `--klayout /path/to/complete/klayout` 选择便携安装。
+GDSII and OASIS files are read with `gdstk`. `./bin/vl3d setup --native --install` puts a suitable version into an environment of your own; `python -m pip install --only-binary :all: "gdstk<1"` adds it to a Python you use already. The system Python is not changed. A complete KLayout stays an optional fallback; this project does not install, repair or change a KLayout of the system.
 
-原生界面可直接点击 **Open file** 选择 `.json`、`.json.gz`、`.gds`、`.gdsii`、`.oas` 或 `.oasis`。多顶层 stream 会返回候选 cell，选定后继续导入；无需预先手工生成 JSON。
+KLayout is used only with `--parser klayout`, with `--klayout`, or automatically when there is no `gdstk`. It needs its database plugins in the same version as the program. If they are missing, have the installation completed, or choose a portable one with `KLAYOUT_BIN` or `--klayout /path/to/complete/klayout`.
 
-## 单文件导入
+In the native client **Open file** takes `.json`, `.json.gz`, `.gds`, `.gdsii`, `.oas` and `.oasis`. A stream file with several top cells offers them for a choice; no JSON has to be made beforehand.
+
+## One file
 
 ```bash
 python3 tools/import_stream_layout.py chip.gds \
@@ -15,9 +17,9 @@ python3 tools/import_stream_layout.py chip.gds \
   --top TOP
 ```
 
-输出为 compact schema v2 JSON，并同时生成 `chip.json.gz`。输入存在多个 top cell 时必须明确传 `--top`。默认 `--parser auto` 优先 `gdstk`；高级设置可固定为 `gdstk` 或 `klayout`。
+The output is compact JSON of schema v2, together with `chip.json.gz`. `--top` is required when the file has several top cells. `--parser auto`, the default, prefers `gdstk`; it can be fixed to `gdstk` or `klayout`.
 
-## 合并到 viewer manifest
+## Into the viewer's manifest
 
 ```bash
 DATA_DIR="${VL3D_DATA_DIR:-${XDG_CACHE_HOME:-$HOME/.cache}/vl3d/data}"
@@ -31,19 +33,19 @@ python3 tools/import_stream_layout.py chip.oas \
   --manifest-prefix data
 ```
 
-viewer 默认从 `$XDG_CACHE_HOME/vl3d/data`（未设置时为 `~/.cache/vl3d/data`）读取缓存；`VL3D_DATA_DIR` 可覆盖该位置。运行数据不应写入源码目录。
+The viewer reads its cache from `$XDG_CACHE_HOME/vl3d/data`, by default `~/.cache/vl3d/data`; `VL3D_DATA_DIR` overrides it. Data does not belong into the source directory.
 
-默认拒绝覆盖已有 layout JSON；使用 `--force` 后才替换，并在替换前生成 `.bak-YYYYMMDD-HHMMSS`。已有 manifest 在 merge/replace 前也会备份；可用 `--no-backup` 显式关闭。
+A layout JSON that exists is not overwritten unless you give `--force`, and is then saved as `.bak-YYYYMMDD-HHMMSS` first. So is an existing manifest before it is merged or replaced; `--no-backup` switches that off.
 
-推荐新文件使用 `library@cell@view.json`，避免 library/cell 名中的 `__` 造成身份碰撞。viewer 仍可读取已有 manifest 引用的旧 `library__cell__view.json` 缓存。
+Name new files `library@cell@view.json`, so that `__` in a library or cell name cannot be mistaken. Files named `library__cell__view.json` that an older manifest refers to are still read.
 
-## PDK 自动识别与 Layer map
+## Recognising the PDK, and layer maps
 
-stream 文件只有 layer/datatype，不包含完整工艺语义。显式 profile 优先；其后检查Advanced 中的有界外部 profile 目录、最后使用 generic。数字层集合不能单独证明工艺：只有工艺名称证据和层集合一致、且候选唯一时才自动应用。自动命中会记录 `technology.profileMatch` 和 `VL3D-E5007` 提示。未知层保留原始数据，默认隐藏，不作为已确认的金属或 VIA。
+A stream file has layer and datatype numbers and no other technology information. A profile you name comes first, then the profile directories under *Advanced* (their number and size are limited), then the generic profile. A set of numbers alone does not identify a technology: a profile is applied by itself only when the technology name and the layers agree and there is one candidate. That is recorded in `technology.profileMatch` and as notice `VL3D-E5007`. Unknown layers keep their data, are hidden at first, and are never taken for confirmed metal or vias.
 
-若候选冲突或证据不足，在主 **Load / Load setup** 明确选择 PDK profile 或 layer map 后重新导入（独立脚本参数为 `--pdk-profile` / `--layer-map`）。外部目录可用重复的 `--pdk-profile-dir /absolute/real/path` 传入；目录数、文件数与总字节数有上限，并拒绝异常 profile。仓库不附带任何真实工艺的数字层映射，请自行提供。active、well、implant、marker 和 dummy/fill 用途不作为导体；poly/GT 和 contact/CT 保留。权威映射从完整层栈校准 Z；缺少校准时 Z 仅用于近似显示，不能用来推断 VIA 的电气端点。
+When candidates conflict or the evidence is not enough, choose the PDK profile or layer map under **Load / Load setup** and import again (`--pdk-profile` / `--layer-map` for the script). Further directories are given with `--pdk-profile-dir /absolute/real/path`, which can be repeated; the number of directories and files and their size are limited, and odd profiles are refused. No numbers of a real process come with this repository; supply your own. Purposes such as active, well, implant, marker, dummy and fill are not conductors; poly / GT and contact / CT are kept. An authoritative map takes heights from the complete stack. Without calibration heights are for display only, and nothing about the electrical ends of a via follows from them.
 
-也可用 JSON 手动映射到 viewer 层名和堆叠属性：
+A map to the viewer's layer names and stack can also be written by hand:
 
 ```json
 {
@@ -53,24 +55,24 @@ stream 文件只有 layer/datatype，不包含完整工艺语义。显式 profil
 }
 ```
 
-不提供或无法唯一识别映射时使用 `L<layer>_D<datatype>`，并在每个 shape/layer 对象中保留 `layerNumber`、`datatype`。映射项可设置 `purpose`；导入器仍会在 shape 上保留原始 datatype。对 VIA/CT 必须填写有依据的 `lowerLayer` / `upperLayer`（或 plural 端点）；显示位置和金属编号不能替代这些连接规则。
+Without a map, or when none can be identified, layers are called `L<layer>_D<datatype>`, and every shape and layer keeps its `layerNumber` and `datatype`. An entry may set `purpose`; shapes still keep the datatype of the file. Vias and contacts need a `lowerLayer` and `upperLayer` (or the plural forms) you have evidence for: the drawn position and the number of a metal do not replace that rule.
 
-## 数据边界
+## What is in the data
 
-- box、polygon、path 会按实例层次展开为 world 坐标；实例保留层级路径、master、bbox 和变换。
-- polygon hole 会拆成无孔梯形，避免 3D 端错误填孔；因此输出 shape 数可能高于 stream 原始 shape 数。
-- 文本标签（GDSII TEXT / OASIS TEXT）不生成几何，而是写入可选的顶层 `labels` 数组：`{ text, layer, x, y, hierPath, mapped, layerNumber, datatype }`（µm、world 坐标）。`layer` 为按 layer map / profile 解析后的层名；未映射层保留原始 `"<layer>/<datatype>"` 字符串并标 `mapped: false`。最多 200000 条，超出时 `exportStatus.labelsTruncated = true`（`labelsEmitted`、`maxLabels` 同时给出）。gdstk 与 KLayout 两条路径一致；旧读取端忽略该字段。
-- edge 等其他非 box/polygon/path 对象当前跳过，并计入 `exportStatus.unsupportedShapesSkipped`。
-- GDSII/OASIS 不携带 OA 的完整 net/terminal/pin 连通语义，所以 `pins`、`connections` 和 shape `net` 明确为空。权威 layermap 可恢复独立 pin-purpose LPP 的显示用途，但不能凭几何可靠重建 terminal/net；需要 pin 追踪时，可使用 OA exporter，或按 [Pin 注解流程](../docs/PIN_ANNOTATION.md) 提供明确的层级、层名和 world 坐标。注解不猜 net、不修改原始 shape，也不补造器件规则。
-- `--resource-mode low|balanced|large` 默认分别限制为 depth/shape `6/100000`、`8/200000`、`16/1000000`；`--max-depth`/`--max-shapes` 可显式收紧或覆盖，但 shape 上限不允许 unlimited/0。
-- 触发 shape/depth 限制时会保留可用的部分结果，并在 `exportStatus.complete=false`、`truncationReasons` 和 `VL3D-E4004` warning 中明确报告，避免无界展开导致 OOM。
+- Boxes, polygons and paths are expanded through the hierarchy to world coordinates. Instances keep their hierarchy path, master, bounding box and transformation.
+- Polygons with holes are cut into trapezoids without holes, so that the 3D side does not fill them. There can be more shapes than in the file.
+- Text (GDSII TEXT, OASIS TEXT) makes no geometry. It goes into the optional top-level list `labels`: `{ text, layer, x, y, hierPath, mapped, layerNumber, datatype }`, in µm and world coordinates. `layer` is the name from the layer map or profile; a layer without one keeps `"<layer>/<datatype>"` and `mapped: false`. At most 200000 are kept; beyond that `exportStatus.labelsTruncated = true`, with `labelsEmitted` and `maxLabels`. gdstk and KLayout give the same; older readers ignore the field.
+- Other objects, such as edges, are skipped and counted in `exportStatus.unsupportedShapesSkipped`.
+- GDSII and OASIS do not have the nets, terminals and pins of OA, so `pins`, `connections` and the `net` of shapes are empty. An authoritative layer map can restore the display of a separate pin purpose, but terminals and nets cannot be rebuilt reliably from geometry. To trace from pins, use the OA exporter or give hierarchy path, layer and world coordinates as described in [PIN_ANNOTATION.md](../docs/PIN_ANNOTATION.md). Annotations guess no nets, change no shapes and add no device rules.
+- `--resource-mode low|balanced|large` limits depth and shapes to `6/100000`, `8/200000` and `16/1000000`. `--max-depth` and `--max-shapes` set other limits; an unlimited number of shapes, or 0, is not accepted.
+- At a limit the usable part is kept and `exportStatus.complete=false`, `truncationReasons` and the warning `VL3D-E4004` say so, instead of running out of memory.
 
-## 回归测试
+## Tests
 
 ```bash
 python3 tools/test_stream_import.py
-# 可选验证 KLayout 兼容后备：
+# with the KLayout fallback as well:
 KLAYOUT_BIN=/path/to/complete/klayout python3 tools/test_stream_import.py
 ```
 
-测试会在临时目录生成一个含 box、polygon、path、数组实例和两级层次的 GDSII/OASIS，再验证 JSON/gzip、层号/datatype、层次路径、可选 layer map 及 manifest merge。
+They make a GDSII and an OASIS file with a box, a polygon, a path, an array and two levels of hierarchy in a temporary directory and check the JSON and gzip, layer numbers and datatypes, hierarchy paths, an optional layer map and the merging into a manifest.
