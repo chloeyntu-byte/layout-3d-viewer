@@ -4,9 +4,9 @@
 
 A 3D engine for IC layouts. Open JSON, GDSII or OASIS files (and, optionally, Virtuoso OA libraries), turn the layout to see metal hidden in plan view, find pins, submodules and nets from one search box, cut it, pull the layers apart, and trace a net through its vias. Analysis comes from [plugins](#plugins): parasitics, currents, magnetic fields, or your own. MIT licensed, runs locally. Product page: [rf-fieldwork.com/layout](https://rf-fieldwork.com/layout/).
 
-![An LC VCO layout in 3D: the inductor over its patterned shield, capacitor banks and supply rails in front](docs/screenshots/web-overview.webp)
+![An oscillator layout in 3D with four nets in four colours: the coil, the supply line around it and the bank below; hierarchy and nets on the left, inspector on the right](docs/screenshots/web-overview.webp)
 
-*Browser client with an LC VCO layout of about 124k shapes; library, device and layer names made generic, layer stack made up.*
+*Browser client with the example "LC oscillator with currents", which comes with the Iprobe plugin. Four nets are selected, each in its own colour.*
 
 ## What it does
 
@@ -57,32 +57,32 @@ $VL3D setup --python $PY --write
 $VL3D web
 ```
 
-Later, start it with `layout-3d-viewer/bin/vl3d web`. RCprobe and Iprobe run in one Python process; EMprobe runs in the browser alone. scipy is optional: without it the resistance of the largest supply nets takes a second or two longer. For computers without internet access see the [README of probecore](https://github.com/chloeyntu-byte/vl3d-probecore#everything-at-once). *Analysis ▾ → Manage plugins…* shows what is installed and why something does not start.
+Later, start it with `layout-3d-viewer/bin/vl3d web`. RCprobe and Iprobe run in one Python process; EMprobe runs in the browser alone. scipy is optional: without it the resistance of the largest supply nets takes a second or two longer, and the very largest get a reason instead of a value. For computers without internet access see the [README of probecore](https://github.com/chloeyntu-byte/vl3d-probecore#everything-at-once). *Analysis ▾ → Manage plugins…* shows what is installed and why something does not start.
 
-![Magnetic field around an LC VCO's inductor as three translucent shells, and a contour slice through two coils driven in anti-phase](docs/screenshots/web-field.webp)
+| RCprobe | Iprobe | EMprobe |
+|---|---|---|
+| ![One net with its capacitance, resistance and five strongest couplings, each labelled in 3D](docs/screenshots/web-rcprobe.webp) | ![The whole layout coloured by share of the current limit, with a table of all nets below](docs/screenshots/web-iprobe.webp) | ![The magnetic field around the coil as a cloud of coloured points](docs/screenshots/web-emprobe.webp) |
 
-*With the EMprobe plugin. Left: estimated field shells around the inductor of the layout above. Right: a contour slice through the bundled `twin-coils` example. Two cropped captures side by side.*
+*The three official plugins on the same example.*
 
 ## Screenshots
 
 | | |
 |---|---|
-| ![Keep-out list next to the located switch cell, and a skin-depth table next to the coil cross-section](docs/screenshots/web-keepout.webp) | ![Four nets selected in four colours with removable chips, outline, pin names and minimap](docs/screenshots/web-nets.webp) |
-| **Keep-out list and skin depth**, with the EMprobe plugin | **Several nets at once**: one colour each, legend chips, pin names, minimap |
-| ![Cut face with layer heights, conductor widths, spacings and a two-point measurement](docs/screenshots/web-section.webp) | ![Layers pulled apart, each labelled with its name and z range](docs/screenshots/web-explode.webp) |
+| ![Left: the Examples menu with an example that comes with the Iprobe plugin. Right: the Analysis menu with the modes of EMprobe, RCprobe and Iprobe](docs/screenshots/web-menus.webp) | ![Two rows in the lower right of the picture: a full extraction at 50 % and a testbench simulation at 50 %, each with a Cancel button](docs/screenshots/web-tasks.webp) |
+| **Examples and Analysis menus**: plugins bring their own examples and modes | **Tasks**: everything that takes time has a row with its real progress |
+| ![Technology window: per plugin, which results rest on placeholders; for RCprobe a list of the values that are missing, each with a Fill in button](docs/screenshots/web-technology.webp) | ![View options panel, each option with a sentence and a cost mark](docs/screenshots/web-options.webp) |
+| **Technology window**: what is missing for which result, and where to fill it in | **View options**: everything optional can be off, with what it costs |
+| ![Typing out in the find box lists pins, nets and modules by kind](docs/screenshots/web-find.webp) | ![Trace from pin IN: eight connected shapes on three metals, the rest dimmed](docs/screenshots/web-trace.webp) |
+| **Find box** (`/`): pins, modules, nets, labels, layers and master cells | **Physical trace** from a pin through its vias, in the bundled `physical-trace` example |
+| ![Section through the oscillator with layer thicknesses, heights and sheet resistances on the left and widths and spacings on the cut](docs/screenshots/web-section.webp) | ![Layers pulled apart, each labelled with its name and z range](docs/screenshots/web-explode.webp) |
 | **Section ruler** (`S`): thickness, gaps, widths, spacings and *Measure on the cut* | **Explode** (`E`): layers pulled apart with their z range |
-| ![View options panel with cost classes, and the Analysis menu set to Off](docs/screenshots/web-options.webp) | ![Layout turning: outlines while it moves, solids when it stops](docs/screenshots/web-orbit.webp) |
-| **View options and Analysis switcher** (its entry comes with the EMprobe plugin): everything optional can be off | **Fast motion preview**: outlines while moving, solids at rest |
-| ![Typing N_G in the find box lists pins and nets by kind](docs/screenshots/web-find.webp) | ![N_GMD found: the camera flies to the inductor leg, a light column marks the pin and the rest fades](docs/screenshots/web-pin.webp) |
-| **Find box** (`/`): pins, submodules and nets, grouped by kind | **Pin found**: camera flight, light column and ring, focus fade |
-| ![SW3 found: the switch transistor is outlined and its own pins are listed](docs/screenshots/web-module.webp) | ![Physical-geometry trace from N_GMD highlights 3623 connected shapes](docs/screenshots/web-net.webp) |
-| **Submodule found**: outline box, its own pins in the inspector | **Net / trace**: by net name, or by physical geometry from a pin |
-| ![Layer list in stack order with the Z spacing stretched](docs/screenshots/web-layers.webp) | ![One view in three looks: Studio dark, Metal, Studio light](docs/screenshots/web-styles.webp) |
-| **Layer stack**: list in process order, per-layer toggles, Z stretch | **Looks**: Studio (dark / light) and Metal |
+| ![Four nets selected in four colours with removable chips, outline, pin names and minimap](docs/screenshots/web-nets.webp) | ![One view in three looks: Studio dark, Metal, Studio light](docs/screenshots/web-styles.webp) |
+| **Several nets at once**: one colour each, legend chips, pin names, minimap | **Looks**: Studio (dark / light) and Metal |
 
-The VCO layout in these pictures is not part of the repository; its names were made generic and the layer stack is made up. The section-ruler picture uses synthetic geometry. Some pictures are cropped captures placed side by side.
+Most pictures show the synthetic examples of the viewer and of the Iprobe plugin. The testbench in the task picture ran with a stand-in for the simulator. The VCO layout in the last three (explode, several nets, looks) is not part of the repository; its names were made generic and the layer stack is made up. Some pictures are cropped captures.
 
-The native desktop client is shown in `docs/screenshots/01–06` with the bundled synthetic example.
+The native desktop client is shown in `docs/screenshots/01–05` with the bundled synthetic example.
 
 ## Requirements
 

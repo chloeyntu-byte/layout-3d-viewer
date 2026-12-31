@@ -26,7 +26,7 @@ $PY -m pip install --only-binary :all: numpy scipy "gdstk<1" ijson
 ./bin/vl3d web
 ```
 
-`--only-binary :all:` 让 pip 不去编译 numpy；CentOS 7 这类编译器旧的系统上，编译会失败。pip 要先升级，Python 3.6 自带的找不到这些包。scipy 只给 RCprobe 和 Iprobe 用，可以不装，最大的电源 net 的电阻会多花一两秒。插件的装法见 [PLUGINS.md](PLUGINS.md)。
+`--only-binary :all:` 让 pip 不去编译 numpy；CentOS 7 这类编译器旧的系统上，编译会失败。pip 要先升级，Python 3.6 自带的找不到这些包。scipy 只给 RCprobe 和 Iprobe 用，可以不装，最大的电源 net 的电阻会多花一两秒，特别大的不给数值、只说明原因。插件的装法见 [PLUGINS.md](PLUGINS.md)。
 
 ### 原生客户端
 

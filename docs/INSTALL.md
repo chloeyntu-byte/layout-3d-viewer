@@ -26,7 +26,7 @@ $PY -m pip install --only-binary :all: numpy scipy "gdstk<1" ijson
 ./bin/vl3d web
 ```
 
-`--only-binary :all:` keeps pip from compiling numpy, which fails on CentOS 7 and other systems with an old compiler. pip has to be upgraded first: the one of Python 3.6 does not find the packages. scipy is optional and only for the RCprobe and Iprobe plugins: without it the resistance of the largest supply nets takes a second or two longer. How to install the plugins: [PLUGINS.md](PLUGINS.md).
+`--only-binary :all:` keeps pip from compiling numpy, which fails on CentOS 7 and other systems with an old compiler. pip has to be upgraded first: the one of Python 3.6 does not find the packages. scipy is optional and only for the RCprobe and Iprobe plugins: without it the resistance of the largest supply nets takes a second or two longer, and the very largest get a reason instead of a value. How to install the plugins: [PLUGINS.md](PLUGINS.md).
 
 ### Native client
 

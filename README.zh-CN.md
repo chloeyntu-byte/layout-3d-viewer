@@ -4,9 +4,9 @@
 
 IC 版图的三维引擎。打开 JSON、GDSII、OASIS（可选 Virtuoso OA 库），转过来看平面视图里被遮住的金属，在一个搜索框里找 pin、子模块和 net，剖切、拉层，并沿过孔追踪一条 net。分析功能由[插件](#插件)提供：寄生、电流、磁场，或你自己写的。MIT 许可，本地运行。产品页：[rf-fieldwork.com/layout](https://rf-fieldwork.com/layout/)。
 
-![LC VCO 版图三维视图：带图形化屏蔽的电感，前方是电容阵列和电源线](docs/screenshots/web-overview.webp)
+![振荡器版图三维视图，四条 net 各一种颜色：线圈、外侧的电源线和下方的阵列；左侧是层次和 net，右侧是检查器](docs/screenshots/web-overview.webp)
 
-*浏览器客户端，LC VCO 版图，约 12.4 万个图形；库名、器件名和层名已换成通用名，叠层数据为虚构。*
+*浏览器客户端，打开的是 Iprobe 插件自带的示例 “LC oscillator with currents”，选中了四条 net。*
 
 ## 功能
 
@@ -57,32 +57,32 @@ $VL3D setup --python $PY --write
 $VL3D web
 ```
 
-以后启动：`layout-3d-viewer/bin/vl3d web`。RCprobe 和 Iprobe 共用一个 Python 进程；EMprobe 只在浏览器里运行。scipy 可以不装，最大的电源 net 的电阻会多花一两秒。不能联网的机器见 [probecore 的 README](https://github.com/chloeyntu-byte/vl3d-probecore#everything-at-once)。*Analysis ▾ → Manage plugins…* 列出已安装的插件，并说明没能启动的原因。
+以后启动：`layout-3d-viewer/bin/vl3d web`。RCprobe 和 Iprobe 共用一个 Python 进程；EMprobe 只在浏览器里运行。scipy 可以不装，最大的电源 net 的电阻会多花一两秒，特别大的不给数值、只说明原因。不能联网的机器见 [probecore 的 README](https://github.com/chloeyntu-byte/vl3d-probecore#everything-at-once)。*Analysis ▾ → Manage plugins…* 列出已安装的插件，并说明没能启动的原因。
 
-![LC VCO 电感周围的磁场，三层半透明等值壳；右侧为两个反相线圈的等高线切面](docs/screenshots/web-field.webp)
+| RCprobe | Iprobe | EMprobe |
+|---|---|---|
+| ![一条 net 的电容、电阻和最强的五个耦合，三维里逐个标出](docs/screenshots/web-rcprobe.webp) | ![整张版图按占电流限值的比例着色，下方是全部 net 的表](docs/screenshots/web-iprobe.webp) | ![线圈周围的磁场，用彩色点云表示](docs/screenshots/web-emprobe.webp) |
 
-*使用 EMprobe 插件。左：上图版图中电感周围的磁场估算。右：自带示例 `twin-coils` 的等高线切面。两张截图裁切后并排。*
+*三个官方插件用在同一个示例上。*
 
 ## 截图
 
 | | |
 |---|---|
-| ![禁区清单与定位到的开关单元；趋肤深度表与线圈截面](docs/screenshots/web-keepout.webp) | ![同时选中四条 net，各一种颜色，带图例、描边、pin 名和小地图](docs/screenshots/web-nets.webp) |
-| **禁区清单与趋肤深度**（使用 EMprobe 插件） | **多条 net 同时看**：各一种颜色，图例可移除，带 pin 名和小地图 |
-| ![剖面上标出层高、导体宽度、间距和两点测距](docs/screenshots/web-section.webp) | ![各层拉开，标出层名与 z 范围](docs/screenshots/web-explode.webp) |
+| ![左：Examples 菜单，最后一项来自 Iprobe 插件；右：Analysis 菜单，按 EMprobe、RCprobe、Iprobe 分组](docs/screenshots/web-menus.webp) | ![画面右下角的两行任务：全量抽取 50%，TB 仿真 50%，各有 Cancel 按钮](docs/screenshots/web-tasks.webp) |
+| **Examples 与 Analysis 菜单**：插件带来自己的示例和模式 | **任务区**：耗时的事各占一行，显示真实进度 |
+| ![Technology 窗口：按插件列出哪些结果用的是占位值，并列出 RCprobe 缺的数据，每项有 Fill in 按钮](docs/screenshots/web-technology.webp) | ![View options 面板，每项有一句说明和代价标记](docs/screenshots/web-options.webp) |
+| **Technology 窗口**：哪个结果缺什么数据、到哪里填 | **视图选项**：可选功能都能关，并标出代价 |
+| ![在搜索框输入 out，pin、net 和模块分类列出](docs/screenshots/web-find.webp) | ![从 pin IN 追踪：三层金属上 8 个相连图形，其余淡化](docs/screenshots/web-trace.webp) |
+| **统一搜索框**（`/`）：pin、模块、net、标签、层、master | **物理追踪**：从 pin 沿过孔追踪，自带示例 `physical-trace` |
+| ![剖开振荡器：左侧是层厚、高度和方阻，剖面上标出宽度和间距](docs/screenshots/web-section.webp) | ![各层拉开，标出层名与 z 范围](docs/screenshots/web-explode.webp) |
 | **剖面标尺**（`S`）：层厚、间距、宽度与 *Measure on the cut* | **拉层**（`E`）：各层拉开并标出 z 范围 |
-| ![View options 面板与代价标记；Analysis 菜单为 Off](docs/screenshots/web-options.webp) | ![版图旋转：移动时画线框，停下恢复实体](docs/screenshots/web-orbit.webp) |
-| **视图选项与分析切换器**（菜单里的模式来自 EMprobe 插件）：可选功能都能关 | **快速运动预览**：移动时线框，停下恢复实体 |
-| ![在搜索框输入 N_G，pin 和 net 分类列出](docs/screenshots/web-find.webp) | ![找到 N_GMD：视角飞到电感腿，光柱标出 pin，其余淡化](docs/screenshots/web-pin.webp) |
-| **统一搜索框**（`/`）：pin、子模块、net 分类列出 | **找到 pin**：视角飞行、光柱与光圈、其余淡化 |
-| ![找到 SW3：开关管画出外框，右侧列出它自己的 pin](docs/screenshots/web-module.webp) | ![从 N_GMD 按物理几何追踪，高亮 3623 个相连图形](docs/screenshots/web-net.webp) |
-| **找到子模块**：外框，检查器列出它自己的 pin | **net / 追踪**：按 net 名，或从 pin 按物理几何 |
-| ![层列表按叠层排序，Z 向间距已拉开](docs/screenshots/web-layers.webp) | ![同一视角的三种外观：Studio 深色、Metal、Studio 浅色](docs/screenshots/web-styles.webp) |
-| **金属叠层**：按工艺顺序排列，逐层开关，Z 向拉伸 | **外观**：Studio（深色 / 浅色）与 Metal |
+| ![同时选中四条 net，各一种颜色，带图例、描边、pin 名和小地图](docs/screenshots/web-nets.webp) | ![同一视角的三种外观：Studio 深色、Metal、Studio 浅色](docs/screenshots/web-styles.webp) |
+| **多条 net 同时看**：各一种颜色，图例可移除，带 pin 名和小地图 | **外观**：Studio（深色 / 浅色）与 Metal |
 
-图中的 VCO 版图不随仓库提供，名称已通用化，叠层数据为虚构；剖面标尺一图使用合成图形。部分图片由截图裁切后并排而成。
+多数图用的是查看器和 Iprobe 插件自带的合成示例；任务区那张图里的 TB 是用替身仿真器跑的。最后三张（拉层、多条 net、外观）里的 VCO 版图不随仓库提供，名称已通用化，叠层数据为虚构。部分图片经过裁切。
 
-原生桌面客户端的截图见 `docs/screenshots/01–06`，使用仓库自带的合成示例。
+原生桌面客户端的截图见 `docs/screenshots/01–05`，使用仓库自带的合成示例。
 
 ## 环境要求
 
