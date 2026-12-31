@@ -215,7 +215,7 @@ export function parseCli(argv = process.argv.slice(2)) {
   if (!['doctor', 'setup', 'gui', 'web', 'start', 'plugins'].includes(cli.command)) throw new CliError(`Unknown command: ${cli.command}`);
   const valueOptions = new Map([
     ['--root', 'root'], ['--host', 'host'], ['--port', 'port'], ['--config', 'config'],
-    ['--python', 'python'], ['--browser', 'browser'], ['--picker', 'picker'], ['--xprop', 'xprop'],
+    ['--python', 'python'], ['--plugin-python', 'pluginPython'], ['--browser', 'browser'], ['--picker', 'picker'], ['--xprop', 'xprop'],
     ['--klayout', 'klayout'], ['--virtuoso', 'virtuoso'], ['--cds-lib', 'cdsLib'],
     ['--cadence-env', 'cadenceEnv'], ['--license', 'license'], ['--library', 'libraryPath'],
     ['--data-dir', 'dataDir'], ['--native-python', 'nativePython'], ['--venv', 'nativeVenv'], ['--wheelhouse', 'wheelhouse'],
@@ -657,6 +657,12 @@ export function auditRuntimeCache(dataDirectory) {
     if (issues.length < CACHE_ISSUE_MAXIMUM) issues.push(diagnosticIssue(code, issueDetails));
     else omittedIssues += 1;
   };
+  // A layout that cannot be used is left alone; the others open.
+  let skipped = 0;
+  const skip = (code, issueDetails) => {
+    skipped += 1;
+    if (issues.length < CACHE_ISSUE_MAXIMUM) issues.push(diagnosticIssue(code, issueDetails, 'warning')); else omittedIssues += 1;
+  };
   const directory = privateCacheMetadata(dataRoot, 'directory', currentUid);
   if (directory.problem) {
     if (directory.systemCode === 'ENOENT') return { status: 'pass', details, issues };
@@ -733,22 +739,24 @@ export function auditRuntimeCache(dataDirectory) {
         const jsonMetadata = privateCacheMetadata(jsonPath, 'file', currentUid);
         const gzipMetadata = privateCacheMetadata(gzipPath, 'file', currentUid);
         if (jsonMetadata.problem) {
-          add(jsonMetadata.code === 'E7006' ? 'E7006' : 'E7002', { identity, path: jsonPath, ...cacheMetadataIssue(jsonMetadata) });
+          skip(jsonMetadata.code === 'E7006' ? 'E7006' : 'E7002', { identity, path: jsonPath, ...cacheMetadataIssue(jsonMetadata) });
           continue;
         }
-        if (gzipMetadata.problem) {
-          add(gzipMetadata.code === 'E7006' ? 'E7006' : 'E7002', { identity, path: gzipPath, ...cacheMetadataIssue(gzipMetadata) });
+        // The packed copy only saves time.
+        if (gzipMetadata.systemCode !== 'ENOENT' && gzipMetadata.problem) {
+          skip(gzipMetadata.code === 'E7006' ? 'E7006' : 'E7002', { identity, path: gzipPath, ...cacheMetadataIssue(gzipMetadata) });
           continue;
         }
         if (jsonMetadata.metadata.size < 2 || jsonMetadata.metadata.size > CACHE_LAYOUT_MAX_BYTES) {
           throw new Error(`layout JSON size ${jsonMetadata.metadata.size} is outside 2..${CACHE_LAYOUT_MAX_BYTES} bytes`);
         }
-        if (gzipMetadata.metadata.size < 2 || gzipMetadata.metadata.size > CACHE_GZIP_MAX_BYTES) {
+        const packed = !gzipMetadata.problem;
+        if (packed && (gzipMetadata.metadata.size < 2 || gzipMetadata.metadata.size > CACHE_GZIP_MAX_BYTES)) {
           throw new Error(`layout gzip size ${gzipMetadata.metadata.size} is outside 2..${CACHE_GZIP_MAX_BYTES} bytes`);
         }
         const jsonPrefix = readPrefix(jsonPath).toString('utf8');
         if (!/^\uFEFF?\s*[\[{]/.test(jsonPrefix)) throw new Error('layout JSON does not start with an object or array');
-        const gzipPrefix = readPrefix(gzipPath, 2);
+        const gzipPrefix = packed ? readPrefix(gzipPath, 2) : [0x1f, 0x8b];
         if (gzipPrefix.length !== 2 || gzipPrefix[0] !== 0x1f || gzipPrefix[1] !== 0x8b) throw new Error('layout gzip header is invalid');
         if (jsonMetadata.metadata.size <= CACHE_DEEP_FILE_MAX_BYTES && jsonMetadata.metadata.size <= deepBudget) {
           const jsonBytes = readFileSync(jsonPath);
@@ -761,21 +769,22 @@ export function auditRuntimeCache(dataDirectory) {
               || String(layout.view || 'layout') !== view) {
             throw new Error('layout JSON identity differs from its manifest entry');
           }
-          const expanded = gunzipSync(readFileSync(gzipPath), { maxOutputLength: jsonBytes.length + 1 });
-          if (!expanded.equals(jsonBytes)) throw new Error('layout gzip content differs from layout JSON');
+          if (packed && !gunzipSync(readFileSync(gzipPath), { maxOutputLength: jsonBytes.length + 1 }).equals(jsonBytes)) throw new Error('layout gzip content differs from layout JSON');
           deepBudget -= jsonBytes.length;
           details.deepValidated += 1;
         } else {
           details.shallowValidated += 1;
         }
       } catch (error) {
-        add('E7002', { path: entry?.path || manifestPath, message: error.message });
+        skip('E7002', { path: entry?.path || manifestPath, message: error.message });
       }
     }
   }
   if (omittedIssues) details.omittedIssues = omittedIssues;
-  if (issues.length) details.state = 'invalid';
-  return { status: issues.length ? 'fail' : 'pass', details, issues };
+  if (skipped) details.unusable = skipped;
+  const blocking = issues.some((issue) => issue.severity === 'error');
+  if (blocking) details.state = 'invalid';
+  return { status: blocking ? 'fail' : skipped ? 'warn' : 'pass', details, issues };
 }
 
 function probePort(host, port) {
@@ -933,6 +942,11 @@ export async function resolveConfiguration(cli, options = {}) {
   const portChoice = chosenValue('port', cli, env, configs, ['VL3D_PORT']);
   const port = Number(portChoice.value ?? 5177);
   if (!Number.isInteger(port) || port < 1 || port > 65535) addIssueOnce(issues, diagnosticIssue('E2011', { value: portChoice.value }));
+  // Earlier versions of `setup --write` stored a detected "off", which nobody had asked for and which hides OA for good.
+  if (oaExplicitlyDisabled && /config/.test(enableChoice.source || '') && (cdsLib.path || detectCdsLib(root, libraryPath, home).path) && (cadenceEnv.path || detectCadenceEnvironment(root, cdsLib.path, libraryPath, home).path)) {
+    const file = configCandidates.find((candidate) => candidate.source === enableChoice.source)?.path;
+    addIssueOnce(issues, diagnosticIssue('E3001', { path: file, message: `"enableOa": false in ${file} keeps OA libraries closed although a Cadence environment was found. Open them again with: vl3d setup --enable-oa --write` }));
+  }
   const licenseChoice = chosenValue('license', cli, discoveryEnvironment, configs, ['VL3D_LICENSE', 'CDS_LIC_FILE', 'LM_LICENSE_FILE']);
   const license = asString(licenseChoice.value);
   if (!license && !oaExplicitlyDisabled) addIssueOnce(issues, diagnosticIssue('E1009'));
@@ -1028,7 +1042,7 @@ export async function runDoctor(cli, options = {}) {
       toolLabels[name],
       tool.valid || alternativeReady ? 'pass' : 'warn',
       tool.path || tool.selected || (alternativeReady ? alternativeValue : null),
-      tool.valid || alternativeReady ? null : code,
+      tool.valid || alternativeReady ? null : name === 'klayout' && tool.path ? 'E1007' : code, // found, but not usable
     ));
   }
   checks.push(checkRecord(
@@ -1135,6 +1149,8 @@ function explicitCliFields(cli) {
   return new Set(Object.keys(cli.values));
 }
 
+// What the file holds, and what this command line gives. Nothing that was only detected: a later start finds it again, and may
+// find something else (a Cadence environment that is set up by then, for example).
 export function buildSetupConfig(report, cli) {
   const existing = existingUserConfig(report);
   const proposed = JSON.parse(JSON.stringify(existing));
@@ -1143,19 +1159,17 @@ export function buildSetupConfig(report, cli) {
   const simpleFields = ['host', 'port', 'enableOa', 'cdsLib', 'cadenceEnv', 'libraryPath'];
   for (const field of simpleFields) {
     if (explicit.has(field)) proposed[field] = report.internal.effective[field];
-    else if (proposed[field] === undefined && report.internal.effective[field] !== null) proposed[field] = report.internal.effective[field];
   }
+  if (explicit.has('dataDir')) proposed.dataDir = absolutePath(cli.values.dataDir, process.cwd(), report.internal.home);
   if (explicit.has('root')) proposed.root = report.internal.effective.root;
   if (explicit.has('license')) proposed.license = report.internal.effective.license;
   if (!proposed.tools || typeof proposed.tools !== 'object' || Array.isArray(proposed.tools)) proposed.tools = {};
   for (const field of ['python', 'browser', 'picker', 'xprop', 'klayout', 'virtuoso']) {
-    const cliField = field === 'browser' ? 'browser' : field;
-    const detected = report.internal.effective.tools[field];
-    if (explicit.has(cliField)) proposed.tools[field] = detected;
-    else if (proposed.tools[field] === undefined && detected && report.internal.tools[field].valid) {
-      proposed.tools[field] = detected;
-    }
+    if (explicit.has(field)) proposed.tools[field] = report.internal.effective.tools[field];
   }
+  // Backends of plugins run in the Python somebody names, also when the viewer has a native environment for its own work.
+  const forPlugins = cli.values.pluginPython || cli.values.python;
+  if (forPlugins) proposed.tools.pluginPython = commandPath(forPlugins, report.internal.env, process.cwd(), report.internal.home) || absolutePath(forPlugins, process.cwd(), report.internal.home);
   if (cli.install || cli.values.nativePython || cli.values.nativeVenv) {
     if (!proposed.native || typeof proposed.native !== 'object' || Array.isArray(proposed.native)) proposed.native = {};
     const native = resolveNativePython(report, cli);
@@ -1163,6 +1177,7 @@ export function buildSetupConfig(report, cli) {
     if (installedPython) proposed.native.nativePython = installedPython;
     proposed.native.venv = native.venvDirectory;
   }
+  if (!Object.keys(proposed.tools).length) delete proposed.tools;
   return proposed;
 }
 
@@ -1207,7 +1222,7 @@ export function atomicWriteJson(path, payload) {
   }
 }
 
-export function buildStartPlan(report) {
+export function buildStartPlan(report, cli = { values: {} }) {
   const effective = report.internal.effective;
   const serverPath = join(effective.root, 'tools', 'server.mjs');
   const args = [serverPath, '--root', effective.root, '--host', effective.host, '--port', String(effective.port)];
@@ -1231,6 +1246,8 @@ export function buildStartPlan(report) {
   add('VL3D_PYTHON', nativeProbe?.ready || traceRuntimeReady
     ? report.internal.native.path
     : validToolPath('python'));
+  add('VL3D_PLUGIN_PYTHON', report.internal.env.VL3D_PLUGIN_PYTHON || cli.values?.pluginPython || cli.values?.python
+    || report.internal.configs.map((candidate) => candidate.config?.tools?.pluginPython).find(Boolean) || report.internal.env.VL3D_PYTHON);
   add('VL3D_CDS_LIB', report.internal.selected.cdsLib.valid ? report.internal.selected.cdsLib.path : null);
   add('VL3D_CADENCE_ENV', report.internal.selected.cadenceEnv.valid ? report.internal.selected.cadenceEnv.path : null);
   add('KLAYOUT_BIN', validToolPath('klayout'));
@@ -1254,7 +1271,7 @@ export function buildStartPlan(report) {
 }
 
 export function buildNativePlan(report, cli = { values: {} }) {
-  const web = buildStartPlan(report);
+  const web = buildStartPlan(report, cli);
   const native = resolveNativePython(report, cli);
   const serverArgs = [
     join(report.internal.effective.root, 'tools', 'server.mjs'),
@@ -1467,7 +1484,9 @@ function usage() {
     '',
     'Options:',
     '  --json --root PATH --host HOST --port PORT --config FILE',
-    '  --python FILE --browser FILE --picker FILE --xprop FILE',
+    '  --python FILE       Python of the plugins, and of the viewer unless it has a native environment; `setup --python FILE --write` keeps it',
+    '  --plugin-python FILE  Python of the plugins only',
+    '  --browser FILE --picker FILE --xprop FILE',
     '  --klayout FILE --virtuoso FILE --cds-lib FILE --cadence-env FILE',
     '  --library PATH --license VALUE --enable-oa --no-oa',
     '  --native-python FILE --venv DIR --wheelhouse DIR --dry-run',
@@ -1483,7 +1502,8 @@ function usage() {
 async function pluginsCommand(cli) {
   const env = { ...process.env };
   if (cli.values.config) env.VL3D_CONFIG = absolutePath(cli.values.config, process.cwd(), env.HOME || homedir());
-  if (cli.values.python) env.VL3D_PYTHON = absolutePath(cli.values.python, process.cwd(), env.HOME || homedir());
+  const plugged = cli.values.pluginPython || cli.values.python;
+  if (plugged) env.VL3D_PLUGIN_PYTHON = absolutePath(plugged, process.cwd(), env.HOME || homedir());
   const root = absolutePath(cli.values.root || env.VL3D_ROOT || INSTALL_ROOT, process.cwd(), env.HOME || homedir());
   const paths = resolveRuntimePaths(root, env);
   const registry = createExtensionRegistry({
@@ -1564,7 +1584,7 @@ async function main(argv = process.argv.slice(2)) {
       process.stdout.write('Starting VL3D native UI\n');
       return await launchNative(report, cli);
     }
-    const plan = buildStartPlan(report);
+    const plan = buildStartPlan(report, cli);
     if (!report.ready.viewer) {
       const first = report.issues.find((issue) => issue.severity === 'error');
       throw Object.assign(new CliError(preflightText(report), (first?.code || 'E2020').replace(/^VL3D-/, '')), { explained: true });
@@ -1577,6 +1597,8 @@ async function main(argv = process.argv.slice(2)) {
     }
     if (cli.json) throw new CliError('Use --json together with --dry-run for start', 'E2015');
     if (cli.command === 'start') process.stdout.write('VL3D: `start` is deprecated; use `web`.\n');
+    const closed = report.issues.find((issue) => issue.code === 'VL3D-E3001' && issue.details?.message);
+    if (closed) process.stdout.write(`${closed.details.message}\n`);
     process.stdout.write(`Starting VL3D at ${plan.url}\n`);
     const child = spawn(plan.executable, plan.args, { cwd: report.internal.effective.root, env: plan.environment, stdio: 'inherit' });
     const forward = (signal) => {

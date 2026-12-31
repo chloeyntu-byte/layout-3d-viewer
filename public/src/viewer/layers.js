@@ -433,6 +433,23 @@ export function completeRoutingStack(data) {
   };
 }
 
+/**
+ * The layout as it is drawn: the layers of the file or, where the user has described them in the Technology window, as
+ * described. `fileStack` then keeps those of the file, which the technology table goes on being made from.
+ */
+export function drawnStack(data) {
+  const plain = completeRoutingStack(data);
+  const described = S.extensionHooks?.describeLayers?.(plain, data.layers || [], computeLayerMeta(plain.layers).meta);
+  if (!described) return plain;
+  const known = new Set(described.layers.filter((layer) => layer.stackSource === 'user').map((layer) => normalizedLayerName(layer.name)));
+  const without = (list) => (Array.isArray(list) ? list.filter((entry) => !known.has(normalizedLayerName(entry?.name ?? entry))) : list);
+  const technology = typeof data.technology === 'object' && data.technology ? data.technology : {};
+  const drawn = completeRoutingStack({ ...data, layers: described.layers, technology: { ...technology, ...(data.technology && typeof data.technology !== 'object' ? { profile: String(data.technology) } : {}),
+    ...Object.fromEntries(['unclassifiedLayers', 'approximateLayers', 'approximateConductorLayers', 'unresolvedStackLayers'].filter((key) => technology[key]).map((key) => [key, without(technology[key])])) } });
+  drawn.fileStack = { layers: plain.layers, technology: plain.technology, structure: described.structure, heights: described.heights };
+  return drawn;
+}
+
 export function paletteLayerKey(layerName, layer = null) {
   const normalized = normalizedLayerName(layerName);
   const descriptor = layer || { name: normalized };
@@ -614,10 +631,7 @@ export function setAllLayersVisible(visible) {
 }
 
 export function displayLayerName(layer) {
-  const name = normalizedLayerName(layer?.name);
-  const metal = name.match(/^METAL([0-9]+)$/);
-  if (metal) return `M${metal[1]}`;
-  return /^VIA/.test(name) ? name.toLowerCase() : name;
+  return normalizedLayerName(layer?.name); // everywhere the name the layout uses
 }
 
 export function layerCountText(layer) {

@@ -6,7 +6,7 @@ import { S, app, viewHistory } from './state.js';
 import { SRC_URL, byId, highlightSelect } from './dom.js';
 import { codedError, errorDetails, responseError } from './util.js';
 import { camera } from './scene-graph.js';
-import { normalizedLayerName } from './layers.js';
+import { defaultLayerVisibility, normalizedLayerName } from './layers.js';
 import { controls } from './controls.js';
 import { updateAllColors } from './colors.js';
 import { runBuildSliced } from './scene-build.js';
@@ -259,6 +259,52 @@ export async function reloadLayout(known = null) {
   }
 }
 
+// ---- the same layout, its layers as described in the Technology window --------------------------------------------
+let redrawing = null;
+let redrawAgain = false;
+/** Draws the opened layout again after its layers were described otherwise; view, selection and mode stay. */
+export function redrawLayers() {
+  redrawAgain = Boolean(redrawing);
+  redrawing ||= (async () => {
+    do { redrawAgain = false; await redrawOnce(); } while (redrawAgain);
+  })().catch((error) => console.warn('The layers could not be drawn again', error)).finally(() => { redrawing = null; });
+  return redrawing;
+}
+async function redrawOnce() {
+  while (S.pendingLoadKey || watched.loading) await new Promise((resolve) => window.setTimeout(resolve, 100));
+  const data = S.currentElectricalData;
+  const key = window.VL3D.layout.info()?.key;
+  if (!data || !key || S.extensionHooks.technologyDrawing().state === 'same') return;
+  watched.loading = true;
+  const shownBefore = new Map(S.currentData.layers.map((layer) => [normalizedLayerName(layer.name), defaultLayerVisibility(layer)]));
+  const traced = Boolean(S.physicalTraceResult || S.physicalTraceController);
+  const generation = beginLayoutLoad(key);
+  const task = beginLoadTask(`Drawing the layers of ${S.currentData.cell} as described`, { key, what: 'describe', cancel: cancelCurrentLoad });
+  const changed = { cells: [], layers: S.currentData.layers.map((layer) => layer.name), nets: null, shapes: null, idMap: null, runs: null, parts: null };
+  let saved = null;
+  try {
+    await activateLayout(data, S.currentSourceName, generation, performance.now(), {
+      changed,
+      beforeCommit: async () => { await quiet(); saved ||= captureForReload(); },
+      afterLoaded: () => {
+        // A layer that has become a conductor is shown, one that is none any more is not.
+        for (const layer of S.currentData.layers) { const name = normalizedLayerName(layer.name); if (shownBefore.get(name) !== defaultLayerVisibility(layer)) saved.visibility.delete(name); }
+        restoreAfterReload(saved, traced);
+        S.extensionHooks.layoutReloaded({ changed });
+      },
+    });
+  } finally { finishLayoutLoad(generation, key); watched.loading = false; endLoadTask(null, task); schedule(); }
+}
+let redrawTimer = null;
+/** After an edit in the Technology window: roles and connections at once; heights when the file has only drawing heights and the window is closed. */
+function followTechnology() {
+  window.clearTimeout(redrawTimer);
+  redrawTimer = window.setTimeout(() => {
+    const { state, placeholder } = S.extensionHooks.technologyDrawing();
+    if (state === 'structure' || (state === 'heights' && placeholder && !byId('techPanel'))) redrawLayers();
+  }, 500);
+}
+
 export function setReloadMode(next) {
   mode = next;
   schedule(0);
@@ -267,7 +313,9 @@ export function resumeLooking() { schedule(0); }
 
 export function bindReload() {
   byId('reloadStatus')?.addEventListener('click', () => reloadLayout());
-  Object.assign(app, { noteLoadStart, noteLoaded, reloadLayout });
+  Object.assign(app, { noteLoadStart, noteLoaded, reloadLayout, redrawLayers });
+  window.VL3D.on('tech:changed', followTechnology);
+  window.VL3D.on('tech:closed', followTechnology);
 }
 /** For tests and automation. */
 window.__VL3D_RELOAD = Object.freeze({ state: () => ({ ...watched, mode }), now: () => reloadLayout() });

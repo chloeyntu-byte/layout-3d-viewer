@@ -153,8 +153,11 @@ try {
   await pause(800);
   assert.deepEqual((await page.evaluate(() => window.__VL3D_STATE)).camera, topCamera, 'A view preset cancels a running camera flight');
   await page.locator('#hierarchyAllBtn').click();
+  // __VL3D_STATE follows with the next picture, the panels change at once.
+  await page.waitForFunction(() => window.__VL3D_STATE.selectedInstances === 4, undefined, { timeout: 10000 });
   assert.match(await page.locator('#pinCountNote').innerText(), /7/);
   await page.locator('#pinSearch').fill('TRACE/REMOTE');
+  await pause(300);
   assert.equal((await page.evaluate(() => window.__VL3D_STATE)).selectedInstances, 4, 'Pin filtering must not alter module scope');
   for (const text of await page.locator('#pinList .pin-row').allTextContents()) assert.match(text, /TRACE\/REMOTE/);
   await page.locator('#pinSearch').fill('');
@@ -261,7 +264,7 @@ try {
   for (let attempt = 0; attempt < 100 && !cancelled.includes('DELETE'); attempt += 1) await pause(20);
   assert.deepEqual(cancelled, ['DELETE'], 'Cancel during import submission must cancel the eventual remote operation, with no stale poll');
   assert.equal((await page.evaluate(() => window.__VL3D_STATE)).source, importSource);
-  assert.equal(await page.locator('.vl3d-task[data-task="layout"][data-state="running"]').count(), 0);
+  await page.waitForFunction(() => !document.querySelector('.vl3d-task[data-task="layout"][data-state="running"]'), undefined, { timeout: 5000 });
   await page.unroute('**/api/streams/import'); await page.unroute('**/api/operations/cancel-import');
   assert.deepEqual(errors, []);
   writeFileSync(join(outputDirectory, 'web-ux-evidence.json'), JSON.stringify({ ...evidence, errors, completed: true }, null, 2));

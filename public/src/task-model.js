@@ -41,16 +41,29 @@ export function secondsLeft(task, now) {
   if (task.state !== 'running' || task.etaS === null) return null;
   if (finite(task.etaS)) {
     const left = Number(task.etaS) - (now - task.etaAt) / 1000;
-    return left > 0 ? left : null; // overdue: the figure was wrong
+    return left > 0 && settled(task, now, left) ? left : null; // overdue: the figure was wrong
   }
   return measuredLeft(task, now) ?? rememberedLeft(task, now);
+}
+
+// A caller's figure counts once it has held for a while: the moment of the end that its last reports named stays the
+// same within a quarter of the time left. One that keeps moving would only mislead.
+const HOLD_REPORTS = 3;
+const HOLD_MS = 1500;
+function settled(task, now, left) {
+  const window = Math.max(6000, 0.4 * (now - task.startedAt));
+  const recent = task.ends.filter((entry) => now - entry.at <= window);
+  if (recent.length < HOLD_REPORTS || now - recent[0].at < HOLD_MS) return false;
+  const moments = recent.map((entry) => entry.end);
+  return Math.max(...moments) - Math.min(...moments) <= 1000 * (left / 4 + 1);
 }
 
 // By an earlier run of the same kind, where the current stage does not say how far it is. Only when the caller
 // has said what is comparable; overdue means that this run is another one after all.
 function rememberedLeft(task, now) {
   const { memory } = task;
-  if (!memory || !task.comparable || (stageFraction(task) ?? 0) >= MIN_FRACTION) return null;
+  // A second into the run at the earliest: until then a warm run is not told from a cold one.
+  if (!memory || !task.comparable || now - task.startedAt < 1000 || (stageFraction(task) ?? 0) >= MIN_FRACTION) return null;
   if (!task.stages.length) { const left = memory.t - (now - task.startedAt) / 1000; return left > 0 ? left : null; }
   const at = task.stages.findIndex((stage) => stage.id === task.stage);
   if (at < 0 || !memory.s) return null;
@@ -168,7 +181,7 @@ export function createTaskBoard({ now = () => performance.now(), onChange = () =
     const task = {
       key, id, source, kind, serial, title: text(spec.title) || id, stages: readStages(spec.stages), cancel: spec.cancel || null,
       stage: null, done: null, total: null, fraction: null, etaS: undefined, etaAt: at, detail: '', note: '', state: 'running', message: '',
-      startedAt: at - (finite(spec.elapsedS) ? Math.max(0, Number(spec.elapsedS)) * 1000 : 0), stageAt: at, endedAt: null, samples: [], stageTimes: {}, memory: null, comparable: Boolean(text(spec.kind)),
+      startedAt: at - (finite(spec.elapsedS) ? Math.max(0, Number(spec.elapsedS)) * 1000 : 0), stageAt: at, endedAt: null, samples: [], ends: [], stageTimes: {}, memory: null, comparable: Boolean(text(spec.kind)),
       shown: Boolean(before?.shown), // the row on screen is taken over
     };
     if (task.stages.length) task.stage = task.stages[0].id;
@@ -195,7 +208,7 @@ export function createTaskBoard({ now = () => performance.now(), onChange = () =
       if (patch.fraction !== undefined && patch.done === undefined && patch.total === undefined) task.done = task.total = null;
       else if (patch.done !== undefined && patch.fraction === undefined) task.fraction = null;
       if (patch.detail !== undefined) task.detail = text(patch.detail);
-      if (patch.etaS !== undefined) { task.etaS = finite(patch.etaS) ? Number(patch.etaS) : null; task.etaAt = now(); }
+      if (patch.etaS !== undefined) { task.etaS = finite(patch.etaS) ? Number(patch.etaS) : null; task.etaAt = now(); if (task.etaS === null) task.ends.length = 0; else { task.ends.push({ at: now(), end: now() + task.etaS * 1000 }); if (task.ends.length > 400) task.ends.splice(0, 200); } }
       const share = stageFraction(task);
       const { samples } = task;
       if (share !== null && (!samples.length || share !== samples[samples.length - 1].value)) {

@@ -1756,11 +1756,12 @@ def main():
                         if error.code == "E6002":
                             raise
                         failures.append({"parser": "klayout", "message": reason(error)})
-                        if all(failure["message"].lower().find("unavailable") >= 0 or
-                               failure["message"].lower().find("not found") >= 0
-                               for failure in failures):
+                        if any(failure["parser"] == "gdstk" and "unavailable" in failure["message"] for failure in failures) or all(
+                                "not found" in failure["message"].lower() for failure in failures):
                             raise StreamImportError("E6007", "No usable stream parser is available", {"parsers": failures})
-                        raise StreamImportError("E6004", "No parser could read the file: %s" % "; ".join("%(parser)s: %(message)s" % failure for failure in failures), {"parsers": failures})
+                        # The first one speaks for the file; what the compatibility reader printed is in the details.
+                        first = failures[0]["message"].strip().split("\n")[0][:300]
+                        raise StreamImportError("E6004", "%s cannot be read as a GDSII or OASIS file; it may be incomplete. %s" % (os.path.basename(input_path), first), {"parsers": failures})
                 status = payload.get("exportStatus") or {}
                 needed = [name for name, limited in (("max_depth", "depthLimited"), ("max_shapes", "truncated"))
                           if status.get(limited) and name in raisable]

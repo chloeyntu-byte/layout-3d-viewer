@@ -2,6 +2,7 @@ import { createHash } from 'node:crypto';
 import { closeSync, constants, fstatSync, openSync, readSync, existsSync, lstatSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, renameSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
+import { TRACE_PACKAGES, missingPackages } from './python_choice.mjs';
 
 const INPUT_MAX = 384 * 1024 * 1024;
 const RESULT_MAX = 16 * 1024 * 1024;
@@ -47,8 +48,8 @@ function inputBuffer(path, maximumBytes) {
 }
 
 export class TraceService {
-  constructor({ root, stateRoot, pythonExecutable, runBuffered, sourceRecord, assertSnapshot, readRegular, codedError, environment }) {
-    Object.assign(this, { root, pythonExecutable, runBuffered, sourceRecord, assertSnapshot, readRegular, codedError, environment });
+  constructor({ root, stateRoot, pythonExecutable, pythonWith = async () => null, runBuffered, sourceRecord, assertSnapshot, readRegular, codedError, environment }) {
+    Object.assign(this, { root, pythonExecutable, pythonWith, runBuffered, sourceRecord, assertSnapshot, readRegular, codedError, environment });
     this.cacheRoot = join(stateRoot, 'physical-traces');
     this.active = 0;
   }
@@ -151,13 +152,15 @@ export class TraceService {
       writeFileSync(requestPath, JSON.stringify({ source: sourcePath, ...query }), { mode: 0o600, flag: 'wx' });
       operation.progress = { phase: 'indexing', message: 'Indexing conductors' };
       try {
-        await this.runBuffered(this.pythonExecutable, ['-m', 'native.trace_worker', '--request', requestPath, '--output', outputPath], {
+        const python = await this.pythonWith(TRACE_PACKAGES, operation) || this.pythonExecutable;
+        await this.runBuffered(python, ['-m', 'native.trace_worker', '--request', requestPath, '--output', outputPath], {
           cwd: this.root, env: { ...this.environment(), PYTHONPATH: this.root, PYTHONDONTWRITEBYTECODE: '1',
             OPENBLAS_NUM_THREADS: '1', OMP_NUM_THREADS: '1' },
         }, (body.limits.maxSeconds + 15) * 1000, operation);
       } catch (error) {
         if (error.cancelled) throw error;
-        throw this.codedError(500, /E1013/.test(error.message) ? 'E1013' : 'E4004', error.message, { phase: 'physical-trace' });
+        if (/E1013/.test(error.message)) throw this.codedError(500, 'E1013', missingPackages(this.pythonExecutable, 'Tracing connected geometry', TRACE_PACKAGES), { phase: 'physical-trace', log: error.message });
+        throw this.codedError(500, 'E4004', error.message, { phase: 'physical-trace' });
       }
       if (source) this.assertSnapshot(source);
       const result = JSON.parse(this.readRegular(outputPath, RESULT_MAX, 'physical trace result'));

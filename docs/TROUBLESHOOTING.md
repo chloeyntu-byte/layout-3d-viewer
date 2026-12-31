@@ -262,7 +262,7 @@ Configuration priority is: command line -> `VL3D_*` environment -> user XDG conf
 
 - **Severity:** warning
 - **Cause:** The server was started without OA export enabled.
-- **Recommended action:** Restart with `vl3d start --enable-oa` after configuring Cadence safely.
+- **Recommended action:** Start with `vl3d web --enable-oa`, or keep it on with `vl3d setup --enable-oa --write`.
 
 ### VL3D-E3002 (E3002) - Cadence environment is unavailable
 

@@ -45,6 +45,7 @@ else lives in small modules with explicit imports and exports.
 | `base-cache-state.js`, `focus-layer.js` | Cached still frame: its rules (a leaf, node-testable) and the meshes of the focused shapes |
 | `section.js`, `pointing.js`, `explode.js`, `bookmarks.js` | Cores of the section plane, pointing (hover/click/menu), explode, saved views |
 | `panels/*.js` | Layer, hierarchy, net and inspector panels; the generated View options panel; the *Passives* section; the *Technology* window (imported when first opened); both are built with `src/kit/` |
+| `hidden-guide.js` | The card over an empty picture: unknown layers, no shapes |
 | `load-task.js` | The row in the task area for the layout being opened or reloaded: stages of the exporter, the importer, the reader and the scene builder |
 | `load-ui.js`, `loader.js`, `examples.js`, `find.js` | Load dialog and library sessions; loading pipeline; examples and key help; find box |
 | `reload-state.js`, `reload.js` | Reload when the file changes: its rules (a leaf, node-testable); looking, reading, keeping the view |

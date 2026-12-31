@@ -27,16 +27,44 @@ export function unusedNote(kit, view) {
 
 // ---- completeness ---------------------------------------------------------------------------------------------
 /** One button per plugin; an opened one lists what its results rest on and leads to the missing values. */
-export function createCompleteness(kit, { go, importProfile }) {
+export function createCompleteness(kit, { go, importProfile, draw }) {
   const element = el('div', 'tech-complete');
   const bar = el('div', 'tech-complete-bar');
   const heights = el('p', 'tech-heights');
   const list = el('div', 'tech-complete-list');
   list.id = 'techCompleteList';
-  element.append(heights, bar, list);
+  const undrawn = el('p', 'tech-heights tech-undrawn', el('span', '', 'The 3D view shows the layers at other heights than these.'));
+  undrawn.append(kit.button('Draw at these heights', { title: 'Draws the layout again; the analysis uses these values already', onClick: () => draw() }));
+  undrawn.hidden = true;
+  const names = el('form', 'tech-names');
+  names.hidden = true;
+  element.append(heights, undrawn, names, bar, list);
+
+  // Which layer of the layout is which layer of the file.
+  function askNames({ name: fileName, pairs, drawn: layers, done }) {
+    const open = Object.keys(pairs).filter((item) => !pairs[item]);
+    const grid = el('div', 'tech-names-grid');
+    const selects = Object.keys(pairs).map((item) => {
+      const select = el('select'); select.setAttribute('aria-label', `${item} of the file is`);
+      select.append(new Option('not in this layout', ''));
+      for (const layer of layers) if (!layer.sameAs) select.append(new Option(layer.name, layer.name.toUpperCase()));
+      select.value = pairs[item];
+      const line = el('label', pairs[item] ? '' : 'is-open', el('span', '', item)); line.append(select); grid.append(line);
+      return [item, select];
+    });
+    const close = () => { names.hidden = true; names.replaceChildren(); };
+    const buttons = el('div', 'tech-names-buttons');
+    const take = kit.button('Import', { primary: true }); take.type = 'submit';
+    buttons.append(take, kit.button('Cancel', { quiet: true, onClick: close }));
+    names.replaceChildren(el('p', '', `${fileName} names ${open.length === 1 ? 'one layer' : `${open.length} layers`} this layout does not have under that name. Say which layer is which.`), grid, buttons);
+    names.onsubmit = (event) => { event.preventDefault(); const chosen = Object.fromEntries(selects.map(([item, select]) => [item, select.value])); close(); done(chosen); };
+    names.hidden = false;
+    (selects.find(([, select]) => !select.value) || selects[0])[1].focus();
+  }
   let chosen = '';
   let drawn = '';
-  function update(plugins, table) {
+  function update(plugins, table, isDrawn = undrawn.hidden) {
+    undrawn.hidden = isDrawn;
     const metals = table.layers.filter((layer) => layer.role === 'metal' && !layer.sameAs);
     const guessed = metals.filter((layer) => layer.sources.thicknessUm === 'assumed').length;
     const signature = JSON.stringify([plugins, chosen, table.problems, guessed]);
@@ -46,8 +74,11 @@ export function createCompleteness(kit, { go, importProfile }) {
     const focused = bar.contains(document.activeElement) ? document.activeElement.dataset.plugin : null;
     heights.hidden = !guessed;
     heights.replaceChildren(el('strong', '', `${guessed === metals.length ? 'All' : `${guessed} of ${metals.length}`} metal thicknesses are placeholders. `),
-      el('span', '', 'Type the real ones below or import a layer profile. They change the analysis, not the heights drawn in 3D.'),
+      el('span', '', 'Type the real ones below or import a layer profile. The analysis uses them at once, the 3D view when you close this window.'),
       kit.button('Import profile…', { icon: 'folder', title: 'A layer profile or an exported technology file (JSON)', onClick: importProfile }));
+    const installed = new Set((globalThis.VL3D?.plugins.list() || []).filter((plugin) => plugin.enabled && !plugin.builtin).map((plugin) => plugin.id));
+    // What an absent plugin would need is of no interest; without any, all three are shown.
+    if (plugins.some((entry) => installed.has(entry.plugin.toLowerCase()))) plugins = plugins.filter((entry) => installed.has(entry.plugin.toLowerCase()));
     const incomplete = plugins.some((entry) => !entry.complete);
     bar.replaceChildren(el('span', 'tech-complete-title', incomplete ? 'Results rest on placeholders:' : 'All values are given:'), ...plugins.map((entry) => {
       const missing = entry.results.filter((item) => !item.complete);
@@ -84,14 +115,14 @@ export function createCompleteness(kit, { go, importProfile }) {
     }
     if (focused) bar.querySelector(`[data-plugin="${focused}"]`)?.focus();
   }
-  return { element, update };
+  return { element, update, askNames };
 }
 
 // ---- dielectrics and substrate -----------------------------------------------------------------------------------
 export function createDielectricsView(kit, tech, { commit }) {
   let root = null;
   let drawn = '';
-  const slabsNow = () => tech.get().dielectrics.map(({ name, zBottomUm, zTopUm, epsilonR }) => ({ name, zBottomUm, zTopUm, epsilonR }));
+  const slabsNow = () => tech.get().dielectrics.map(({ name, zBottomUm, zTopUm, epsilonR, assumed }) => ({ name, zBottomUm, zTopUm, epsilonR, ...(assumed ? { assumed } : {}) }));
   const store = (slabs, text) => commit(() => tech.set({ dielectrics: slabs }), text);
   // A slab that grows moves those above it.
   function resize(index, thickness) {
@@ -108,6 +139,7 @@ export function createDielectricsView(kit, tech, { commit }) {
     head.append(el('span', 'tech-stack-text', table.dielectrics.length ? 'From the top down. Capacitance rests on these.' : 'No dielectrics are given: the same constant counts everywhere below.'),
       kit.button(table.dielectrics.length ? 'One per layer and gap' : 'Make one per layer and gap', { title: 'Begin again from the layers, with the constant used elsewhere: one dielectric beside each wire, one in each gap', onClick: () => store(tech.suggestDielectrics(), 'One dielectric beside each wire and one in each gap') }),
       kit.button('Add on top', { onClick: () => { const slabs = slabsNow(); const from = slabs.at(-1)?.zTopUm ?? table.substrate.zTopUm; store([...slabs, { name: `Dielectric ${slabs.length + 1}`, zBottomUm: from, zTopUm: from + 1, epsilonR: table.defaultEpsilonR }], 'Dielectric added on top'); } }));
+    if (table.dielectrics.some((slab) => slab.assumed)) head.append(kit.button('Confirm constants', { title: 'The constants marked as default are right: take them as yours', onClick: () => store(slabsNow().map(({ assumed, ...slab }) => slab), 'Dielectric constants confirmed') }));
     if (user) head.append(kit.button('Undo all', { quiet: true, title: 'Back to the dielectrics of the profile, or none', onClick: () => commit(() => tech.set({ dielectrics: null }), 'Dielectrics back to the profile') }));
     const grid = el('div', 'tech-slabs');
     grid.setAttribute('role', 'table');
@@ -126,8 +158,8 @@ export function createDielectricsView(kit, tech, { commit }) {
       cell(name);
       cell(`${rounded(slab.zBottomUm)} – ${rounded(slab.zTopUm)}`);
       kit.numberInput(cell(''), { value: rounded(slab.zTopUm - slab.zBottomUm), unit: 'µm', label: `Thickness of ${title}`, step: 0.1, validate: above, onChange: (value) => resize(index, value) });
-      kit.numberInput(cell(''), { value: slab.epsilonR, label: `Dielectric constant of ${title}`, step: 0.1, validate: above, onChange: (value) => { const slabs = slabsNow(); slabs[index].epsilonR = value; store(slabs, `${title}: εr set to ${value}`); } });
-      cell(origin(kit, table.dielectricsSource));
+      kit.numberInput(cell(''), { value: slab.epsilonR, label: `Dielectric constant of ${title}`, step: 0.1, validate: above, retype: () => slab.assumed === true, onChange: (value) => { const slabs = slabsNow(); slabs[index].epsilonR = value; delete slabs[index].assumed; store(slabs, `${title}: εr set to ${value}`); } });
+      cell(origin(kit, slab.assumed ? 'default' : table.dielectricsSource));
       cell(kit.button('Remove', { icon: 'close', iconOnly: true, quiet: true, title: `Remove ${title}`, onClick: () => { const slabs = slabsNow(); slabs.splice(index, 1); store(slabs, `${title} removed`); } }));
       grid.append(row);
     });

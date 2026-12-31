@@ -26,6 +26,7 @@ import { loadLocalFile, loadSelectedCell } from './loader.js';
 import { openKeyHelp } from './examples.js';
 import { applyPaletteSelection, applyTheme } from './appearance.js';
 import { keyHandlers, on } from './option-registry.js';
+import { selectionFocusBBox } from './screen-overlays.js';
 
 // The viewer module graph loads after the page (fallback.js imports it), so a file can be chosen in
 // #fileInput before bindEvents() listens: such a file is loaded once start-up has finished.
@@ -58,6 +59,8 @@ export function bindEvents() {
   });
   canvas.addEventListener('pointerleave', () => { canvas.title = ''; canvas.style.cursor = ''; hideHoverTip(); });
   canvas.addEventListener('pointerdown', hideHoverTip);
+  // A click into the picture leaves the text box: the keys belong to the view again.
+  canvas.addEventListener('pointerdown', () => { if (document.activeElement?.matches?.('input, textarea, select')) document.activeElement.blur(); });
   canvas.addEventListener('wheel', hideHoverTip, { passive: true });
   traceMode?.addEventListener('change', () => {
     cancelPhysicalTrace(true);
@@ -255,6 +258,7 @@ export function bindEvents() {
       traceNet(S.selectedRenderRecord.netKey, false, S.selectedRenderRecord);
     }
     else if (action === 'fit-nets') focusLayoutBBox(mergeBBoxes(selectedNetShapes()), { animate: true });
+    else if (action === 'trace-net') { const shape = selectedNetShapes().find((entry) => Number.isInteger(entry.shapeIndex)); if (shape) traceFromShape(shape.shapeIndex, `net ${shape.net || shape.netKey || ''}`); }
     else if (action === 'isolate-module') toggleIsolation('only');
     else if (action === 'hide-module') toggleIsolation('hide');
     else if (action === 'trace-shape') { const shape = S.selectedRenderRecord?.shape || S.selectedRenderRecord?.source; if (Number.isInteger(shape?.shapeIndex)) traceFromShape(shape.shapeIndex); }
@@ -297,7 +301,7 @@ export function bindEvents() {
     if (event.code === 'Digit1') setViewPreset('iso');
     else if (event.code === 'Digit2') setViewPreset('top');
     else if (event.code === 'Digit3') setViewPreset('side');
-    else if (event.code === 'KeyF') fitCamera(true);
+    else if (event.code === 'KeyF') { const selected = event.shiftKey ? selectionFocusBBox() : null; if (selected) focusLayoutBBox(selected, { pinLayer: S.selectedRenderRecord?.kind === 'pin' ? S.selectedRenderRecord.layer : null, animate: true }); else fitCamera(true); }
     else if (event.code === 'KeyX') panAlongAxis('x', event.shiftKey ? -1 : 1, event.altKey);
     else if (event.code === 'KeyY') panAlongAxis('y', event.shiftKey ? -1 : 1, event.altKey);
     else if (event.code === 'KeyZ') panAlongAxis('z', event.shiftKey ? -1 : 1, event.altKey);

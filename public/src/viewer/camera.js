@@ -41,15 +41,19 @@ export function restorePreviousView() {
 let flightsOn = true;
 export function setCameraFlights(enabled) { flightsOn = enabled; }
 
+/** How far above its layer the marker of a pin floats, in world units. */
+export const pinMarkerGap = () => Math.max(verticalUnit() * 0.06, 0.03);
+
 // `animate`: false = jump, true = fly if the viewer does, 'always' = fly.
 export function focusLayoutBBox(bbox, options = {}) {
   if (!bbox || !S.currentBounds) return;
   cancelCameraFlight();
   if (options.remember !== false) rememberView();
   const center = boxCenter(bbox), size = boxSize(bbox);
-  const localHeight = options.pinLayer ? layerVisualHeight(options.pinLayer) : stackHeight();
-  const radius = Math.max(Math.hypot(size.x, size.y, localHeight) / 2, S.currentBounds.radius * (options.pinLayer ? 0.07 : 0.001), 0.001);
-  const targetY = Number.isFinite(options.targetY) ? options.targetY : options.pinLayer ? layerBaseY(options.pinLayer) + localHeight * 0.5 : stackHeight() * 0.5;
+  // A pin is looked at where its marker is, on top of its layer: how thick the layer is drawn does not matter.
+  const radius = options.pinLayer ? Math.max(Math.hypot(size.x, size.y) / 2, pinMarkerGap() * 1.6, S.currentBounds.radius * 0.07, 0.001)
+    : Math.max(Math.hypot(size.x, size.y, stackHeight()) / 2, S.currentBounds.radius * 0.001, 0.001);
+  const targetY = Number.isFinite(options.targetY) ? options.targetY : options.pinLayer ? layerBaseY(options.pinLayer) + layerVisualHeight(options.pinLayer) + pinMarkerGap() / 2 : stackHeight() * 0.5;
   const target = new THREE.Vector3(worldX(center.x), targetY, worldZ(center.y));
   const halfVertical = THREE.MathUtils.degToRad(camera.fov / 2);
   const halfHorizontal = Math.atan(Math.tan(halfVertical) * Math.max(camera.aspect, 0.01));

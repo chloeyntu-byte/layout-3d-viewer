@@ -391,7 +391,7 @@ function dielectricList(value) {
     const [bottom, top, epsilonR] = [finite(entry?.zBottomUm), finite(entry?.zTopUm), positive(entry?.epsilonR)];
     if (bottom == null || top == null || !(top > bottom)) throw techError(`dielectrics[${k}]`, 'needs zBottomUm below zTopUm');
     if (epsilonR == null) throw techError(`dielectrics[${k}].epsilonR`, 'must be a positive number');
-    return { ...(entry.name ? { name: String(entry.name) } : {}), zBottomUm: bottom, zTopUm: top, epsilonR };
+    return { ...(entry.name ? { name: String(entry.name) } : {}), zBottomUm: bottom, zTopUm: top, epsilonR, ...(entry.assumed === true ? { assumed: true } : {}) };
   }).sort((a, b) => a.zBottomUm - b.zBottomUm);
   for (let k = 1; k < slabs.length; k += 1) if (slabs[k].zBottomUm < slabs[k - 1].zTopUm - 1e-6) throw techError(`dielectrics[${k}]`, `overlaps the one below it at ${slabs[k].zBottomUm} um`);
   return slabs;
@@ -520,6 +520,68 @@ function editsFromProfile(profile, drawn = []) {
   };
   if (!Object.values(layers).some((entry) => Object.keys(entry).some((key) => key !== 'role')) && !Object.keys(more).length) throw techError('layers', 'this layer profile has no electrical data and only approximate thicknesses');
   return mergeEdits({}, { layers, ...more });
+}
+
+// ---- layers under another name ---------------------------------------------------------------------------------
+// Two files may write the same layer as M6, MET6 and METAL6, or a via as VIA5 and VIA56.
+function plainName(name) {
+  const text = upper(name).replace(/[\s_-]+/g, '');
+  const metal = text.match(/^(?:METAL|MET|ME|M)(\d{1,2})$/);
+  if (metal) return `metal ${Number(metal[1])}`;
+  const pair = text.match(/^(?:VIA|V)(\d)(\d)$/); const via = text.match(/^(?:VIA|V)(\d{1,2})$/);
+  if (pair && Number(pair[2]) === Number(pair[1]) + 1) return `via ${Number(pair[1])}`;
+  if (via) return `via ${Number(via[1])}`;
+  if (/^(CONT|CONTACT|CO|CT|CA)$/.test(text)) return 'contact';
+  if (/^(POLY|POLY1|PO|PO1|GT|GATE|PC)$/.test(text)) return 'poly';
+  return '';
+}
+
+/**
+ * Where the layers of imported edits are in this layout: { NAME: 'LAYER' | '' }, only for those it does not have under
+ * their own name. `drawn`: names of the layout.
+ */
+export function matchNames(edits, drawn) {
+  const here = new Map(drawn.map((name) => [upper(name), name]));
+  const names = Object.keys(edits.layers || {});
+  const taken = new Set(names.filter((name) => here.has(name)));
+  const byPlain = new Map();
+  for (const name of here.keys()) { const plain = plainName(name); if (plain) byPlain.set(plain, byPlain.has(plain) ? null : name); }
+  const result = {};
+  for (const name of names) {
+    if (here.has(name)) continue;
+    const found = byPlain.get(plainName(name));
+    result[name] = found && !taken.has(found) ? found : '';
+    if (result[name]) taken.add(found);
+  }
+  return result;
+}
+
+/**
+ * Is there something to ask about which layer is which? Only when a layer of the layout could be one of those left over in
+ * the file: a process file names many layers that one layout does not have.
+ */
+export function namesAreOpen(edits, pairs, layers) {
+  const open = Object.keys(pairs).filter((name) => !pairs[name]);
+  const used = new Set([...Object.keys(edits.layers || {}), ...Object.values(pairs)].map(upper));
+  const kindOf = (name) => plainName(name).split(' ')[0]; // '' where the name says nothing
+  return layers.some((layer) => !layer.sameAs && !used.has(upper(layer.name)) && !['active', 'marker', 'ignore'].includes(layer.role)
+    && open.some((name) => !['metal', 'via', 'contact', 'poly'].includes(layer.role) || ['', layer.role].includes(kindOf(name))));
+}
+
+/** The edits with other layer names, also where one layer names another; '' leaves a layer out. */
+export function renameLayers(edits, names) {
+  if (!edits.layers) return edits;
+  const to = (name) => (Object.hasOwn(names, upper(name)) ? upper(names[upper(name)]) : upper(name));
+  const layers = {};
+  for (const [name, entry] of Object.entries(edits.layers)) {
+    const target = to(name);
+    if (!target) continue;
+    const copy = { ...entry };
+    for (const key of NAME_FIELDS) if (copy[key]) { copy[key] = to(copy[key]); if (!copy[key]) delete copy[key]; }
+    if (copy.sameAs === target) delete copy.sameAs;
+    layers[target] = copy;
+  }
+  return { ...edits, layers };
 }
 
 /** Edits of an imported file without those that say what the layout says already: they would only look like the user's. */

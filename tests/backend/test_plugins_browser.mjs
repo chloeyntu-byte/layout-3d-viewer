@@ -69,7 +69,12 @@ try {
   });
   // A backend that did not start is told in the task area until somebody has read it.
   const dismissTasks = async () => { for (const button of await page.locator('.vl3d-task[data-state="failed"] .vl3d-task-close').all()) await button.click(); await page.waitForFunction(() => !document.querySelector('.vl3d-task')); };
-  const canvas = async () => { await dismissTasks(); await idle(); return page.locator('#scene').screenshot(); };
+  // Without the line about what has ended: it leaves by the clock.
+  const canvas = async () => {
+    await dismissTasks(); await idle();
+    const style = await page.addStyleTag({ content: '.vl3d-tasks { visibility: hidden; }' });
+    try { return await page.locator('#scene').screenshot(); } finally { await style.evaluate((node) => node.remove()); }
+  };
   const activate = (id) => page.evaluate((mode) => window.VL3D.modes.activate(mode), id);
 
   // ---- before any mode: declarations only -----------------------------------------------------------------
@@ -93,7 +98,7 @@ try {
   assert.match(await row('net-table').textContent(), /Net table example.*1\.0\.0.*Nets by size.*Starts on first use.*Service example-service, shared with Field points example/s);
   await row('broken-backend').locator('[data-action="restart"]').click();
   await row('broken-backend').locator('.vl3d-plugin-error pre').waitFor();
-  assert.match(await row('broken-backend').textContent(), /Failed.*exited during startup \(code 1\).*No module named example/s);
+  assert.match(await row('broken-backend').textContent(), /Failed.*has no Python package example\. Install the plugin for this Python.*No module named example/s);
   await row('net-table').locator('[data-action="restart"]').click();
   await page.waitForFunction(() => ['net-table', 'field-points'].every((id) => window.VL3D.plugins.list().find((entry) => entry.id === id).backend.state === 'ready'));
   assert.match(await row('field-points').textContent(), /Running/, 'both plugins show the state of the service they share');

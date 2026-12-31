@@ -5,7 +5,7 @@ import { S, app } from './state.js';
 import { loadPhases, viewHistory } from './state.js';
 import { byId, cellSearch, cellSelect, findInput, hierarchyDepthInput, libraryLabel, loadLibraryBtn } from './dom.js';
 import { codedError, computeBounds, errorDetails, responseError } from './util.js';
-import { completeRoutingStack, computeLayerMeta, connectorSpan, defaultLayerVisibility, normalizedLayerName, rebuildLayerMeta } from './layers.js';
+import { drawnStack, computeLayerMeta, connectorSpan, defaultLayerVisibility, normalizedLayerName, rebuildLayerMeta } from './layers.js';
 import { controls } from './controls.js';
 import { beginFastMode } from './motion.js';
 import { updateFade, updateMaterialState } from './colors.js';
@@ -337,7 +337,7 @@ export async function activateLayout(rawData, sourceName, generation, startedAt,
       shapes = new Array(rawData.shapes.length);
       if (!(await runBuildSliced(copyInputRecords(rawData.shapes, shapes, delta, S.currentData?.shapes), generation, sliceSteps('index', 0, 0.2)))) return false;
     }
-    const normalized = completeRoutingStack({
+    const normalized = drawnStack({
       ...rawData,
       shapes,
       instances: delta?.same.includes('instances') ? S.currentData.instances

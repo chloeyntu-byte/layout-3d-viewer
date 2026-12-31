@@ -2,11 +2,11 @@
 import { traceScopedNets } from '../model.js';
 import { searchEntries } from '../search-index.js';
 import { attachViewer } from '../extension-host.js'; // extension-host hook: Extension API host (window.VL3D)
-import { S } from './state.js';
+import { S, app } from './state.js';
 import { byId, canvas, routingToggle, themeSelect, viewport, zScale } from './dom.js';
 import { currentTheme } from './theme.js';
 import { camera, connectorRoot, routingRoot, scene, surfaceTintColor } from './scene-graph.js';
-import { connectorSpan, isAuxiliaryLayer, layerBaseY, layerIsConnector, layerSemantic, layerVisualHeight, metalNumber, normalizedLayerName, verticalUnit, worldX, worldZ } from './layers.js';
+import { computeLayerMeta, connectorSpan, isAuxiliaryLayer, layerBaseY, layerIsConnector, layerSemantic, layerVisualHeight, metalNumber, normalizedLayerName, verticalUnit, worldX, worldZ } from './layers.js';
 import { controls } from './controls.js';
 import { sectionState } from './shader-state.js';
 import { setFocusShapes, setShapeTransparency, updateAllColors } from './colors.js';
@@ -30,6 +30,9 @@ import { sectionReading } from './options/section-ruler.js';
 S.extensionHooks = attachViewer({
   scene, camera, controls, canvas, viewport,
   data: () => S.currentData,
+  fileStack: () => S.currentData?.fileStack || null,
+  layerMetaOf: (layers) => computeLayerMeta(layers).meta,
+  redrawLayers: () => app.redrawLayers?.(),
   labelsChanged: () => { S.screenOverlayDirty = true; },
   electricalData: () => S.currentElectricalData,
   index: () => S.currentIndex,

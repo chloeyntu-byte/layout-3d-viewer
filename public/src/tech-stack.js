@@ -85,6 +85,7 @@ export function heightsAlong(pairs) {
 }
 
 /** One slab beside every wire and one in every gap, from the substrate to the top of the stack: a start for a technology without any. */
+// `assumed`: nobody has said that the constant is right.
 export function slabsFromLayers(layers, { floor = 0, epsilonR = DEFAULT_EPSILON_R } = {}) {
   const wires = layers.filter((layer) => isWireRole(layer.role) && !layer.sameAs && layer.zTopUm > layer.zBottomUm).sort((a, b) => a.zBottomUm - b.zBottomUm);
   const slabs = [];
@@ -92,8 +93,8 @@ export function slabsFromLayers(layers, { floor = 0, epsilonR = DEFAULT_EPSILON_
   let last = '';
   for (const wire of wires) {
     if (wire.zTopUm <= from + EPS) continue;
-    if (wire.zBottomUm > from + EPS) slabs.push({ name: last ? `${last} to ${wire.name}` : `Below ${wire.name}`, zBottomUm: from, zTopUm: wire.zBottomUm, epsilonR });
-    slabs.push({ name: `Beside ${wire.name}`, zBottomUm: Math.max(from, wire.zBottomUm), zTopUm: wire.zTopUm, epsilonR });
+    if (wire.zBottomUm > from + EPS) slabs.push({ name: last ? `${last} to ${wire.name}` : `Below ${wire.name}`, zBottomUm: from, zTopUm: wire.zBottomUm, epsilonR, assumed: true });
+    slabs.push({ name: `Beside ${wire.name}`, zBottomUm: Math.max(from, wire.zBottomUm), zTopUm: wire.zTopUm, epsilonR, assumed: true });
     from = wire.zTopUm; last = wire.name;
   }
   return slabs;
@@ -122,7 +123,8 @@ export function completeness(table) {
   const single = (what, view, is) => ({ what, view, layers: is ? [] : [''], total: 1, given: is ? 1 : 0 });
   const needs = [
     ['RCprobe', 'R', [check('Sheet resistance', 'metal', wires, resistance), check('Resistance per cut', 'cut', cuts, (layer) => given(layer, 'resistancePerCutOhm')), check('Connected layers', 'cut', cuts, connected)]],
-    ['RCprobe', 'C', [check('Thickness and height', 'metal', wires, placed), single('Dielectric constants', 'dielectric', table.dielectricsSource !== 'none' || table.epsilonSources.defaultEpsilonR === 'user')]],
+    ['RCprobe', 'C', [check('Thickness and height', 'metal', wires, placed), table.dielectricsSource === 'none' ? single('Dielectric constants', 'dielectric', table.epsilonSources.defaultEpsilonR === 'user')
+      : { what: 'Dielectric constants', view: 'dielectric', layers: table.dielectrics.filter((slab) => slab.assumed).map((slab) => slab.name || ''), total: table.dielectrics.length, given: table.dielectrics.filter((slab) => !slab.assumed).length }]],
     ['EMprobe', 'Skin effect', [check('Thickness', 'metal', thick, (layer) => given(layer, 'thicknessUm')), check('Conductivity', 'metal', thick, resistance)]],
     ['EMprobe', 'Magnetic field', [check('Height', 'metal', thick, placed)]],
     ['Iprobe', 'Current split', [check('Sheet resistance', 'metal', wires, resistance), check('Resistance per cut', 'cut', cuts, (layer) => given(layer, 'resistancePerCutOhm'))]],
@@ -132,7 +134,7 @@ export function completeness(table) {
   const plugins = new Map();
   for (const [plugin, result, checks] of needs) {
     if (!plugins.has(plugin)) plugins.set(plugin, { plugin, results: [] });
-    const real = checks.filter((item) => item.total > 0);
+    const real = wires.length ? checks.filter((item) => item.total > 0) : [single('Known conductors', 'layers', false)];
     plugins.get(plugin).results.push({ result, checks: real, complete: real.length > 0 && real.every((item) => !item.layers.length) });
   }
   return [...plugins.values()].map((entry) => ({ ...entry, complete: entry.results.every((item) => item.complete) }));
@@ -151,4 +153,40 @@ export function stackProblems(layers) {
     if (isCutRole(layer.role) && !layer.sameAs && layer.sources.role === 'user' && !connected(layer)) problems.push({ layer: layer.name, message: `${layer.name}: choose the two layers it connects` });
   }
   return problems;
+}
+
+// ---- the drawing ---------------------------------------------------------------------------------------------
+const textOf = (list) => JSON.stringify(list.map((entry) => JSON.stringify(entry)).sort()); // whatever order the layers are in
+const near = (a, b) => Math.abs(Number(a) - Number(b)) < 1e-6;
+/**
+ * The layers of the layout file as the user described them: roles, connections and heights. `rows`: table.layers; `before`:
+ * the stack of the file (name, zBottomUm, zTopUm). -> { layers, structure, heights } with texts that tell whether something
+ * else would have to be drawn, or null when nothing differs from the file.
+ */
+export function describedLayers(fileLayers, rows, before) {
+  const byName = new Map(rows.map((row) => [upper(row.name), row]));
+  const was = new Map(before.map((layer) => [upper(layer.name), layer]));
+  const structure = []; const heights = [];
+  const layers = fileLayers.map((layer) => {
+    const name = upper(layer.name); const row = byName.get(name); const old = was.get(name);
+    if (!row || !old) return layer;
+    const roled = row.sources.role === 'user' || Boolean(row.sameAs);
+    const linked = ['lowerLayer', 'upperLayer'].some((key) => row.sources[key] === 'user');
+    const placed = STACKED.includes(row.role) && Number.isFinite(row.zBottomUm) && row.zTopUm > row.zBottomUm;
+    const moved = placed && (!near(row.zBottomUm, old.zBottomUm) || !near(row.zTopUm, old.zTopUm));
+    if (!roled && !linked && !moved) return layer;
+    const wired = placed && row.role !== 'active';
+    if (roled) structure.push([name, row.role]);
+    if (linked) structure.push([name, row.lowerLayer, row.upperLayer]);
+    if (moved) heights.push([name, row.zBottomUm, row.zTopUm]);
+    const kind = row.role === 'ignore' ? 'marker' : row.role;
+    return {
+      ...layer,
+      ...(roled ? { kind, semantic: kind, routing: wired, defaultVisible: wired, stackSource: 'user' } : {}),
+      ...(linked ? { lowerLayer: row.lowerLayer, upperLayer: row.upperLayer, lowerLayers: undefined, upperLayers: undefined } : {}),
+      ...(placed && (roled || moved) ? { zBottomUm: row.zBottomUm, zTopUm: row.zTopUm, thicknessUm: row.zTopUm - row.zBottomUm, thickness: row.zTopUm - row.zBottomUm,
+        stackIndex: rows.filter((other) => other.zBottomUm < row.zBottomUm).length, approximate: row.sources.thicknessUm === 'assumed' || row.sources.zBottomUm === 'assumed', thicknessSource: 'user' } : {}),
+    };
+  });
+  return structure.length || heights.length ? { layers, structure: textOf(structure), heights: textOf(heights) } : null;
 }

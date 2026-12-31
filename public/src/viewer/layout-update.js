@@ -7,7 +7,7 @@ import { stackChanged } from '../layout-delta.js';
 import { S, app, loadPhases } from './state.js';
 import { byId, highlightSelect } from './dom.js';
 import { computeBounds } from './util.js';
-import { completeRoutingStack, normalizedLayerName, rebuildLayerMeta } from './layers.js';
+import { drawnStack, normalizedLayerName, rebuildLayerMeta } from './layers.js';
 import { selectionFilterActive, updateAllColors, updateMaterialState } from './colors.js';
 import { rebuildGridAndAxes } from './scene-build.js';
 import { patchScene } from './scene-patch.js';
@@ -44,7 +44,7 @@ function takenOver(rawData, delta) {
   const shapes = new Array(rawData.shapes.length);
   for (let old = 0; old < idMap.length; old += 1) if (idMap[old] >= 0) shapes[idMap[old]] = shown.shapes[old];
   for (const index of added) shapes[index] = { ...rawData.shapes[index] };
-  return completeRoutingStack({
+  return drawnStack({
     ...rawData, shapes,
     instances: same.includes('instances') ? shown.instances : (rawData.instances || []).map((instance) => ({ ...instance })),
   });

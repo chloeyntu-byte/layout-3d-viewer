@@ -66,20 +66,21 @@ function moduleLabelCandidates() {
     if (span > largest) continue;
     const center = projectToViewport(new THREE.Vector3(worldX(entry.cx), height, worldZ(entry.cy)));
     if (center.x < -40 || center.y < -20 || center.x > S.viewportWidth + 40 || center.y > S.viewportHeight + 20) continue;
-    result.push({ x: center.x, y: center.y, width: estimateTextWidth(entry.text, 11) + 4, height: 15, priority: span / (entry.instance.depth || 1), text: entry.text, detail: entry.instance.master?.cell || '', path: entry.instance.hierPath });
+    result.push({ x: center.x, y: center.y, width: estimateTextWidth(entry.text, 11) + 4, height: 15, priority: span / (entry.instance.depth || 1) + (S.selectedHierarchyPaths.has(entry.instance.hierPath) ? 1e6 : 0), text: entry.text, detail: entry.instance.master?.cell || '', path: entry.instance.hierPath });
   }
   return result;
 }
 
 function textLabelCandidates() {
   if (!S.showTextLabels) return [];
+  const chosen = new Set([...S.selectedNetKeys].slice(0, 256).map((key) => netRowByKey(key)?.net).filter(Boolean)); // what is selected comes first
   const list = [];
   for (const label of layoutLabels()) {
     if (label.layer && S.layerVisibility.get(normalizedLayerName(label.layer)) === false) continue;
     const point = projectToViewport(labelWorldPosition(label));
     if (point.behind || point.x < -20 || point.y < -20 || point.x > S.viewportWidth + 20 || point.y > S.viewportHeight + 20) continue;
     const text = String(label.text);
-    list.push({ x: point.x, y: point.y, width: estimateTextWidth(text, 10.5), height: 14, priority: 1 + (label.hierPath ? 0 : 1), text, label });
+    list.push({ x: point.x, y: point.y, width: estimateTextWidth(text, 10.5), height: 14, priority: 1 + (label.hierPath ? 0 : 1) + (chosen.has(text) ? 10 : 0), text, label });
     if (list.length > 20000) break;
   }
   return list;
@@ -121,17 +122,18 @@ export function updateScreenOverlays(cameraMoved) {
   S.screenOverlayDirty = false;
   const viewportSize = { width: S.viewportWidth, height: S.viewportHeight };
   // Pin names of the selected nets first (leader lines), then text labels, then module names.
+  const theirs = S.extensionHooks.labelBoxes(); // of plugins: they lie on top, the names keep clear of them
   const pinCandidates = netPinLabelCandidates();
-  const pinPlaced = placeLabels(pinCandidates, viewportSize, { offsets: [18, 34, 50, 66], maxCount: 30 });
-  const occupied = pinPlaced.map((item) => ({ ...pinCandidates[item.index], x: item.left + pinCandidates[item.index].width / 2, y: item.top + 15 + item.offset, priority: 1e9 }));
+  const wide = (item, candidate) => candidate.width + (item.count > 1 ? estimateTextWidth(` × ${item.count}`, 11) : 0);
+  const pinPlaced = placeLabels(pinCandidates, viewportSize, { offsets: [18, 34, 50, 66], maxCount: 30, sameApart: 120, boxes: theirs });
+  const occupied = pinPlaced.map((item) => ({ ...pinCandidates[item.index], width: wide(item, pinCandidates[item.index]), x: item.left + wide(item, pinCandidates[item.index]) / 2, y: item.top + 15 + item.offset, priority: 1e9 }));
   const textCandidates = textLabelCandidates();
-  const textPlaced = placeLabels([...occupied, ...textCandidates], viewportSize, { offsets: [10, 24], maxCount: occupied.length + 40 })
+  const textPlaced = placeLabels([...occupied, ...textCandidates], viewportSize, { offsets: [10, 24], maxCount: occupied.length + 40, sameApart: 120, boxes: theirs })
     .filter((item) => item.index >= occupied.length).map((item) => ({ ...item, index: item.index - occupied.length }));
-  const theirs = S.extensionHooks.labelBoxes(); // of plugins: they lie on top
   const moduleCandidates = besideBoxes(moduleLabelCandidates(), theirs);
   const sideCandidates = app.layerSideLabelCandidates();
   const sidePlaced = placeLabels(sideCandidates, viewportSize, { center: true, maxCount: 24 });
-  const blockers = [...occupied, ...textPlaced.map((item) => ({ ...textCandidates[item.index], priority: 1e9 })),
+  const blockers = [...occupied, ...textPlaced.map((item) => ({ ...textCandidates[item.index], width: wide(item, textCandidates[item.index]), priority: 1e9 })),
     ...sidePlaced.map((item) => ({ ...sideCandidates[item.index], priority: 1e9 })),
     ...theirs.map((box) => ({ x: (box.left + box.right) / 2, y: (box.top + box.bottom) / 2, width: box.right - box.left, height: box.bottom - box.top, priority: 1e9 }))];
   const modulePlaced = placeLabels([...blockers, ...moduleCandidates], viewportSize, { center: true, maxCount: blockers.length + getOption('moduleLabels') })
@@ -147,11 +149,11 @@ export function updateScreenOverlays(cameraMoved) {
     element.dataset.kind = item.kind;
     element.style.transform = `translate(${Math.round(item.left)}px, ${Math.round(item.top)}px)`;
     element.style.setProperty('--leader', `${item.kind === 'module' ? 0 : item.offset}px`);
-    const text = item.candidate.text;
+    const text = item.count > 1 ? `${item.candidate.text} × ${item.count}` : item.candidate.text;
     if (element.dataset.text !== text) {
       element.dataset.text = text;
       element.textContent = text;
-      element.title = item.kind === 'module' ? `${item.candidate.path} · ${item.candidate.detail}` : item.kind === 'pin' ? `${item.candidate.pin.hierPath}::${text}`
+      element.title = item.kind === 'module' ? `${item.candidate.path} · ${item.candidate.detail}` : item.kind === 'pin' ? `${item.candidate.pin.hierPath}::${item.candidate.text}`
         : item.kind === 'layer' ? text : `${text} · ${item.candidate.label.layer || ''}`;
     }
   });

@@ -34,7 +34,7 @@ const EVENT_TYPES = new Set([
   'plugins:changed', // engine-platform
   'layout:reloaded', // [engine-render]
   'passives:changed', 'tech:changed', // engine-services
-  'tasks:changed',
+  'tasks:changed', 'tech:closed',
 ]);
 // Overlays draw after the layout (three.js sorts by the nearest Group's renderOrder first), so
 // transparent extension materials with depthTest:true / depthWrite:false are occluded by metal.
@@ -371,10 +371,13 @@ function approximateLayer(layer, technology) {
     || (Array.isArray(technology?.approximateLayers) && technology.approximateLayers.some((entry) => String(entry?.name ?? entry).toUpperCase() === layer.name));
 }
 
-function stackLayers() {
-  const data = viewData();
-  if (!data || !bridge) return [];
-  const meta = bridge.layerMeta();
+// The layers as they are drawn, or as the layout file has them (the technology table is made from these).
+const stackLayers = () => (viewData() && bridge ? stackOf(viewData(), bridge.layerMeta()) : []);
+function fileLayers() {
+  const file = bridge?.fileStack?.();
+  return file ? stackOf({ layers: file.layers, technology: file.technology }, bridge.layerMetaOf(file.layers)) : stackLayers();
+}
+function stackOf(data, meta) {
   return (data.layers || []).map((layer) => {
     const resolved = meta.get(layer.name) || layer;
     const base = Number(resolved.base ?? 0);
@@ -1138,7 +1141,9 @@ function setLegend(owner, name, spec) {
   element.textContent = '';
   const title = document.createElement('div');
   title.className = 'vl3d-ext-legend-title';
-  title.textContent = `${spec.title || name}${unit}`;
+  title.textContent = String(spec.title || name);
+  if (spec.unit) { const words = document.createElement('span'); words.className = 'vl3d-ext-legend-unit'; words.textContent = ` (${spec.unit})`; title.append(words); }
+  title.title = title.textContent;
   const bar = document.createElement('div');
   bar.className = 'vl3d-ext-legend-bar';
   bar.style.background = map.css();
@@ -1379,30 +1384,37 @@ const lookedAt = new Set();
 function noteBackend(owner, request) {
   const service = pluginEntries.find((entry) => entry.id === owner)?.backend?.service || owner;
   if (!serverReachable || readyServices.has(service) || lookedAt.has(service)) return request;
-  let settled = false;
-  request.then(() => { settled = true; }, () => { settled = true; });
   const title = `Starting the backend of ${extensions.get(owner)?.descriptor.name || owner}`;
-  const look = async (task) => {
+  // A plugin that shows a row of its own for this wait gets the words there: one wait, one row.
+  const ownRow = () => tasks.records().find((entry) => entry.source === owner && entry.endedAt === null);
+  let task = null, noted = null, settled = false, timer = 0;
+  const finish = (how, message) => { clearTimeout(timer); lookedAt.delete(service); if (noted) tasks.note(noted, ''); if (task) task[how](message); };
+  // An answer is the news that it runs, without asking the server.
+  request.then((answer) => {
+    settled = true;
+    if (!lookedAt.has(service) || answer?.ok === false) return;
+    readyServices.add(service);
+    finish('done');
+  }, () => { settled = true; });
+  const look = async () => {
     let backend = null;
     try {
       const payload = await (await fetch(new URL('../../api/plugins', import.meta.url), { cache: 'no-store' })).json();
       backend = payload.extensions?.find((entry) => entry.id === owner)?.backend || null;
     } catch { /* the request itself will tell */ }
-    // A plugin that shows a row of its own for this wait gets the words there: one wait, one row.
-    const own = tasks.records().find((entry) => entry.source === owner && entry.endedAt === null);
-    if (own) { tasks.note(own.key, backend?.state === 'starting' ? 'Starting the backend' : ''); if (task) { tasks.remove(`viewer/backend:${service}`); task = null; } }
-    if (backend?.state === 'ready') { readyServices.add(service); task?.done(); }
-    else if (backend?.state === 'error') task?.fail(backend.detail || 'It did not start');
-    else if (settled) task?.cancelled();
+    if (readyServices.has(service)) return;
+    const starting = backend?.state === 'starting', own = ownRow();
+    if (own) { if (starting) { tasks.note(own.key, 'Starting the backend'); noted = own.key; } if (task) { tasks.remove(`viewer/backend:${service}`); task = null; } }
+    if (backend?.state === 'ready') { readyServices.add(service); finish('done'); }
+    else if (backend?.state === 'error') finish('fail', backend.detail || 'It did not start');
+    else if (settled) finish('cancelled');
     else {
-      if (backend?.state === 'starting' && !own) task ||= tasks.start({ id: `backend:${service}`, kind: `backend:${service}`, title });
-      setTimeout(look, 300, task);
-      return;
+      if (starting && !own) task ||= tasks.start({ id: `backend:${service}`, kind: `backend:${service}`, title });
+      timer = setTimeout(look, 300);
     }
-    lookedAt.delete(service);
   };
   lookedAt.add(service);
-  setTimeout(look, 150, null);
+  timer = setTimeout(look, 150);
   return request;
 }
 
@@ -1788,7 +1800,7 @@ function pluginList() {
   return [
     ...pluginEntries.map((entry) => ({
       id: entry.id, name: entry.name || entry.id, description: entry.description || '', version: entry.version || '', enabled: entry.enabled !== false, builtin: false,
-      modes: modesOf(entry.id, entry.modes), backend: entry.backend ? { ...entry.backend } : null, installed: entry.plugin === true, technology: entry.technology || [],
+      modes: modesOf(entry.id, entry.modes), backend: entry.backend ? { ...entry.backend } : null, installed: entry.plugin === true, technology: entry.technology || [], notes: entry.notes || [],
       hasSettings: entry.settings === true || settingsPages.has(entry.id), directory: entry.directory || '', source: entry.source || '', ...common(entry.id), ...(entry.incompatible ? { incompatible: entry.incompatible } : {}),
     })),
     ...builtinPlugins.map((entry) => ({
@@ -2224,7 +2236,7 @@ function maybeDeepLink() {
   const request = deepLinkRequest(location.search);
   if (!request) return;
   if (!modeEntries.has(request.id)) {
-    if (!request.moved) { showToast(`Unknown analysis mode in the URL: ${request.id}`, { kind: 'warn' }); return; }
+    if (!request.moved) { showToast(`The address asks for the analysis “${request.id}”, which no installed plugin has.`, { kind: 'warn', ms: 12000, action: { label: 'Manage plugins…', run: () => openPluginManager() } }); return; }
     const { title, plugin } = request.moved;
     const off = pluginEntries.some((entry) => (entry.enabled === false || entry.incompatible) && entry.modes?.some((mode) => mode.id === request.id));
     const why = pluginEntries.some((entry) => entry.enabled !== false && entry.incompatible && entry.modes?.some((mode) => mode.id === request.id)) ? 'needs a newer viewer' : 'is switched off';
@@ -2467,6 +2479,9 @@ const hooks = Object.freeze({
   pick: onPick,
   afterRender: onAfterRender,
   labelBoxes,
+  technologyDrawing: () => techService.drawing(),
+  // The layers of a layout about to be drawn, as the user has described them; null: as in the file.
+  describeLayers: (plain, layers, meta) => techService.describe(plain, layers, stackOf(plain, meta)),
   beforeRender: (isMoving) => {
     if (isMoving === moving) return;
     if (overlayGroups.size) onMotion(isMoving); else moving = isMoving;
@@ -2552,7 +2567,8 @@ const passivesService = createPassivesService({
 // Until plugins have moved to api.passives, services.get('passives') answers in the old shape.
 const legacyPassives = createLegacyPassives(passivesService.api, () => console.warn("[VL3D extensions] services.get('passives') is deprecated: use api.passives"));
 const techService = createTechService({
-  data: viewData, index: layoutIndex, layers: stackLayers, dielectrics: () => normalizedDielectrics(viewData()?.technology),
+  drawn: () => { const file = bridge?.fileStack?.(); return file ? { structure: file.structure, heights: file.heights } : null; }, redraw: () => bridge?.redrawLayers?.(),
+  data: viewData, index: layoutIndex, layers: fileLayers, dielectrics: () => normalizedDielectrics(viewData()?.technology),
   substrate: () => normalizedSubstrate(viewData()?.technology), storage: userStore.storage('tech'), emit,
   subscribe: (type, handler) => subscribe('', type, handler),
 });

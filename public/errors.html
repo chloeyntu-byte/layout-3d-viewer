@@ -11,7 +11,7 @@
 <body>
 <main id="top">
 <h1>VL3D Error Index</h1>
-<p class="tip">Use browser Find for <code>VL3D-E####</code> or <code>E####</code>. Direct links accept either anchor. Run <code>node tools/vl3d.mjs doctor --json</code> for machine-readable evidence.</p>
+<p class="tip">Use browser Find for <code>VL3D-E####</code> or <code>E####</code>. Direct links accept either anchor. Run <code>node tools/vl3d.mjs doctor --json</code> for machine-readable evidence. Codes of plugins (<code>RCP-</code>, <code>IPR-</code>, …) are explained by the plugin that shows them.</p>
 <nav>
 <a href="#category-1">VL3D-E1xxx Dependencies</a>
 <a href="#category-2">VL3D-E2xxx Configuration and libraries</a>
@@ -68,7 +68,7 @@
 <article id="VL3D-E2027"><span class="alias" id="E2027"></span><h3><code>VL3D-E2027</code> <small>(E2027)</small> - Passives list is invalid <a class="back" href="#top">^</a></h3><dl><dt>Severity</dt><dd>error</dd><dt>Cause</dt><dd>A passives JSON file (vl3d.passives.v1) has a missing, mistyped or unknown field; the error names the field path.</dd><dt>Fix</dt><dd>Correct the named field (see docs/EXTENSION_API.md, Passives) and import it again; the previous marks stay in effect.</dd></dl></article>
 </section>
 <section id="category-3"><h2>VL3D-E3xxx - OpenAccess</h2>
-<article id="VL3D-E3001"><span class="alias" id="E3001"></span><h3><code>VL3D-E3001</code> <small>(E3001)</small> - OA loading is disabled <a class="back" href="#top">^</a></h3><dl><dt>Severity</dt><dd>warning</dd><dt>Cause</dt><dd>The server was started without OA export enabled.</dd><dt>Fix</dt><dd>Restart with `vl3d start --enable-oa` after configuring Cadence safely.</dd></dl></article>
+<article id="VL3D-E3001"><span class="alias" id="E3001"></span><h3><code>VL3D-E3001</code> <small>(E3001)</small> - OA loading is disabled <a class="back" href="#top">^</a></h3><dl><dt>Severity</dt><dd>warning</dd><dt>Cause</dt><dd>The server was started without OA export enabled.</dd><dt>Fix</dt><dd>Start with `vl3d web --enable-oa`, or keep it on with `vl3d setup --enable-oa --write`.</dd></dl></article>
 <article id="VL3D-E3002"><span class="alias" id="E3002"></span><h3><code>VL3D-E3002</code> <small>(E3002)</small> - Cadence environment is unavailable <a class="back" href="#top">^</a></h3><dl><dt>Severity</dt><dd>error</dd><dt>Cause</dt><dd>OA loading was requested without a readable Cadence environment adapter.</dd><dt>Fix</dt><dd>Select the adapter in Advanced settings or set `VL3D_CADENCE_ENV`.</dd></dl></article>
 <article id="VL3D-E3003"><span class="alias" id="E3003"></span><h3><code>VL3D-E3003</code> <small>(E3003)</small> - Virtuoso export process failed to launch <a class="back" href="#top">^</a></h3><dl><dt>Severity</dt><dd>error</dd><dt>Cause</dt><dd>The sanitized OA export process could not execute Virtuoso.</dd><dt>Fix</dt><dd>Check the adapter, executable path, execute permissions, and supported OS libraries.</dd></dl></article>
 <article id="VL3D-E3004"><span class="alias" id="E3004"></span><h3><code>VL3D-E3004</code> <small>(E3004)</small> - OA database could not be opened <a class="back" href="#top">^</a></h3><dl><dt>Severity</dt><dd>error</dd><dt>Cause</dt><dd>Virtuoso/OpenAccess rejected the selected library, cell, or view.</dd><dt>Fix</dt><dd>Open the same view in Virtuoso, inspect its log, and verify library/technology attachment.</dd></dl></article>

@@ -99,6 +99,18 @@ try {
       } finally { await again.stop(); }
       await ended();
     }
+    // A layer profile the account cannot read is named, with who cannot read it.
+    if (asRoot) {
+      const profile = join(work, 'private.profile.json');
+      writeFileSync(profile, '{}', { mode: 0o600 });
+      const closed = await start('unreadable', { VL3D_PDK_PROFILE: profile });
+      try {
+        const answer = await closed.call('/api/layouts/prepare', { sessionId: await closed.session(), library: 'SYNTH', cell: 'TOP', view: 'layout' });
+        assert.equal(answer.body.error?.code, 'VL3D-E5008', JSON.stringify(answer.body));
+        assert.ok(answer.body.error.message.includes(`cannot read the layer profile ${profile}.`), answer.body.error.message);
+      } finally { await closed.stop(); }
+      await ended();
+    }
     // Virtuoso ends with the server, however that ends.
     await ended();
     save('UNIT', { shapes: [rect('M1', 0, 0, 320, 100)] });

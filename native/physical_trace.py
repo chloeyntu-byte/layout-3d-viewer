@@ -350,10 +350,16 @@ class PhysicalTraceIndex(object):
                 try:
                     import ijson
                 except ImportError:
-                    raise Vl3dError('E1013', 'Physical tracing requires ijson')
-                self.metadata = _parse_metadata(path, ijson)
-                handle = _source_open(path)
-                iterator = ijson.items(handle, 'shapes.item', use_float=True)
+                    ijson = None
+                if ijson:
+                    self.metadata = _parse_metadata(path, ijson)
+                    handle = _source_open(path)
+                    iterator = ijson.items(handle, 'shapes.item', use_float=True)
+                else:  # reads the file at once: more memory, the same result
+                    with _source_open(path) as whole:
+                        layout = json.loads(whole.read().decode('utf-8'))
+                    iterator = iter(layout.pop('shapes', None) or [])
+                    self.metadata = layout
             if not self.metadata.get('cell'):
                 raise Vl3dError('E9003', 'Physical trace source has no cell identity')
             units = _text(self.metadata.get('units') or 'um').lower()

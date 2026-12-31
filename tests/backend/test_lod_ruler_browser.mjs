@@ -62,6 +62,7 @@ try {
   await idle();
   assert.equal(await page.locator('#technologyNotice').isHidden(), true, 'a fully specified conductor stack shows no approximate-stack notice');
   const option = async (id, value) => { await page.evaluate(([key, next]) => window.__VL3D_VIEW_OPTIONS.set(key, next), [id, value]); await idle(); };
+  await page.addStyleTag({ content: '.vl3d-tasks { visibility: hidden; }' }); // it comes and goes by the clock
   const picture = async () => (await page.locator('#scene').screenshot()).toString('base64');
   const different = (first, second) => page.evaluate(async ([a, b]) => {
     const read = async (data) => { const image = await createImageBitmap(new Blob([Uint8Array.from(atob(data), (char) => char.charCodeAt(0))], { type: 'image/png' })); const canvas = new OffscreenCanvas(image.width, image.height); const context = canvas.getContext('2d'); context.drawImage(image, 0, 0); return context.getImageData(0, 0, image.width, image.height).data; };

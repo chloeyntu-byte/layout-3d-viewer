@@ -1623,7 +1623,8 @@ body.demo-mode .topbar, body.demo-mode .statusbar { width: auto; inset: auto; tr
 .vl3d-ext-label.kind-warn { border-color: var(--warn); }
 .vl3d-ext-legends { position: absolute; right: 12px; bottom: 84px; z-index: 5; display: grid; gap: 6px; pointer-events: none; }
 .vl3d-ext-legend { width: 188px; padding: 6px 8px 5px; border: 1px solid var(--line); border-radius: 6px; color: var(--text); background: var(--panel); box-shadow: var(--shadow); font-size: 10px; }
-.vl3d-ext-legend-title { margin-bottom: 4px; font-weight: 750; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.vl3d-ext-legend-title { margin-bottom: 4px; font-weight: 750; overflow-wrap: anywhere; line-height: 1.35; }
+.vl3d-ext-legend-unit { white-space: nowrap; }
 .vl3d-ext-legend-bar { position: relative; height: 10px; border: 1px solid var(--line); border-radius: 2px; }
 .vl3d-ext-legend-ticks, .vl3d-ext-legend-marks { position: relative; height: 13px; white-space: nowrap; }
 .vl3d-ext-legend-ticks span, .vl3d-ext-legend-marks span { position: absolute; }
@@ -1698,7 +1699,11 @@ body[data-vl3d-style="studio"] .vl3d-ext-label { box-shadow: none; }
 .example-anchor { position: relative; display: inline-flex; }
 .example-menu { position: absolute; z-index: 45; top: calc(100% + 4px); left: 0; display: grid; width: 300px; padding: 4px; border: 1px solid var(--line-strong); border-radius: 7px; background: var(--surface); box-shadow: var(--shadow); text-align: left; }
 .scene-guide .example-menu { position: static; width: auto; }
+.example-menu button, .example-menu button span { white-space: normal; }
+.example-menu button strong { font-size: 13px; }
+.scene-guide .example-menu strong { font-size: 13px; }
 .example-menu button { display: grid; gap: 1px; padding: 6px 9px; border: 0; border-radius: 5px; background: transparent; color: var(--text); text-align: left; cursor: pointer; }
+.example-group { margin-top: 4px; padding: 6px 9px 2px; border-top: 1px solid var(--line); color: var(--muted); font-size: 11px; font-weight: 700; text-align: left; }
 .example-menu button span { color: var(--muted); font-size: 11px; line-height: 1.35; }
 .example-menu button:hover, .example-menu button:focus-visible { background: var(--accent-soft); outline: none; }
 .section-panel .panel-actions button { min-width: 34px; }
@@ -1816,7 +1821,7 @@ body[data-vl3d-style="studio"] .vl3d-dock, body[data-vl3d-style="studio"] .vl3d-
 .reload-status[data-state="loading"] { cursor: progress; opacity: 0.75; }
 .reload-status[hidden] { display: none; }
 /* ---- engine-services: Technology window and Passives section (components: public/kit.css) ---- */
-.tech-panel { position: fixed; right: 344px; bottom: 60px; z-index: 35; display: flex; flex-direction: column; width: min(980px, calc(100vw - 360px)); min-width: 340px; max-width: calc(100vw - 16px); height: min(660px, calc(100vh - 76px)); min-height: 320px; border: 1px solid var(--line-strong); border-radius: 8px; background: var(--surface); color: var(--text); box-shadow: var(--shadow); overflow: hidden; resize: both; }
+.tech-panel { position: fixed; right: 344px; bottom: 60px; z-index: 35; display: flex; flex-direction: column; width: min(1080px, calc(100vw - 360px)); min-width: 340px; max-width: calc(100vw - 16px); height: min(740px, calc(100vh - 76px)); min-height: 320px; border: 1px solid var(--line-strong); border-radius: 8px; background: var(--surface); color: var(--text); box-shadow: var(--shadow); overflow: hidden; resize: both; }
 .tech-panel > * { flex: none; }
 .tech-head { display: flex; align-items: center; gap: 10px; padding: 8px 8px 8px 14px; border-bottom: 1px solid var(--line); cursor: move; touch-action: none; user-select: none; }
 .tech-head h2 { margin: 0; font-size: 15px; }
@@ -1837,10 +1842,10 @@ body[data-vl3d-style="studio"] .vl3d-dock, body[data-vl3d-style="studio"] .vl3d-
 .tech-editor-head { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 4px 20px; }
 .tech-editor-head h3 { margin: 0; font-size: 13px; }
 .tech-editor-head .vl3d-kit-form { flex: 0 1 420px; min-width: 260px; }
-.tech-fields { margin-top: 6px; display: grid; grid-template-columns: repeat(auto-fit, minmax(150px, 1fr)); gap: 6px 14px; }
+.tech-fields { margin-top: 6px; display: grid; align-items: end; grid-template-columns: repeat(auto-fit, minmax(150px, 1fr)); gap: 6px 14px; }
 .tech-field { display: grid; grid-template-columns: minmax(0, 1fr); align-content: start; gap: 3px; min-width: 0; }
-.tech-field-head { display: flex; align-items: center; justify-content: space-between; gap: 6px; }
-.tech-field-head > span:first-child { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.tech-field-head { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 6px; }
+.tech-field-head > span:first-child { flex: none; white-space: nowrap; }
 .tech-field input[type="text"], .tech-field select { width: 100%; min-width: 0; background: var(--surface); }
 .tech-origin { display: flex; flex: none; align-items: center; gap: 4px; min-height: 22px; }
 .tech-origin .vl3d-kit-btn { min-width: 0; min-height: 20px; padding: 0 6px; font-size: 11px; }
@@ -1902,6 +1907,8 @@ body[data-vl3d-style="studio"] .tech-panel { box-shadow: none; }
 .appearance-controls > .toolbar-cluster:not(:has(input, button, select)) { display: none; }
 body[data-vl3d-style="studio"] .topbar-secondary > .appearance-controls { box-shadow: none; }
 @media (max-width: 1500px) { .brand-copy small { display: none; } .source-group .cell-search { flex-basis: 90px; } .source-group .source-control { flex-basis: 150px; } }
+/* One row down to 1280 px, whatever the cell is called: “Advanced” is a part of the source window as well. */
+@media (max-width: 1400px) { .source-group .library-chip { max-width: 96px; } .source-group .control-label, .source-group > #advancedSettingsBtn { display: none; } }
 @media (max-width: 900px) { .topbar-tools > #wideViewBtn { display: none; } }
 /* Sections of the inspector that fold. */
 .inspector-section > summary.section-title-row { cursor: pointer; list-style: none; }
@@ -1914,9 +1921,9 @@ body[data-vl3d-style="studio"] .topbar-secondary > .appearance-controls { box-sh
 .vl3d-tasks { position: absolute; right: 12px; bottom: 84px; z-index: 8; display: flex; flex-direction: column; align-items: flex-end; gap: 6px; width: 296px; max-width: calc(100% - 24px); pointer-events: none; color: var(--text); font-size: 12px; }
 .vl3d-tasks[hidden], .vl3d-tasks-list[hidden], .vl3d-tasks-more[hidden] { display: none; }
 .vl3d-tasks > * { pointer-events: auto; }
-.vl3d-tasks-list { display: grid; width: 100%; overflow: hidden; border: 1px solid var(--line-strong); border-radius: 7px; background: var(--surface); box-shadow: var(--shadow); }
-.vl3d-task { display: grid; grid-template-columns: minmax(0, 1fr) auto auto; align-items: center; gap: 2px 8px; padding: 7px 10px 8px; }
-.vl3d-task + .vl3d-task { border-top: 1px solid var(--line); }
+.vl3d-tasks > .vl3d-tasks-list { pointer-events: none; }
+.vl3d-tasks-list { display: flex; flex-direction: column-reverse; gap: 5px; width: 100%; }
+.vl3d-task { display: grid; grid-template-columns: minmax(0, 1fr) auto auto; align-items: center; gap: 2px 8px; padding: 7px 10px 8px; border: 1px solid var(--line-strong); border-radius: 7px; background: var(--surface); box-shadow: var(--shadow); pointer-events: auto; }
 .vl3d-task-title { min-height: 22px; overflow: hidden; font-size: 12px; font-weight: 650; line-height: 22px; text-overflow: ellipsis; white-space: nowrap; }
 .vl3d-task-amount { font-variant-numeric: tabular-nums; font-weight: 650; }
 .vl3d-task-close { min-height: 22px; padding: 0 7px; border: 1px solid var(--line); border-radius: 5px; background: transparent; color: var(--muted); font-size: 11px; }
@@ -1940,6 +1947,25 @@ body[data-vl3d-style="studio"] .topbar-secondary > .appearance-controls { box-sh
 .vl3d-tasks-dot { width: 7px; height: 7px; border-radius: 50%; background: var(--ok); }
 .vl3d-tasks.is-running .vl3d-tasks-dot { background: var(--accent-2); }
 .vl3d-tasks.has-failed .vl3d-tasks-dot { background: var(--danger); }
+.vl3d-tasks.has-cancelled .vl3d-tasks-dot { background: var(--muted); }
+.vl3d-task[data-state="cancelled"] .vl3d-task-bar { background: var(--muted); }
+.vl3d-tasks-foot { display: flex; justify-content: flex-end; gap: 6px; max-width: 100%; }
+.vl3d-tasks-badge[hidden], .vl3d-tasks-history[hidden] { display: none; }
+.vl3d-tasks > .vl3d-tasks-foot { pointer-events: none; }
+.vl3d-tasks-foot > * { pointer-events: auto; }
+.vl3d-tasks-badge > span:not(.vl3d-tasks-chevron) { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.vl3d-tasks-recent { min-width: 0; color: var(--muted); }
+.vl3d-tasks .vl3d-tasks-recent > .vl3d-tasks-dot { flex: none; display: none; background: var(--muted); }
+.vl3d-tasks .vl3d-tasks-recent[data-state="done"] > .vl3d-tasks-dot { display: block; background: var(--ok); }
+.vl3d-tasks .vl3d-tasks-recent[data-state="failed"] > .vl3d-tasks-dot { display: block; background: var(--danger); }
+.vl3d-tasks .vl3d-tasks-recent[data-state="cancelled"] > .vl3d-tasks-dot { display: block; }
+.vl3d-tasks-history { width: 100%; margin: 0; padding: 4px 0; overflow: auto; border: 1px solid var(--line-strong); border-radius: 7px; background: var(--surface); box-shadow: var(--shadow); list-style: none; }
+.vl3d-tasks-history > li { display: grid; grid-template-columns: minmax(0, 1fr) auto; gap: 1px 8px; padding: 5px 10px; font-size: 11px; }
+.vl3d-tasks-history > li + li { border-top: 1px solid var(--line); }
+.vl3d-tasks-history strong { overflow: hidden; font-size: 12px; text-overflow: ellipsis; white-space: nowrap; }
+.vl3d-tasks-history time { color: var(--muted); font-variant-numeric: tabular-nums; }
+.vl3d-tasks-history span { grid-column: 1 / -1; overflow: hidden; color: var(--muted); text-overflow: ellipsis; white-space: nowrap; }
+.vl3d-tasks-history > li[data-state="failed"] span { color: var(--text); overflow-wrap: anywhere; white-space: normal; }
 .vl3d-tasks-chevron { width: 6px; height: 6px; margin-top: -3px; border: solid currentColor; border-width: 0 1.5px 1.5px 0; transform: rotate(45deg); }
 .vl3d-tasks.is-collapsed .vl3d-tasks-chevron { margin-top: 3px; transform: rotate(-135deg); }
 .vl3d-tasks-live { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); white-space: nowrap; }
@@ -1988,3 +2014,21 @@ body[data-vl3d-style="studio"] .topbar-secondary > .appearance-controls { box-sh
 .tech-width-row { display: inline-flex; align-items: center; gap: 4px; }
 .tech-width-row .vl3d-kit-number { width: 112px; }
 @media (max-width: 900px) { .tech-check { grid-template-columns: 80px minmax(0, 1fr) auto auto; } .tech-check-names { display: none; } }
+.tech-undrawn { background: var(--accent-2-soft); }
+.tech-names { max-height: 240px; overflow: auto; padding: 8px 14px; border-bottom: 1px solid var(--line); background: var(--surface-raised); }
+.tech-names[hidden] { display: none; }
+.tech-names p { margin: 0 0 6px; }
+.tech-names-grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(210px, 1fr)); gap: 4px 16px; }
+.tech-names-grid label { display: grid; grid-template-columns: minmax(0, 1fr) 118px; align-items: center; gap: 8px; }
+.tech-names-grid label > span { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.tech-names-grid label.is-open > span { font-weight: 700; }
+.tech-names-buttons { display: flex; gap: 6px; margin-top: 8px; }
+/* A layout of which nothing is shown (viewer/hidden-guide.js) */
+.hidden-guide { position: absolute; z-index: 4; left: 50%; top: 44%; transform: translate(-50%, -50%); display: grid; gap: 8px; width: min(90%, 400px); padding: 18px 20px; text-align: center; color: var(--text); border: 1px solid var(--line-strong); border-radius: var(--radius); background: var(--panel); }
+.hidden-guide[hidden] { display: none; }
+.hidden-guide button.primary { border-color: color-mix(in srgb, var(--accent-2) 55%, transparent); background: var(--accent-2-soft); color: var(--accent-2); }
+.hidden-guide strong { font-size: 15px; }
+.hidden-guide p { margin: 0; color: var(--muted); line-height: 1.5; }
+.hidden-guide div { display: flex; justify-content: center; gap: 8px; margin-top: 4px; }
+body.light-theme .selection-legend .legend-module { color: #0b6b5c; }
+body.light-theme .selection-legend .legend-route { color: #7a5200; }

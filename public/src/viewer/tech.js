@@ -4,9 +4,9 @@
 // No DOM and no viewer imports; the panel (panels/tech-panel.js) is imported when it is first opened.
 import {
   DEFAULT_CUT_OHM, DEFAULT_POLY_OHM_SQ, DEFAULT_THICK_THRESHOLD_UM, ESTIMATE_NOTE, LIMIT_ASSUMPTIONS, MATERIALS, THICK_RULE,
-  buildTechnology, editsFromDocument, estimateLimits, mergeEdits, onlyDifferences, profileFromTechnology,
+  buildTechnology, editsFromDocument, estimateLimits, matchNames, mergeEdits, onlyDifferences, profileFromTechnology, renameLayers, techError,
 } from '../tech-model.js';
-import { ROLES, completeness, slabsFromLayers } from '../tech-stack.js';
+import { ROLES, completeness, describedLayers, slabsFromLayers } from '../tech-stack.js';
 
 const GENERIC_PROFILES = new Set(['', 'generic', 'generic-stream', 'stream-layer-map', 'synthetic', 'unknown', 'none']);
 const UNNAMED_LIBRARY = 'STREAM'; // of a GDSII or OASIS file that was imported without one
@@ -23,8 +23,7 @@ export function createTechService(host) {
   let former = null; // the same of the layout before, until load() says what follows it
   let panel = null; // promise of the panel module, once opened
 
-  function technologyId() {
-    const data = host.data();
+  function technologyId(data = host.data()) {
     if (!data) return '';
     const profile = String(data.technology?.profile ?? data.technology?.profileId ?? '').trim();
     if (!GENERIC_PROFILES.has(profile.toLowerCase())) return `profile:${profile}`;
@@ -32,7 +31,7 @@ export function createTechService(host) {
     return data.library && data.library !== UNNAMED_LIBRARY ? `library:${data.library}` : `layout:${data.cell || 'layout'}`;
   }
 
-  const readEdits = () => { const edits = host.storage.get(technologyId()); return edits && typeof edits === 'object' && !Array.isArray(edits) ? edits : {}; };
+  const readEdits = (id = technologyId()) => { const edits = host.storage.get(id); return edits && typeof edits === 'object' && !Array.isArray(edits) ? edits : {}; };
 
   // Smallest drawn cut of a via or contact layer, from a few shapes per hierarchy scope.
   function drawnCuts() {
@@ -77,6 +76,15 @@ export function createTechService(host) {
     return get();
   }
 
+  // What the picture shows against what is entered: 'same', 'structure' (roles, connections) or 'heights'.
+  function drawing() {
+    const data = host.data(); const drawn = host.drawn?.();
+    if (!data || drawn === undefined) return 'same';
+    const wanted = describedLayers(data.layers || [], get().layers, host.layers());
+    if ((wanted?.structure || '[]') !== (drawn?.structure || '[]')) return 'structure';
+    return (wanted?.heights || '[]') !== (drawn?.heights || '[]') ? 'heights' : 'same';
+  }
+
   const needLayout = () => { if (!host.data()) throw Object.assign(new Error('Open a layout first: technology edits belong to its technology'), { code: 'VL3D-E9003' }); };
 
   const api = Object.freeze({
@@ -85,11 +93,29 @@ export function createTechService(host) {
     // The user's edits only, or null fields to undo them: reset() all, reset('M6') one layer.
     edits: () => JSON.parse(JSON.stringify(readEdits())),
     reset(layer) { needLayout(); return store(layer == null ? {} : mergeEdits(readEdits(), { layers: { [layer]: null } }), 'reset'); },
-    import(document) {
+    // `names`: { NAME_IN_THE_FILE: 'LAYER' | '' } where match() found nothing or the wrong one.
+    import(document, { names = null } = {}) {
       needLayout();
-      const edits = editsFromDocument(document, drawnLayers());
+      let edits = editsFromDocument(document, drawnLayers());
+      if (!document.edits || document.layers) {
+        const drawn = get().layers.map((layer) => layer.name); const wanted = Object.keys(edits.layers || {});
+        const pairs = { ...matchNames(edits, drawn), ...names };
+        // Not found and nothing said about it: kept, another cell of the technology may have the layer.
+        edits = renameLayers(edits, Object.fromEntries(Object.entries(pairs).filter(([name, target]) => target || Object.hasOwn(names || {}, name))));
+        const here = new Set(drawn.map((name) => name.toUpperCase()));
+        const others = Object.keys(edits).some((key) => key !== 'layers' && key !== 'dielectricBasis');
+        if (wanted.length && !Object.keys(edits.layers || {}).some((name) => here.has(name)) && !(others && names)) {
+          throw techError('layers', `none of the ${wanted.length} layers in the file (${wanted.slice(0, 5).join(', ')}${wanted.length > 5 ? ', …' : ''}) is in this layout (${drawn.slice(0, 5).join(', ')}${drawn.length > 5 ? ', …' : ''})`);
+        }
+      }
       return store(document.edits ? edits : withBasis(onlyDifferences(edits, build({})), edits), 'import');
     },
+    // Is the 3D view drawn with the heights of the table? draw() does so; it takes as long as opening the layout.
+    isDrawn: () => drawing() === 'same',
+    async draw() { needLayout(); if (drawing() !== 'same') await host.redraw?.(); },
+    // Before import(): { NAME_IN_THE_FILE: 'LAYER' | '' } for the layers the layout does not have under that name; '' was not found.
+    // A file of this very technology has its names: a layer that is missing here belongs to another cell.
+    match(document) { needLayout(); return document?.edits && (!document.layers || document.technologyId === get().technologyId) ? {} : matchNames(editsFromDocument(document, drawnLayers()), get().layers.map((layer) => layer.name)); },
     // What the results of each official plugin rest on, and what of it is still a placeholder.
     completeness: () => completeness(get()),
     // A start for a technology without dielectrics: one slab beside each wire and one in each gap.
@@ -105,7 +131,7 @@ export function createTechService(host) {
     export() { const table = get(); return table ? JSON.parse(JSON.stringify({ ...table, edits: readEdits() })) : null; },
     async openPanel(options = {}) {
       panel ||= import('./panels/tech-panel.js');
-      return (await panel).openTechPanel(api, host.subscribe, options);
+      return (await panel).openTechPanel(api, host.subscribe, options, () => host.emit('tech:closed', {}));
     },
   });
   return {
@@ -119,6 +145,14 @@ export function createTechService(host) {
       former = null;
     },
     technologyId,
+    // Heights that are only drawing heights are replaced by entered ones without being asked.
+    drawing: () => ({ state: drawing(), placeholder: Boolean(host.data()) && host.layers().some((layer) => layer.approximate && ['metal', 'poly'].includes(get().layers.find((row) => row.name === layer.name)?.role)) }),
+    /** For a layout about to be drawn: its layers as described in the edits of its technology, or null. `stack`: heights of the file. */
+    describe(plain, layers, stack) {
+      const edits = readEdits(technologyId(plain));
+      if (!edits.layers) return null;
+      return describedLayers(layers, buildTechnology({ layers: stack, edits, drawnCutUm: () => null }).layers, stack);
+    },
     // The stored edits were replaced from outside (user-store.js).
     reload() { cache = null; host.emit('tech:changed', { technologyId: technologyId(), source: 'sync' }); },
   };

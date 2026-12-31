@@ -1,4 +1,5 @@
 // Stats line, performance line and window.__VL3D_STATE / __VL3D_PERF.
+import { updateHiddenGuide } from './hidden-guide.js';
 import { S, app } from './state.js';
 import { loadPhases } from './state.js';
 import { cellStats, instancesToggle, performanceInfo, pinsToggle, routingToggle, rulerInfo, technologyNotice, themeSelect, viaMergeValue } from './dom.js';
@@ -50,11 +51,19 @@ export function updateStats() {
   ].filter(Boolean);
   // One word each in the line; the full sentences are in its tooltip.
   const brief = [S.currentData.approximateStackWarning && 'approximate heights', S.currentData.unclassifiedLayerWarning && 'unknown layers hidden', payloadWarningText(S.currentData) && 'import notes'].filter(Boolean);
-  const warningText = brief.length ? ` · ⚠ ${brief.join(', ')}` : '';
   const counted = (count, noun) => `${count} ${noun}${count === 1 ? '' : 's'}`;
+  const stated = [['shapes', 'route'], ['instances', 'instance'], ['pins', 'pin']]
+    .map(([list, noun]) => ({ noun, there: (S.currentData[list] || []).length, said: S.currentData[`${noun === 'route' ? 'shape' : noun}Count`] }))
+    .filter(({ there, said }) => Number.isInteger(said) && said !== there);
+  if (stated.length) {
+    brief.push('counts differ');
+    warnings.push(`The file announces ${stated.map(({ noun, said }) => counted(said, noun)).join(', ')}, but holds ${stated.map(({ noun, there }) => counted(there, noun)).join(', ')}. What it holds is shown.`);
+  }
+  const warningText = brief.length ? ` · ⚠ ${brief.join(', ')}` : '';
   const visibleLayers = S.currentData.layers.filter((layer) => S.layerVisibility.get(layer.name) !== false).length;
-  cellStats.textContent = `${S.currentIndex.displayName} · ${counted(S.currentData.shapeCount ?? S.currentData.shapes.length, 'route')} · ${counted(S.currentData.instanceCount ?? S.currentData.instances.length, 'instance')} · ${counted(S.currentIndex.pins.length, 'pin')} · ${visibleLayers}/${S.currentData.layers.length} layers${incomplete}${warningText}`;
+  cellStats.textContent = `${S.currentIndex.displayName} · ${counted(S.currentData.shapes.length, 'route')} · ${counted(S.currentData.instances.length, 'instance')} · ${counted(S.currentIndex.pins.length, 'pin')} · ${visibleLayers}/${S.currentData.layers.length} layers${incomplete}${warningText}`;
   cellStats.title = [cellStats.textContent, ...warnings].join('\n');
+  updateHiddenGuide();
   rulerInfo.textContent = `${fmt(S.currentBounds.sizeX)} × ${fmt(S.currentBounds.sizeY)} um · FOV ${fmt(camera.fov)}° · ${{ oa: 'connections from OA', none: 'no connection data' }[S.currentIndex.connectivityMode] || 'estimated connections'}`;
   if (technologyNotice) {
     technologyNotice.hidden = !S.currentData.approximateStackWarning;
@@ -120,7 +129,7 @@ export function updatePublicState() {
     source: S.currentSourceName,
     shapeMeshes: recordCount(S.surfaceBatches) + recordCount(S.polygonBatches),
     connectorMeshes: recordCount(S.connectorBatches),
-    totalShapes: S.currentData.shapeCount ?? S.currentData.shapes.length,
+    totalShapes: S.currentData.shapes.length,
     sourceShapeCount: S.currentData.sourceShapeCount ?? S.currentData.shapeCount ?? S.currentData.shapes.length,
     layers: S.currentData.layers.length,
     pins: S.currentIndex.pins.length,

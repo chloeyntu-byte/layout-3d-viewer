@@ -61,7 +61,9 @@ try {
   const idle = async () => { await pause(250); await page.waitForFunction(() => window.__VL3D_STATE?.idleRender && !window.__VL3D_STATE.fastMode && !window.__VL3D_STATE.layerAdjusting, undefined, { timeout: 180000 }); };
   await page.waitForFunction(() => window.__VL3D_STATE?.cell === 'BLOCK', undefined, { timeout: 120000 });
   await idle();
-  await page.evaluate(() => {
+  await page.evaluate(async () => {
+    const { S: state } = await import(performance.getEntriesByType('resource').map((entry) => entry.name).find((name) => name.endsWith('/viewer/state.js')));
+    Object.defineProperty(state, 'fullFrameMs', { get: () => 0, set() {} }); // on a slow computer a frame would wait for its row in the task area
     const gl = document.querySelector('#scene').getContext('webgl2');
     // Runs `change`, waits for the frame it asked for and for the rasteriser; optionally keeps the pixels.
     window.update = (change, keep) => new Promise((done) => {

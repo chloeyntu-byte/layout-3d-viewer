@@ -3,8 +3,8 @@
 
 // candidates: [{ x, y, width, height, priority }] in CSS pixels; (x, y) is the anchor point the
 // label points at. Labels sit above their anchor (centred), raised by one of `offsets` (leader line
-// length) until a free slot is found. Higher priority places first. Returns
-// [{ index, left, top, offset }] for the placed labels (index into candidates).
+// length) until a free slot is found. Higher priority places first; `boxes` ({ left, top, right, bottom }) are kept free.
+// Returns [{ index, left, top, offset, count? }] for the placed labels (index into candidates).
 export function placeLabels(candidates, viewport, options = {}) {
   const width = Math.max(1, viewport.width);
   const height = Math.max(1, viewport.height);
@@ -43,10 +43,26 @@ export function placeLabels(candidates, viewport, options = {}) {
       }
     }
   };
+  for (const box of options.boxes || []) occupy([Math.max(0, box.left), Math.max(0, box.top), Math.min(width, box.right), Math.min(height, box.bottom)]);
+  // The same word several times within `sameApart` pixels says it once, with how many there are ("VSS × 4"). Where the
+  // first has no room, the next one of them is tried.
+  const groups = [], byWord = new Map();
   for (const index of order) {
-    if (placed.length >= maxCount) break;
     const candidate = candidates[index];
-    const labelWidth = candidate.width + padding * 2;
+    const near = options.sameApart > 0 && candidate.text != null ? byWord.get(candidate.text) || [] : null;
+    const group = near?.find(({ first }) => Math.hypot(first.x - candidate.x, first.y - candidate.y) < options.sameApart);
+    if (group) { group.members.push(index); continue; }
+    const made = { first: candidate, members: [index] };
+    groups.push(made);
+    if (near) { near.push(made); byWord.set(candidate.text, near); }
+  }
+  for (const { members } of groups) {
+    if (placed.length >= maxCount) break;
+    members.slice(0, 6).some((index) => place(index, members.length));
+  }
+  function place(index, count) {
+    const candidate = candidates[index];
+    const labelWidth = candidate.width + padding * 2 + (count > 1 ? estimateTextWidth(` × ${count}`, 11) : 0);
     const labelHeight = candidate.height + padding * 2;
     for (const offset of offsets) {
       let left = candidate.x - labelWidth / 2;
@@ -57,9 +73,10 @@ export function placeLabels(candidates, viewport, options = {}) {
       const box = [left, top, left + labelWidth, top + labelHeight];
       if (overlaps(...box)) continue;
       occupy(box);
-      placed.push({ index, left: left + padding, top: top + padding, offset });
-      break;
+      placed.push({ index, left: left + padding, top: top + padding, offset, ...(count > 1 ? { count } : {}) });
+      return true;
     }
+    return false;
   }
   return placed;
 }

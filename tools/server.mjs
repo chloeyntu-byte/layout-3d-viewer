@@ -76,6 +76,7 @@ import { createExtensionRegistry } from './plugins.mjs';
 import { USER_DATA_MAX_BYTES, UserDataStore } from './user_data.mjs';
 import { ExportRequests, LayoutWatch, fileState, importStateFile, pathDigest } from './layout_watch.mjs';
 import { parseJsonBuffer, regularFileBuffer, runStageTask } from './layout_stage.mjs';
+import { STREAM_PACKAGES, TRACE_PACKAGES, createPythonChoice, installCommand, missingPackages, pythonCandidates } from './python_choice.mjs';
 
 const JSON_MAX_BYTES = 384 * 1024 * 1024;
 const GZIP_MAX_BYTES = 128 * 1024 * 1024;
@@ -192,6 +193,7 @@ const startupStreamLayerMapValue = process.env.VL3D_STREAM_LAYER_MAP || startupC
 const startupStreamLayerMap = startupStreamLayerMapValue
   ? expandPath(startupStreamLayerMapValue, root, process.env) : null;
 const pythonExecutable = findExecutable(process.env.VL3D_PYTHON || 'python3');
+const pythonWith = createPythonChoice({ candidates: pythonCandidates(process.env, startupConfig) });
 if (opts.enableOa && !pythonExecutable) {
   throw new Error('Python 3 is required for OA loading; set VL3D_PYTHON to an executable path');
 }
@@ -252,7 +254,7 @@ let privateBearerToken = null;
 let parentPipeEnded = false;
 const controlStreams = [];
 const traceService = new TraceService({
-  root, stateRoot, pythonExecutable, runBuffered, sourceRecord: streamSourceRecord,
+  root, stateRoot, pythonExecutable, pythonWith, runBuffered, sourceRecord: streamSourceRecord,
   assertSnapshot: assertStreamSourceSnapshot, readRegular: regularFileBuffer, codedError,
   environment: () => cleanEnvironment(accountForUid(typeof process.getuid === 'function' ? process.getuid() : 0), false),
 });
@@ -1321,6 +1323,7 @@ function classifyStreamImporterError(error) {
       : /E6005$/.test(code) ? 504
         : /E6007$/.test(code) ? 503
           : /E4004$/.test(code) ? 413 : 422;
+  if (/E6007$/.test(code) && !/klayoutPath|must be/.test(message)) return codedError(status, code, missingPackages(pythonExecutable, 'Reading GDSII and OASIS files', ['gdstk']), marker?.details || { phase: 'stream-import' });
   return codedError(status, code, message, marker?.details || { phase: 'stream-import' });
 }
 
@@ -1619,7 +1622,8 @@ async function importStreamLayout(body, operation = null) {
     }
     if (!stage) {
       try {
-        await runBuffered(pythonExecutable, importerArgs, {
+        const reader = source.kind === 'json' ? pythonExecutable : await pythonWith(STREAM_PACKAGES, operation) || pythonExecutable;
+        await runBuffered(reader, importerArgs, {
           cwd: root,
           ...childIdentity(owner),
           env: cleanEnvironment(owner, false),
@@ -1892,6 +1896,12 @@ async function exportOaLayout(catalog, layout, operation = null) {
     if (error?.cancelled) throw error;
     const line = String(error?.message || '').split('\n').map((text) => text.replace(/^Child process failed \([^)]*\): /, '')).find((text) => text.startsWith('{"error"'));
     const text = line ? JSON.parse(line).error : String(error?.message || error).replace(/^Child process failed \([^)]*\): /, '');
+    // A profile the account may not read: the line that names it, not the last one.
+    const unreadable = text.split('\n').find((entry) => /Cannot (?:read|parse) profile .*(?:Permission denied|Errno 13)/.test(entry));
+    if (unreadable) {
+      const file = unreadable.match(/profile (.+?): \[?Errno/)?.[1] || unreadable.match(/profile (.+?): /)?.[1];
+      throw codedError(403, 'E5008', `${account?.name || 'This account'}${process.getuid?.() === 0 ? ', the owner of the library,' : ''} cannot read the layer profile ${file}. The export runs with that account: make the file and its directories readable for it`, { phase: 'oa-export' });
+    }
     if (process.getuid?.() === 0 && /can't open file|Permission denied/.test(text)) {
       throw codedError(403, 'E3011', `${account.name}, the owner of the library, cannot run ${join(root, 'tools', 'oa_session.py')}: ${text.split('\n').pop()}`, { phase: 'oa-export' });
     }
@@ -1957,6 +1967,7 @@ const BUNDLED_EXAMPLES = Object.freeze([
 function layoutSourceFile(key) {
   const candidates = [];
   const bundled = key.startsWith('example/') ? BUNDLED_EXAMPLES.find((example) => `example/${example.id}` === key) : null;
+  if (!bundled && key.startsWith('example/')) return extensionRegistry.exampleFile(key.slice(8));
   if (bundled) candidates.push(join(root, 'examples', bundled.file));
   else {
     const entry = strictPublicManifest().cells.find((candidate) => entryKey(candidate) === key);
@@ -2170,7 +2181,15 @@ async function handleExtensionApi(req, res, pathname, search) {
   }
   if (pathname === '/api/plugins') { await handlePluginManager(req, res); return true; }
   if (pathname === '/api/plugins/doctor' && req.method === 'GET') {
-    sendJson(res, 200, { checks: extensionRegistry.doctor() });
+    // What the viewer itself does with Python, then the plugins.
+    const own = [];
+    for (const [purpose, packages] of [['Reading GDS and OASIS', STREAM_PACKAGES], ['Tracing nets', TRACE_PACKAGES]]) {
+      const python = await pythonWith(packages);
+      own.push({ id: '', ...(python ? { level: 'ok', message: `${purpose}: ${python}` }
+        : { level: 'warning', message: `${purpose} needs a Python with ${packages.join(' and ')}`, hint: missingPackages(pythonExecutable, purpose, packages), command: installCommand(pythonExecutable, packages) }) });
+    }
+    if ([...extensionRegistry.extensions.values()].some((entry) => entry.backend?.kind === 'command')) own.push({ id: '', level: 'ok', message: `Plugins run with ${extensionRegistry.python}`, hint: 'Another one: vl3d setup --python FILE --write' });
+    sendJson(res, 200, { checks: [...own, ...extensionRegistry.doctor()] });
     return true;
   }
   if (pathname === '/api/layouts/source' && req.method === 'GET') {
@@ -2216,19 +2235,21 @@ async function handleApi(req, res, pathname, search = '') {
     return true;
   }
   if (pathname === '/api/examples' && req.method === 'GET') {
-    // Read-only list of the bundled example layouts that exist in this installation.
+    // Read-only list of the bundled example layouts that exist in this installation, and those of the enabled plugins.
+    await extensionRegistry.syncEnabled();
     const examples = BUNDLED_EXAMPLES.filter((example) => { try { return statSync(join(root, 'examples', example.file)).isFile(); } catch { return false; } })
       .map(({ id, name, description }) => ({ id, name, description, url: `/api/examples/${id}` }));
-    sendJson(res, 200, { examples });
+    sendJson(res, 200, { examples: [...examples, ...extensionRegistry.examples().map((example) => ({ ...example, url: `/api/examples/${example.id}` }))] });
     return true;
   }
-  const exampleMatch = pathname.match(/^\/api\/examples\/([a-z0-9-]{1,64})$/);
+  const exampleMatch = pathname.match(/^\/api\/examples\/([A-Za-z0-9._-]{1,120})$/);
   if (exampleMatch && exampleMatch[1] !== 'physical-trace' && req.method === 'GET') {
     const example = BUNDLED_EXAMPLES.find((candidate) => candidate.id === exampleMatch[1]);
-    if (!example) { sendApiError(res, 404, codedError(404, 'E8006', `Unknown example ${exampleMatch[1]}`), 'E8006'); return true; }
+    const file = example ? join(root, 'examples', example.file) : extensionRegistry.exampleFile(exampleMatch[1]);
+    if (!file) { sendApiError(res, 404, codedError(404, 'E8006', `Unknown example ${exampleMatch[1]}`), 'E8006'); return true; }
     try {
-      const bytes = regularFileBuffer(join(root, 'examples', example.file), JSON_MAX_BYTES, `example ${example.id}`);
-      sendJson(res, 200, parseJsonBuffer(bytes, `example ${example.id}`));
+      const bytes = regularFileBuffer(file, JSON_MAX_BYTES, `example ${exampleMatch[1]}`);
+      sendJson(res, 200, parseJsonBuffer(/\.gz$/i.test(file) ? gunzipSync(bytes, { maxOutputLength: JSON_MAX_BYTES }) : bytes, `example ${exampleMatch[1]}`));
     } catch (error) { sendApiError(res, 500, error, 'E4002'); }
     return true;
   }

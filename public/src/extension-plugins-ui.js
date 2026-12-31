@@ -109,6 +109,7 @@ export function openPluginDialog({ kit, list, details, manage, doctor, available
       row.append(place);
     }
     const problem = plugin.enabled ? plugin.incompatible || plugin.error || (plugin.backend?.state === 'error' ? plugin.backend.detail : '') : '';
+    for (const note of plugin.notes || []) row.append(el('p', 'vl3d-plugin-note', note));
     if (problem) {
       const box = el('div', 'vl3d-plugin-error', problem);
       if (plugin.backend?.output) { const output = el('pre', '', plugin.backend.output); output.tabIndex = 0; box.append(output); }
@@ -116,6 +117,10 @@ export function openPluginDialog({ kit, list, details, manage, doctor, available
     }
     return row;
   }
+
+  const copyButton = (command) => button('Copy', { title: `Copy: ${command}`, onClick: async () => {
+    try { await navigator.clipboard.writeText(command); say('Copied'); } catch { say('This page may not use the clipboard; select the text instead', true); }
+  } });
 
   function installHelp(open) {
     const section = el('details');
@@ -201,6 +206,7 @@ export function openPluginDialog({ kit, list, details, manage, doctor, available
         const item = el('li', '', badge({ ok: 'OK', warning: 'Warning', error: 'Problem' }[entry.level], { kind: { ok: 'ok', warning: 'warn', error: 'error' }[entry.level] }));
         const text = el('div', '', `${entry.id ? `${names[entry.id] || entry.id}: ` : ''}${entry.message}`);
         if (entry.hint) text.append(el('small', '', entry.hint));
+        if (entry.command) text.append(copyButton(entry.command));
         item.append(text);
         items.append(item);
       }

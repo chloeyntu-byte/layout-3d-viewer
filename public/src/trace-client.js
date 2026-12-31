@@ -138,7 +138,7 @@ export async function requestPhysicalTrace(payload, options = {}) {
       if (['canceled', 'cancelled'].includes(state.state)) throw abortError();
       if (state.state === 'failed') {
         const message = state.error?.message || 'Physical trace failed';
-        throw new Error(/(?:VL3D-)?E1013/.test(message) ? 'The selected Python runtime lacks geometry-tracing support. Run the viewer setup or select its installed native Python runtime.' : message);
+        throw new Error(message);
       }
       await new Promise((resolve) => setTimeout(resolve, options.intervalMs ?? 250));
     }

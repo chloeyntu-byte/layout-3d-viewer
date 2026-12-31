@@ -6,8 +6,8 @@ import { mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { buildTechnology, mergeEdits, profileFromTechnology } from '../../public/src/tech-model.js';
-import { completeness, restack } from '../../public/src/tech-stack.js';
+import { buildTechnology, matchNames, mergeEdits, namesAreOpen, profileFromTechnology } from '../../public/src/tech-model.js';
+import { completeness, describedLayers, restack } from '../../public/src/tech-stack.js';
 import { createTechService } from '../../public/src/viewer/tech.js';
 
 const root = resolve(fileURLToPath(import.meta.url), '../../..');
@@ -92,6 +92,8 @@ const of = (table, name) => table.layers.find((entry) => entry.name === name);
   assert.deepEqual([of(table, 'L31_D9').sameAs, of(table, 'L31_D9').thicknessUm, table.aliases], ['L31_D0', 0.2, { L31_D9: 'L31_D0' }]);
   assert.deepEqual(table.problems, []);
   api.set({ dielectrics: api.suggestDielectrics() });
+  assert.deepEqual(missing('RCprobe'), ['C: Dielectric constants'], 'constants nobody has confirmed');
+  api.set({ dielectrics: api.get().dielectrics.map(({ assumed, ...slab }) => slab) });
   assert.deepEqual(missing('RCprobe'), []);
   assert.equal(api.completeness()[0].complete, true);
   assert.deepEqual(missing('Iprobe'), ['Current density: Current limits', 'Current density: Cut limits']);
@@ -106,9 +108,33 @@ const of = (table, name) => table.layers.find((entry) => entry.name === name);
     assert.equal(checked.status, 0, checked.stdout + checked.stderr);
   } finally { rmSync(directory, { recursive: true, force: true }); }
   const heights = JSON.stringify(spans(table));
+  // The picture: roles and heights as entered, for the layers of the file; nothing to do when they are drawn already.
+  const wanted = describedLayers(blank, table.layers, blank);
+  const drawn = Object.fromEntries(wanted.layers.map((entry) => [entry.name, entry]));
+  assert.deepEqual([drawn.L31_D0.semantic, drawn.L31_D0.routing, drawn.L31_D0.zBottomUm, drawn.L51_D0.kind, drawn.L51_D0.lowerLayer, drawn.L31_D9.zTopUm, drawn.L99_D0.routing, drawn.L6_D0.defaultVisible], ['metal', true, 0.52, 'via', 'L31_D0', 0.72, false, false]);
+  assert.equal(describedLayers([...blank].reverse(), table.layers, blank).structure, wanted.structure, 'the order of the layers does not matter');
+  assert.equal(describedLayers(STACK, make({}).layers, STACK), null, 'without edits the file is drawn as it is');
+  assert.equal(JSON.parse(describedLayers(STACK, make({ layers: { MB: { thicknessUm: 1 } } }).layers, STACK).heights).length, 3, 'the layer and all above it');
   api.reset(); api.import(profile);
   assert.equal(JSON.stringify(spans(api.get())), heights);
   assert.deepEqual([of(api.get(), 'L51_D0').upperLayer, of(api.get(), 'L31_D9').sameAs, api.get().dielectrics.length], ['L32_D0', 'L31_D0', 6]);
+}
+// ---- layers under other names ----
+{
+  const service = (names) => createTechService({ data: () => ({ library: 'LIB' }), index: () => null, layers: () => names.map((name, k) => layer(name, /^V/.test(name) ? 'via' : 'metal', k, k + 0.5)), dielectrics: () => [], substrate: () => null, storage: { edits: null, get() { return this.edits; }, set(key, value) { this.edits = value ?? null; } }, emit() {} }).api;
+  const profile = (...names) => ({ schemaVersion: 1, streamLayers: Object.fromEntries(names.map((name, k) => [`${k}/0`, { name, electrical: { sheetResistanceOhmSq: 0.1 + k }, ...(name === 'V5' ? { kind: 'via', lowerLayer: 'M5', upperLayer: 'M6' } : {}) }])) });
+  const api = service(['METAL5', 'VIA56', 'METAL6', 'THICK']);
+  // A file of the whole process: nothing to ask while each layer of the layout has its own.
+  const asks = (file, ...drawn) => { const edits = { layers: Object.fromEntries(file.map((name) => [name, {}])) }; return namesAreOpen(edits, matchNames(edits, drawn.map(([name]) => name)), drawn.map(([name, role]) => ({ name, role }))); };
+  const [m5, v5, m6] = [['METAL5', 'metal'], ['VIA56', 'via'], ['METAL6', 'metal']];
+  assert.deepEqual([asks(['M1', 'M5', 'V5', 'M6', 'NWELL'], m5, v5, m6), asks(['M1', 'M5', 'M6'], m5, v5, m6), asks(['M5', 'M6', 'AP'], m5, m6, ['THICK', 'metal']), asks(['M5', 'AP'], m5, ['L9_D0', '']), asks(['QX'], ['OD', 'active'])],
+    [false, false, true, true, false]);
+  assert.deepEqual(api.match(profile('M5', 'V5', 'M6', 'AP')), { M5: 'METAL5', V5: 'VIA56', M6: 'METAL6', AP: '' });
+  api.import(profile('M5', 'V5', 'M6', 'AP'), { names: { AP: 'THICK' } });
+  assert.deepEqual([of(api.get(), 'METAL6').sheetResistanceOhmSq, of(api.get(), 'THICK').sheetResistanceOhmSq, of(api.get(), 'VIA56').lowerLayer], [2.1, 3.1, 'METAL5']);
+  api.reset();
+  assert.throws(() => api.import(profile('TOPA', 'TOPB')), /none of the 2 layers in the file \(TOPA, TOPB\) is in this layout \(METAL5/);
+  assert.deepEqual(api.edits(), {}, 'a file that fits nothing leaves nothing behind');
 }
 assert.deepEqual(completeness(null), []);
 assert.equal(profileFromTechnology(make({})).streamLayers['1/0'], undefined);

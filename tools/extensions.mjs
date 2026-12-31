@@ -42,7 +42,7 @@ const STATIC_TYPES = new Map([
 
 // The interpreter substituted for `{python}` in extension backend commands.
 export function resolveExtensionPython(environment = process.env, config = {}) {
-  const candidates = [environment.VL3D_PYTHON, config?.native?.nativePython, config?.nativePython, config?.tools?.python, config?.python];
+  const candidates = [environment.VL3D_PLUGIN_PYTHON, config?.tools?.pluginPython, environment.VL3D_PYTHON, config?.native?.nativePython, config?.nativePython, config?.tools?.python, config?.python];
   for (const candidate of candidates) {
     if (typeof candidate === 'string' && candidate.trim()) {
       const value = candidate.trim();
@@ -218,6 +218,36 @@ function normalizeModesDeclaration(manifest, id) {
   return { activation, modes, provides };
 }
 
+// Layouts a plugin brings along: [{ id, name, description, layout, mode? }] -> { examples, problems }. A wrong entry is left
+// out and named in the plugin manager; the plugin itself works. The file has to lie inside the plugin's directory.
+const EXAMPLE_ID = /^[a-z0-9-]{1,40}$/;
+const MAX_EXAMPLES = 20;
+function exampleFile(directory, layout) {
+  const file = relativeInside(layout, 'layout');
+  if (!/\.json(\.gz)?$/i.test(file)) throw new Error('layout must be a .json or .json.gz file');
+  let real;
+  try { real = realpathSync(join(directory, file)); } catch { throw new Error(`${file} does not exist`); }
+  if (!within(directory, real) || !statSync(real).isFile()) throw new Error(`${file} must be a file inside the plugin`);
+  return real;
+}
+function normalizeExamples(manifest, directory) {
+  const examples = []; const problems = [];
+  if (manifest.examples == null) return { examples, problems };
+  if (!Array.isArray(manifest.examples)) return { examples, problems: ['examples must be a list'] };
+  if (manifest.examples.length > MAX_EXAMPLES) problems.push(`only the first ${MAX_EXAMPLES} examples are used`);
+  for (const [index, entry] of manifest.examples.slice(0, MAX_EXAMPLES).entries()) {
+    const id = String(entry?.id ?? '');
+    try {
+      if (!EXAMPLE_ID.test(id)) throw new Error('id must be 1 to 40 of a-z, 0-9 and "-"');
+      if (examples.some((other) => other.id === id)) throw new Error('its id is used twice');
+      exampleFile(directory, entry.layout);
+      examples.push({ id, name: String(entry.name || id).slice(0, 80), description: String(entry.description || '').slice(0, 200), layout: relativeInside(entry.layout, 'layout'),
+        ...(typeof entry.mode === 'string' && MODE_ID_PATTERN.test(entry.mode) ? { mode: entry.mode } : {}) });
+    } catch (error) { problems.push(`example ${id || index + 1}: ${error.message}`); }
+  }
+  return { examples, problems };
+}
+
 export function loadExtensionManifest(path, { mountRoot = null } = {}) {
   let directory;
   try { directory = realpathSync(path); } catch { throw new ExtensionError(400, 'E2024', `Extension directory does not exist: ${path}`); }
@@ -257,6 +287,7 @@ export function loadExtensionManifest(path, { mountRoot = null } = {}) {
     backend: normalizeBackend(manifest.backend, directory, mountRoot),
     backendText: JSON.stringify(manifest.backend ?? null), // as written: plugins of one service must agree on it
     ...normalizeModesDeclaration(manifest, id),
+    ...(({ examples, problems }) => ({ examples, exampleProblems: problems }))(normalizeExamples(manifest, directory)),
   };
 }
 
@@ -312,7 +343,7 @@ function backendKey(extension) {
 export class ExtensionRegistry {
   // options.plugins: { scan(), disabled(), setDisabled(id, value), directories() } from tools/plugins.mjs (optional).
   constructor(requests = [], options = {}) {
-    // `{python}` in backend commands: VL3D_PYTHON, then the configured native/tools Python, then python3.
+    // `{python}` in backend commands: VL3D_PLUGIN_PYTHON or tools.pluginPython, VL3D_PYTHON, then the configured native/tools Python, then python3.
     this.python = options.python || 'python3';
     this.extensions = new Map();
     this.rejected = [];
@@ -467,6 +498,20 @@ export class ExtensionRegistry {
     };
   }
 
+  /** Examples of the enabled plugins, as in the Examples menu: `<plugin>.<example>`. */
+  examples() {
+    return [...this.extensions.values()].filter((extension) => extension.enabled && !extension.incompatible)
+      .flatMap(({ id, name, examples }) => examples.map((example) => ({ id: `${id}.${example.id}`, name: example.name, description: example.description, plugin: { id, name }, ...(example.mode ? { mode: example.mode } : {}) })));
+  }
+
+  /** The real file of `<plugin>.<example>`, looked at again each time; null when there is none (any more). */
+  exampleFile(fullId) {
+    const at = String(fullId).lastIndexOf('.');
+    const extension = at > 0 ? this.extensions.get(fullId.slice(0, at)) : null;
+    const example = extension?.enabled && !extension.incompatible ? extension.examples.find((entry) => entry.id === fullId.slice(at + 1)) : null;
+    try { return example ? exampleFile(extension.directory, example.layout) : null; } catch { return null; }
+  }
+
   // The plugin manager's view (loopback only): the public list plus where things are and why they failed.
   managerList() {
     const list = this.publicList();
@@ -475,7 +520,7 @@ export class ExtensionRegistry {
       extensions: list.extensions.map((entry) => {
         const extension = this.extensions.get(entry.id);
         const failure = extension.backend ? this.failures.get(backendKey(extension)) : null;
-        return { ...entry, directory: extension.directory, source: extension.source,
+        return { ...entry, directory: extension.directory, source: extension.source, ...(extension.exampleProblems.length ? { notes: extension.exampleProblems } : {}),
           ...(entry.backend?.state === 'error' && failure?.output ? { backend: { ...entry.backend, output: failure.output } } : {}) };
       }),
       rejected: this.rejected.map(({ path, code, message, source }) => ({ path, code, message, source })),
@@ -506,7 +551,7 @@ export class ExtensionRegistry {
       if (backend.kind === 'command') {
         const program = this.expandValues(extension, 0)(backend.command[0]);
         if (!findExecutable(program, { ...this.environment, ...backend.env })) {
-          add(extension.id, 'error', `Backend program ${program} was not found`, backend.command[0].includes('{python}') ? 'Set VL3D_PYTHON or tools.python to a Python 3 executable.' : 'Check backend.command in its manifest.');
+          add(extension.id, 'error', `Backend program ${program} was not found`, backend.command[0].includes('{python}') ? 'Choose the Python the plugins are installed in: vl3d setup --python FILE --write' : 'Check backend.command in its manifest.');
           continue;
         }
       }
@@ -616,7 +661,10 @@ export class ExtensionRegistry {
         const outcome = await Promise.race([exited, new Promise((resolveWait) => setTimeout(() => resolveWait(null), 150))]);
         if (record.cancelled) throw new ExtensionError(503, 'E8010', `${label} was stopped while starting`);
         if (outcome) {
-          throw new ExtensionError(502, 'E8010', `${label} exited during startup (${outcome.error?.message || `code ${outcome.code ?? outcome.signal}`})`, { output: output.trim().slice(-1200) });
+          const absent = output.match(/No module named '?([\w.]+)/)?.[1];
+          throw new ExtensionError(502, 'E8010', absent
+            ? `${label} did not start: ${argv[0]} has no Python package ${absent}. Install the plugin for this Python, or choose the one it is installed in: vl3d setup --python FILE --write`
+            : `${label} exited during startup (${outcome.error?.message || `code ${outcome.code ?? outcome.signal}`})`, { output: output.trim().slice(-1200) });
         }
         const health = await probe(port, backend.healthPath);
         if (health && !record.cancelled) {

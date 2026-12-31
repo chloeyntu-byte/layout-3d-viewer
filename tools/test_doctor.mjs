@@ -1,7 +1,7 @@
 #!/usr/bin/env node
 import assert from 'node:assert/strict';
 import { spawnSync } from 'node:child_process';
-import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, renameSync, statSync, symlinkSync, writeFileSync } from 'node:fs';
+import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, renameSync, rmSync, statSync, symlinkSync, writeFileSync } from 'node:fs';
 import { createServer } from 'node:net';
 import { tmpdir } from 'node:os';
 import { dirname, join, resolve } from 'node:path';
@@ -265,6 +265,14 @@ write(join(runtimeCache.dataRoot, 'manifest.json'), runtimeCache.manifestBytes, 
 chmodSync(runtimeCache.layoutPath, 0o644);
 const unsafeCacheAudit = auditRuntimeCache(runtimeCache.dataRoot);
 assert.equal(unsafeCacheAudit.issues.some((issue) => issue.code === 'VL3D-E7006'), true);
+// One unusable layout does not keep the viewer from starting, and a missing packed copy is no problem at all.
+assert.deepEqual([unsafeCacheAudit.status, unsafeCacheAudit.issues[0].severity, unsafeCacheAudit.details.unusable], ['warn', 'warning', 1]);
+rmSync(runtimeCache.layoutPath);
+assert.deepEqual([auditRuntimeCache(runtimeCache.dataRoot).status, auditRuntimeCache(runtimeCache.dataRoot).issues[0].severity], ['warn', 'warning']);
+const unpacked = validRuntimeCache(cacheFixture);
+rmSync(`${unpacked.layoutPath}.gz`);
+chmodSync(unpacked.layoutPath, 0o600);
+assert.equal(auditRuntimeCache(unpacked.dataRoot).status, 'pass');
 
 const invalidPort = await freePort();
 const invalid = await runDoctor(parseCli(['doctor', '--root', first.project, '--port', String(invalidPort), '--python', join(first.root, 'missing-python')]), { env: first.environment, cwd: first.project });
@@ -403,8 +411,27 @@ for (const code of ['E7002', 'E8006', 'E9001']) {
   assert.equal(fallbackSource.includes(`codedError('${code}'`), true, `${code} missing from fallback errors`);
 }
 
-const proposed = buildSetupConfig(doctor, parseCli(['setup', '--root', first.project]));
-assert.equal(proposed.schemaVersion, 1);
-assert.equal(proposed.cdsLib, join(first.project, 'cds.lib'));
+assert.deepEqual(buildSetupConfig(doctor, parseCli(['setup', '--root', first.project])), { schemaVersion: 1, root: first.project }, 'only what was asked for');
+
+// `setup --python FILE --write` before anything of Cadence is set up must not decide about OA.
+const plain = fixture();
+for (const name of ['cds.lib', 'cadence_env.sh']) rmSync(join(plain.project, name));
+const saved = () => JSON.parse(readFileSync(userConfigPath(plain), 'utf8'));
+const onlyPython = runCli(['setup', '--json', '--write', '--root', plain.project, '--python', plain.tools.python], plain.environment);
+assert.equal(onlyPython.status, 0, onlyPython.stderr);
+assert.deepEqual(saved(), { schemaVersion: 1, root: plain.project, tools: { python: plain.tools.python, pluginPython: plain.tools.python } });
+const later = { ...plain.environment, VL3D_CDS_LIB: join(plain.root, 'later/cds.lib'), VL3D_CADENCE_ENV: join(plain.root, 'later/env.sh') };
+write(later.VL3D_CDS_LIB, `DEFINE DEMO ${plain.library}\n`); write(later.VL3D_CADENCE_ENV, 'export DEMO_PDK=1\n', 0o700);
+const starts = async (environment) => JSON.parse(runCli(['web', '--json', '--dry-run', '--port', String(await freePort())], environment).stdout);
+const opened = await starts(later);
+assert.ok(opened.args.includes('--enable-oa'), 'OA opens by itself once Cadence is there');
+assert.equal(opened.environment.VL3D_PLUGIN_PYTHON, plain.tools.python);
+// A file an earlier version wrote: said with the command that corrects it.
+write(userConfigPath(plain), JSON.stringify({ ...saved(), enableOa: false }), 0o600);
+assert.equal((await starts(later)).args.includes('--enable-oa'), false);
+assert.match(runCli(['doctor'], later).stdout, /"enableOa": false in .*config\.json keeps OA libraries closed.*vl3d setup --enable-oa --write/);
+assert.equal(runCli(['setup', '--enable-oa', '--write'], later).status, 0);
+assert.ok((await starts(later)).args.includes('--enable-oa'));
+assert.doesNotMatch(runCli(['doctor'], later).stdout, /keeps OA libraries closed/);
 
 process.stdout.write(`doctor tests passed: ${codes.length} error codes\n`);

@@ -16,13 +16,15 @@ Plugins (`docs/PLUGINS.md`)
 - Plugin folders: `~/.local/share/vl3d/plugins`, folders registered with `vl3d plugins add DIR`, `vl3d web --plugins DIR`, `VL3D_PLUGINS` and config `plugins`; every sub-directory with a `vl3d-extension.json` is a plugin. `--extension` works as before.
 - *Analysis ▾ → Manage plugins…*: switch plugins on and off without a reload, where each one comes from, backend state with a restart button, settings pages, last errors, installation check, rescan. The *Analysis* menu groups modes by plugin.
 - `vl3d plugins list | add | remove | enable | disable | doctor`.
+- The plugins and the viewer may use two Pythons: `vl3d setup --python FILE --write` keeps the one of the plugins (`--plugin-python`, `VL3D_PLUGIN_PYTHON`).
+- Plugins can bring layouts for the *Examples* menu (`examples` in the manifest).
 - `backend.service`: plugins that name the same service share one backend process, with `/api/services/<service>/…` for its root. New routes `/api/plugins`, `/api/plugins/doctor` and `/api/guides/plugins`; `/api/extensions` entries carry `enabled` and `backend`.
 - `examples/plugins/`: two plugins on one Python backend.
 - `minViewerVersion` in a manifest: a plugin made for a newer viewer is listed as *Incompatible* with the reason instead of failing.
 - The *Analysis* button names the plugin and a short mode label (`shortLabel`), and the toolbar fits one row from 1280 px.
 
 Progress
-- **Every wait has a row in the lower right of the picture**: what is running, its stage, its share, the time so far and the time left when it can be told. Opening, importing and exporting a layout, reloading, tracing, finding inductors, starting a plugin's backend and redrawing a large layout without a GPU report there; so do plugins (`api.ui.tasks`, event `tasks:changed`). The rows fold into a small badge, can cancel their work, and keep errors until they are dismissed. The loading card over the picture is gone: the layout on screen stays usable while the next one loads.
+- **Every wait has a row in the lower right of the picture**: what is running, its stage, its share, the time so far and the time left when it can be told. Opening, importing and exporting a layout, reloading, tracing, finding inductors, starting a plugin's backend and redrawing a large layout without a GPU report there; so do plugins (`api.ui.tasks`, event `tasks:changed`). The rows fold into a small badge, can cancel their work, and keep errors until they are dismissed; they take about a third of the picture's height at most, and *Recent* lists what has ended. The loading card over the picture is gone: the layout on screen stays usable while the next one loads.
 - Shares come from the work itself: cells and records Virtuoso has written, bytes packed, cells placed, shapes read and built. No timers.
 - `POST /api/layouts/prepare` accepts `Prefer: respond-async`; `/api/operations/<id>` then tells the stage, `done` and `total` of the export, as it does for imports.
 
@@ -30,7 +32,8 @@ Engine services
 - `api.passives`: inductors and transformers of a layout with their windings, ports, taps and shields, found by name, device data or marked by the user. *Inspector → Passives* lists them; the right-click menus of the 3D view and of the hierarchy rows mark and unmark modules, and the marks can be exported and imported as JSON. Nothing runs before the first use.
 - `api.tech` and the *Technology* window (*Layers → Technology…*): one table of material, thick/thin class, conductivity, sheet resistance, resistance per cut and current limits, editable per layer or per class, stored per technology, with JSON import/export. Every value shows whether it comes from the profile, from you or is a generic default.
 - Default current limits are estimated per layer from its material, thickness and height above the substrate, with self-heating as the main effect; the assumptions (allowed heating, chip temperature, oxide, line width, pulse) can be edited in the same window. **They are a generic estimate, not a process's rules** ([model](docs/EXTENSION_API.md#default-limits)).
-- **All technology data can be entered by hand** in the *Technology* window: thickness, height or gap to the layer below (the layers above move along or stay), material, conductivity or sheet resistance, also over line width, vias with their connected layers, cut size and resistance, current limits, the dielectrics between the layers, the substrate, and what each drawn layer is. A stream file without any layer data can be given a complete stack this way and saved as a layer profile. These edits change the analysis, not the 3D view.
+- **All technology data can be entered by hand** in the *Technology* window: thickness, height or gap to the layer below (the layers above move along or stay), material, conductivity or sheet resistance, also over line width, vias with their connected layers, cut size and resistance, current limits, the dielectrics between the layers, the substrate, and what each drawn layer is. A stream file without any layer data can be given a complete stack this way and saved as a layer profile. The 3D view and the analyses follow without opening the file again.
+- Layers a profile names otherwise are matched (`M6`, `MET6`, `METAL6`) or asked for; a file that fits no layer changes nothing.
 - The window says, per plugin, which results rest on placeholders and what to fill in (`api.tech.completeness()`).
 - Technology edits and marked passives are kept on the computer that runs the viewer (`user-data/` in the configuration directory), so they survive another browser.
 - `vl3d.excitation.v2`: average, rms and peak current per terminal and references to a waveform file. Version 1 documents stay valid.
@@ -53,6 +56,9 @@ Performance and reload (browser)
 - `api.layout.revision()` and `api.layout.changedSince(revision)`: does what an analysis worked out still hold after the reloads since then? `changed.nets` in the reload events. `layout:reloaded` no longer waits for the active mode.
 - Point clouds stay behind metal while a `focus` with `xray` is shown; `xray: true` for the old way, and `group.userData.xray = false` for a plugin's own overlay groups.
 - `tools/bench_viewer.mjs`: time of a focused recolour against a full frame.
+
+Looking at a layout
+- Text and pin labels of one name close together are drawn once with their number (`VSS × 4`), keep clear of the labels of plugins, and the selected net's come first. Shift+F fits the selection.
 
 Export and import
 - OA exports are several times faster: the dump writes every master cell once and the converter puts the hierarchy together. On a layout with 180 000 shapes the conversion went from 26 s to 5 s of CPU time and the time in Virtuoso from 33 s to 16 s.
@@ -88,6 +94,12 @@ Export and import
 
 ### Fixed
 
+- A found pin is in the picture in small layouts, too, and *Locate pin* finds it.
+- A GDSII file whose layers nobody knows no longer opens as an empty picture: a card leads to *Layer roles* or shows all layers.
+- `vl3d setup --write` stores what the command line gives and nothing it only detected. It used to store `"enableOa": false` on a computer without Cadence, which kept OA libraries closed for good; `vl3d doctor` and `vl3d web` name such a file and the command that corrects it.
+- Without gdstk, reading GDSII and tracing say which package is missing and how to install it, instead of showing a log. The viewer looks for a Python that has it; ijson is no longer needed.
+- One layout in the data directory that is missing, damaged or readable by others no longer keeps the viewer from starting; a missing `.gz` is no problem at all.
+- An OA export with a layer profile the owner of the library cannot read names the file and the account.
 - An import that ran out of memory, or whose process was killed, says so instead of failing with `VL3D-E6004` and no reason.
 - Module names move out from under the labels of plugins.
 - `kit.table`: while the answer to another sort, search or grouping is on its way, the rows on screen stay usable instead of ignoring clicks.

@@ -65,14 +65,23 @@ test('the stages to come count by weight, unless the weights have proved wrong',
   assert.ok(Math.abs(wrong.one().etaS - 5) < 0.5, 'the last stage needs its own speed only');
 });
 
-test("a caller's own figure counts down, ends when overdue and can be withheld", () => {
+test("a caller's own figure shows once it holds, counts down, and hides while it jumps", () => {
   const { board, pass, one } = clocked();
   const task = board.start({ id: 'a', title: 'x' });
-  task.update({ etaS: 12 }); pass(5);
-  assert.equal(one().etaS, 7);
-  pass(10); assert.equal(one().etaS, null);
-  for (let step = 1; step <= 5; step += 1) { pass(1); task.update({ done: step, total: 10, etaS: null }); }
-  assert.equal(one().etaS, null);
+  const say = (etaS) => { pass(1); task.update({ etaS }); return one().etaS; };
+  assert.deepEqual([say(20), say(19)], [null, null], 'not on the first word');
+  assert.equal(say(18), 18);
+  pass(0.5); assert.equal(one().etaS, 17.5);
+  assert.equal(say(16), 16, 'a small correction');
+  assert.equal(say(60), null, 'now it says a minute');
+  for (let step = 0; step < 6; step += 1) say(59 - step);
+  assert.equal(say(53), 53, 'and has kept to it');
+  // An estimate that shrinks with every report never settles: 5 min, 4 min, 3 min, …
+  const shaky = board.start({ id: 'b', title: 'y' });
+  for (let step = 0; step < 8; step += 1) { pass(2); shaky.update({ etaS: 300 / (step + 1) }); assert.equal(board.list()[1].etaS, null, `report ${step}`); }
+  pass(100); assert.equal(one().etaS, null, 'overdue');
+  task.update({ etaS: null, done: 1, total: 2 });
+  assert.equal(one().etaS, null, 'withheld');
 });
 
 test('the same id takes over; the former handle has no effect any more', () => {

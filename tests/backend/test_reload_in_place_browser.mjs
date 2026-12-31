@@ -98,6 +98,7 @@ try {
       const round = (value) => Math.round(value * 1e4) / 1e4;
       const text = (record) => [record.kind, record.layer, record.netKey, record.hierPath, record.partIndex ?? '', record.mergedCount ?? '', ...[...record.bbox.min, ...record.bbox.max].map(round)].join('|');
       const list = (value) => (Array.isArray(value) ? value : value ? [value] : []);
+      Object.defineProperty(S, 'fullFrameMs', { get: () => 0, set() {} }); // on a slow computer a frame would wait for its row in the task area
       window.inside = { S, requestRender,
         // Everything the scene consists of, without its order: records with their place, box and colour, and all lists of them.
         scene() {

@@ -223,7 +223,7 @@ export function updateInspector() {
       const parts = splitScopedNetKey(key);
       return `${parts.path}::${parts.net}`;
     }).join('\n');
-    selectionActions.innerHTML = '<button type="button" data-action="fit-nets">Fit routes</button><button type="button" data-action="clear-selection">Clear</button>';
+    selectionActions.innerHTML = `<button type="button" data-action="fit-nets">Fit routes</button>${S.selectedPhysicalShapeIndices.size ? '' : '<button type="button" data-action="trace-net" title="All metal connected to the net, also shapes that carry no name">Trace whole net</button>'}<button type="button" data-action="clear-selection">Clear</button>`;
     return;
   }
   selectionTitle.textContent = S.currentData ? 'Ready · select a module' : 'Open a layout to begin';

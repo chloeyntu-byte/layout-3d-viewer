@@ -600,6 +600,17 @@ export async function followOperation(state, wanted, { onProgress = null, name =
   return state.result || state;
 }
 
+/** The address opens the same layout again (F5, a copied link). */
+export function rememberInAddress(entry) {
+  const url = new URL(window.location.href);
+  for (const key of ['example', 'viewState']) url.searchParams.delete(key);
+  url.searchParams.set('library', entry.library || '');
+  url.searchParams.set('cell', entry.cell || '');
+  url.searchParams.set('view', entry.view || 'layout');
+  if (entry.variant) url.searchParams.set('variant', entry.variant); else url.searchParams.delete('variant');
+  window.history.replaceState(null, '', url);
+}
+
 async function loadServerFile() {
   const path = byId('streamPathInput').value.trim();
   if (!path.startsWith('/')) { showLoadIssue(codedError('E6001', 'Enter an absolute file path on the machine running VL3D.')); return false; }
@@ -636,7 +647,9 @@ async function loadServerFile() {
     const controller = new AbortController(); S.loadController = controller;
     const data = await app.fetchLayout(result.entry, controller.signal);
     if (generation !== S.loadGeneration) return false;
-    return await app.activateLayout(data, path, generation, startedAt);
+    const done = await app.activateLayout(data, path, generation, startedAt);
+    if (done) rememberInAddress(result.entry);
+    return done;
   } catch (error) {
     if (generation !== S.loadGeneration || error?.name === 'AbortError') return false;
     cancelImportOperation(); endLoadTask(error); showLoadIssue(errorDetails(error).code ? error : codedError('E8006', `Layout service request failed: ${error.message}`, error)); return false;
@@ -649,7 +662,7 @@ export async function loadPublicExample() {
   const generation = beginLayoutLoad(key);
   const startedAt = performance.now();
   const controller = new AbortController(); S.loadController = controller;
-  beginLoadTask('Opening the example', { key, cancel: cancelCurrentLoad });
+  beginLoadTask('Opening the example “Physical trace demo”', { key, cancel: cancelCurrentLoad });
   try {
     const response = await fetch(new URL('../../api/examples/physical-trace', SRC_URL), { signal: controller.signal });
     if (!response.ok) throw responseError(await response.json().catch(() => ({})), 'The public example is unavailable');
@@ -732,7 +745,7 @@ export function updateCellControlState() {
   if (!refreshCellBtn) return;
   refreshCellBtn.disabled = busy || !record || record.sourceType !== 'oa' || !S.oaApiAvailable;
   const needsLoad = record?.cacheState === 'missing';
-  refreshCellBtn.textContent = needsLoad ? 'Load' : 'Refresh';
+  refreshCellBtn.textContent = needsLoad ? 'Export' : 'Refresh';
   refreshCellBtn.title = !S.oaApiAvailable
     ? 'OA loading is unavailable; cached layouts remain usable'
     : needsLoad

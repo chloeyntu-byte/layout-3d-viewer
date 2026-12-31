@@ -57,5 +57,10 @@ assert.equal(longestRun([]), null);
   assert.equal(besideBoxes([name], [box])[0].y, 124.5);
   assert.equal(besideBoxes([name], [box, { left: 80, right: 120, top: 115, bottom: 135 }])[0].y, 75.5);
   assert.equal(besideBoxes([{ ...name, x: 300 }], [box])[0].y, 100);
+  const words = [[100, 'VDD'], [160, 'VDD'], [160, 'OUT'], [400, 'VDD']].map(([x, text], k) => ({ x, y: 100 + 30 * (k % 2), width: 20, height: 10, text }));
+  const once = placeLabels(words, { width: 800, height: 300 }, { sameApart: 120 });
+  assert.deepEqual(once.map((item) => [item.index, item.count]), [[0, 2], [2, undefined], [3, undefined]], 'one word once per place, with how many');
+  const kept = placeLabels(words, { width: 800, height: 300 }, { sameApart: 120, boxes: [{ left: 60, top: 60, right: 125, bottom: 105 }] });
+  assert.deepEqual(kept.map((item) => [item.index, item.count]), [[1, 2], [2, undefined], [3, undefined]], 'the next one of them where the first has no room');
 }
 console.log('view math tests passed (label placement, edge arrows, section geometry)');

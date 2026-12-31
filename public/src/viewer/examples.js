@@ -18,10 +18,10 @@ const BUILTIN_EXAMPLES = [
   { id: 'hierarchy-demo', name: 'Hierarchy demo', description: 'Repeated masters, scoped nets and external connections' },
   { id: 'pin-annotation-layout', name: 'Pin annotation layout', description: 'Stream-style layout without pins (annotate pins to trace)' },
 ];
-let exampleList = null;
+let exampleList = BUILTIN_EXAMPLES;
 
+// Asked for each time: plugins, which bring their own, come and go.
 async function loadExampleList() {
-  if (exampleList) return exampleList;
   try {
     const response = await fetch(new URL('../../api/examples', SRC_URL), { cache: 'no-store' });
     if (!response.ok) throw codedError('E8006', `Example list unavailable (${response.status})`);
@@ -36,13 +36,22 @@ async function loadExampleList() {
 async function renderExampleMenu(menu) {
   const list = await loadExampleList();
   menu.textContent = '';
+  let group = '';
   for (const example of list) {
+    if (example.plugin && example.plugin.id !== group) {
+      group = example.plugin.id;
+      const title = document.createElement('div');
+      title.className = 'example-group';
+      title.setAttribute('role', 'presentation');
+      title.textContent = example.plugin.name || group;
+      menu.append(title);
+    }
     const button = document.createElement('button');
     button.type = 'button';
     button.setAttribute('role', 'menuitem');
     button.dataset.exampleId = example.id;
     button.innerHTML = `<strong>${escapeHtml(example.name || example.id)}</strong><span>${escapeHtml(example.description || '')}</span>`;
-    button.addEventListener('click', () => { closeExampleMenus(); loadExample(example.id); });
+    button.addEventListener('click', () => { closeExampleMenus(); loadExample(example.id, { mode: true }); });
     menu.append(button);
   }
 }
@@ -52,7 +61,8 @@ function closeExampleMenus() {
   for (const button of document.querySelectorAll('[data-example-menu]')) button.setAttribute('aria-expanded', 'false');
 }
 
-export async function loadExample(id) {
+// `mode`: also start the analysis the example is made for, when it names one.
+export async function loadExample(id, { mode = false } = {}) {
   if (id === 'physical-trace') { S.currentExampleId = id; return loadPublicExample(); }
   closeLibraryDialog();
   const key = `example/${id}`;
@@ -60,14 +70,25 @@ export async function loadExample(id) {
   const startedAt = performance.now();
   const controller = new AbortController(); S.loadController = controller;
   S.pendingExampleId = id;
-  beginLoadTask(`Opening the example ${id}`, { key, cancel: cancelCurrentLoad });
+  if (id.includes('.') && !exampleList.some((example) => example.id === id)) await loadExampleList();
+  if (generation !== S.loadGeneration) return false;
+  const example = exampleList.find((entry) => entry.id === id);
+  beginLoadTask(`Opening the example “${example?.name || id}”`, { key, cancel: cancelCurrentLoad });
   try {
     const response = await fetch(new URL(`../../api/examples/${encodeURIComponent(id)}`, SRC_URL), { signal: controller.signal });
     if (!response.ok) throw responseError(await response.json().catch(() => ({})), `Example ${id} is unavailable`);
     const raw = await response.json();
     if (generation !== S.loadGeneration || controller.signal.aborted) return false;
     const done = await activateLayout(raw, `${id}.json`, generation, startedAt);
-    if (done) S.currentExampleId = id;
+    if (done) {
+      S.currentExampleId = id;
+      const url = new URL(window.location.href);
+      for (const name of ['library', 'cell', 'view', 'variant', 'viewState']) if (!(name === 'viewState' && url.searchParams.get('example') === id)) url.searchParams.delete(name);
+      url.searchParams.set('example', id);
+      window.history.replaceState(null, '', url);
+    }
+    // Not awaited: at the start of the page, plugins are ready only after this.
+    if (done && mode && example?.mode) window.VL3D.ready.then(() => (S.currentExampleId === id ? window.VL3D.modes.activate(example.mode) : null)).catch((error) => console.warn('The mode of the example could not be started', error));
     return done;
   } catch (error) {
     if (generation !== S.loadGeneration || error?.name === 'AbortError') return false;

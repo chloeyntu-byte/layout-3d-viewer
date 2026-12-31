@@ -151,9 +151,28 @@ Guidelines:
 | `modes` | `[{ id, title, shortLabel?, description?, order?, requires?: { layout?, backend? } }]`; listed in the *Analysis* menu under the plugin's name, so leave that name out of `title`. `shortLabel` (at most 24 characters) is what the toolbar shows after the plugin's name; a plugin with one mode is shown by its name alone. `description` is one line in the menu |
 | `minViewerVersion` | the oldest viewer the plugin works with, such as `"1.3.0"`. An older viewer lists the plugin as *Incompatible*, says which version it needs, and does not load it. Viewers before 1.3 ignore the field |
 | `technology` | which of the data entered by hand in the *Technology* window the results follow, beyond values of single layers: `"dielectrics"` (with the substrate), `"roles"` (and `sameAs`), `"connections"` (`lowerLayer`, `upperLayer`), `"widths"` (`rhoVsWidth`). The window marks the rest as *not used yet* by the plugin |
+| `examples` | layouts the plugin brings along: `[{ "id": "oscillator", "name", "description", "layout": "examples/oscillator.json", "mode"? }]`, see [Examples](#examples) |
 | `provides` | names of services for other plugins |
 | `settings` | `true` when the module registers a page with `api.ui.settings()`; shows *Settings* before the plugin is loaded |
 | `backend` | see below; without it the plugin runs in the browser only |
+
+## Examples
+
+A plugin can put layouts into the *Examples* menu, where they are listed under its name while it is enabled:
+
+```json
+"examples": [
+  { "id": "oscillator", "name": "LC oscillator with currents", "description": "A fictional oscillator with a simulated record",
+    "layout": "examples/oscillator.json", "mode": "my-mode" }
+]
+```
+
+`id` is 1 to 40 of `a-z`, `0-9` and `-`. `layout` is a layout JSON (`.json` or `.json.gz`, [LAYOUT_JSON.md](LAYOUT_JSON.md)) inside the plugin's
+directory; links that lead out of it are refused. `mode` is started when somebody opens the example from the menu, or with
+`?example=` and without `?mode=`. A wrong entry is left out and named in the plugin manager.
+
+To the viewer it is the example `<plugin id>.<id>`: `?example=my-plugin.oscillator`, `GET /api/examples/my-plugin.oscillator`, layout
+key `example/my-plugin.oscillator`. `api.layout.sourcePath()` gives the real file, so that a backend finds what lies next to it.
 
 ## Shared backend service
 
@@ -211,7 +230,7 @@ Loopback and same-origin only, like the rest of the local API.
 | `GET /api/extensions` | what the page loads: every extension with `enabled`, `plugin` (installed in a plugin directory), `settings` and `backend: { service, state, detail?, external? } \| null` |
 | `GET /api/plugins` | the same plus `directory`, `source`, the backend's last output, `directories`, `rejected` and `shadowed` |
 | `POST /api/plugins` | `{ "action": "enable" \| "disable" \| "restart", "id" }` or `{ "action": "rescan" }`; answers with the new list. `restart` answers when the backend is ready, or with `VL3D-E8010` |
-| `GET /api/plugins/doctor` | `{ checks: [{ id, level: "ok" \| "warning" \| "error", message, hint? }] }`; starts nothing |
+| `GET /api/plugins/doctor` | `{ checks: [{ id, level: "ok" \| "warning" \| "error", message, hint?, command? }] }`: which Python reads stream files, which traces nets and which runs the plugins, then each plugin; starts no backend |
 | `ANY /api/services/<service>/<path>` | proxy to the root of a shared service, while an enabled plugin uses it |
 
 `state` is `stopped`, `starting`, `ready` or `error`. A plugin made for a newer viewer has `incompatible` with the reason; the lists also give

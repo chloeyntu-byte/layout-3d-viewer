@@ -6,7 +6,8 @@ import { canvas, pinAnnotation, pinPulse, pinsToggle, routingToggle } from './do
 import { boxCenter, boxSize, clamp, escapeHtml } from './util.js';
 import { styleSpec } from './theme.js';
 import { camera, pinRoot } from './scene-graph.js';
-import { layerBaseY, layerVisualHeight, stackHeight, verticalUnit, worldX, worldZ } from './layers.js';
+import { layerBaseY, layerVisualHeight, stackHeight, worldX, worldZ } from './layers.js';
+import { pinMarkerGap } from './camera.js';
 import { clearGroup } from './materials.js';
 import { updateAllColors } from './colors.js';
 import { requestRender } from './render-loop.js';
@@ -26,7 +27,7 @@ export function pinPosition(pin) {
   const layer = S.layerMeta.has(pin.layer) ? pin.layer : S.currentData.layers.at(-1)?.name;
   return new THREE.Vector3(
     worldX(center.x),
-    layerBaseY(layer) + layerVisualHeight(layer) + Math.max(verticalUnit() * 0.06, 0.03),
+    layerBaseY(layer) + layerVisualHeight(layer) + pinMarkerGap(),
     worldZ(center.y),
   );
 }

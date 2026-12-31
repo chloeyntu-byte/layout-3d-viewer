@@ -3,6 +3,7 @@
 // judged on the layout at once. Imported on first use.
 import { createKit } from '../../kit/index.js';
 import { el } from '../../kit/dom.js';
+import { editsFromDocument, namesAreOpen } from '../../tech-model.js';
 import { parseJson, saveJson } from './json-file.js';
 import { createCompleteness, createDielectricsView, createLayersView, createWidthTable, unusedNote } from './tech-panel-stack.js';
 
@@ -84,13 +85,13 @@ function originBadge(source, field) {
 let open = null;
 const histories = new Map(); // technology id -> edits before each change; Undo works after closing the window, too
 
-export function openTechPanel(tech, subscribe, options = {}) {
-  if (!open) open = createPanel(tech, subscribe);
+export function openTechPanel(tech, subscribe, options = {}, closed = null) {
+  if (!open) open = createPanel(tech, subscribe, closed);
   open.show(options);
   return open.handle;
 }
 
-function createPanel(tech, subscribe) {
+function createPanel(tech, subscribe, closed) {
   const returnFocus = document.activeElement;
   let history = [];          // of the open technology
   let signature = '';        // the layers the tables were built for
@@ -132,7 +133,7 @@ function createPanel(tech, subscribe) {
     return { key, box, input };
   });
   const go = (id, layer) => { tabs?.select(id); if (layer && VIEWS[id]) { chosen[id] = layer; wholeClass = false; tables.get(id)?.locate(layer); showEditor(); } };
-  const summary = createCompleteness(kit, { go, importProfile: () => chooseFile() });
+  const summary = createCompleteness(kit, { go, importProfile: () => chooseFile(), draw: () => tech.draw() });
   const body = el('div', 'tech-body');
   const form = el('section', 'tech-editor');
   const status = el('p', 'tech-status');
@@ -195,7 +196,7 @@ function createPanel(tech, subscribe) {
     const table = kit.table(container, {
       id: `technology-${id}`, label: `${spec.title} of the technology`, noun: 'layer', rowKey: 'name', search: false, exports: false, columnMenu: false,
       groupings: id === 'metal' || id === 'cut' ? [['group', spec.groupTitle]] : [], groupBy: id === 'metal' ? 'group' : '',
-      columns: [{ key: 'name', title: 'Layer', width: 66, grow: true, fixed: true },
+      columns: [{ key: 'name', title: 'Layer', width: 92, grow: true, fixed: true },
         ...spec.fields.filter((field) => !field.editorOnly).map((field) => ({
           key: field.key, title: field.unit ? `${field.short || field.title}, ${field.unit}` : field.title, width: field.width, align: 'left', numeric: !field.options && !field.layers, help: field.help,
           render: (row) => cell(row, field), note: (row) => originOf(row.layer.sources[field.key], field)[2] || '',
@@ -375,7 +376,7 @@ function createPanel(tech, subscribe) {
       : 'Metals at least this thick are "Thick" unless you set their class. Your value; clear the box to go back to the automatic one.';
     thresholdNote.replaceChildren(automatic ? kit.badge('auto', { title: threshold.title }) : originBadge('user'));
 
-    summary.update(tech.completeness(), table);
+    summary.update(tech.completeness(), table, tech.isDrawn());
     const limits = { profile: 0, user: 0, default: 0 };
     for (const layer of table.layers) for (const key of Object.keys(layer.limits)) limits[layer.sources[key]] += 1;
     notice.hidden = !limits.default || !['metal', 'cut'].includes(view);
@@ -428,12 +429,26 @@ function createPanel(tech, subscribe) {
     if (!chosenFile) return;
     const text = await chosenFile.text();
     file.value = '';
-    commit(() => tech.import(parseJson(text, chosenFile.name, 'E2026')), `Imported ${chosenFile.name}`);
+    let document = null;
+    say('');
+    try {
+      document = parseJson(text, chosenFile.name, 'E2026');
+      const pairs = tech.match(document);
+      const drawn = tech.get().layers;
+      if (Object.keys(pairs).length && namesAreOpen(editsFromDocument(document, drawn), pairs, drawn)) {
+        summary.askNames({ name: chosenFile.name, pairs, drawn, done: (names) => apply(document, chosenFile.name, names) });
+        return;
+      }
+    } catch (error) { say(error.message, true); return; }
+    apply(document, chosenFile.name);
+  });
+  function apply(document, fileName, names = null) {
+    commit(() => tech.import(document, { names }), `Imported ${fileName}`);
     const table = tech.get();
     const given = Object.keys(tech.edits().layers || {});
     const here = given.filter((name) => table?.layers.some((layer) => layer.name.toUpperCase() === name)).length;
-    if (!status.classList.contains('is-error') && given.length) say(`Imported ${chosenFile.name}: ${here} of its ${given.length} layers are in this layout`, !here);
-  });
+    if (!status.classList.contains('is-error') && given.length) say(`Imported ${fileName}: ${here} of its ${given.length} layers are in this layout`, !here);
+  }
 
   // Drag by the header (pointer only; the window also resizes from its corner).
   head.addEventListener('pointerdown', (event) => {
@@ -463,7 +478,16 @@ function createPanel(tech, subscribe) {
     root.remove();
     open = null;
     if (returnFocus?.isConnected) returnFocus.focus();
+    closed?.();
   }
+
+  // Drawing the window anew may leave the focus nowhere: Escape still means this window.
+  const onEscape = (event) => {
+    if (event.key !== 'Escape' || event.defaultPrevented || document.activeElement !== document.body || document.querySelector('dialog[open]')) return;
+    event.preventDefault(); event.stopPropagation(); close();
+  };
+  document.addEventListener('keydown', onEscape, true);
+  listeners.push(() => document.removeEventListener('keydown', onEscape, true));
 
   document.body.append(root);
   return {

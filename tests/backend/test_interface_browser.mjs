@@ -276,7 +276,7 @@ try {
   // ---- Technology: placeholder stack, thickness, profile ---------------------------------------------------------------
   await page.evaluate(() => window.VL3D.tech.openPanel({ layer: 'M6' }));
   const panel = page.locator('#techPanel');
-  assert.match(await panel.locator('.tech-heights').textContent(), /All metal thicknesses are placeholders.*not the heights drawn in 3D/s);
+  assert.match(await panel.locator('.tech-heights:not(.tech-undrawn)').textContent(), /All metal thicknesses are placeholders.*the 3D view when you close this window/s);
   const windowBox = await panel.boundingBox();
   assert.ok(windowBox.x >= 0 && windowBox.x + windowBox.width <= 1280);
   await shot(page, 'technology-placeholder');
@@ -289,7 +289,7 @@ try {
   assert.deepEqual([edited.layer.thicknessUm, edited.layer.sources.thicknessUm, edited.layer.thickClass, edited.events], [3.4, 'user', 'thick', ['user']]);
   assert.ok(Math.abs(edited.layer.zTopUm - edited.layer.zBottomUm - 3.4) < 1e-6);
   assert.deepEqual(edited.stack, drawn, 'the drawn stack does not change');
-  assert.match(await panel.locator('.tech-heights').textContent(), /^2 of 3 metal thicknesses are placeholders/);
+  assert.match(await panel.locator('.tech-heights:not(.tech-undrawn)').textContent(), /^2 of 3 metal thicknesses are placeholders/);
   await shot(page, 'technology-thickness');
   await pause(700); // saved on the server
   await panel.getByRole('button', { name: 'Close' }).click();
@@ -318,7 +318,7 @@ try {
   await third.evaluate(() => window.VL3D.tech.openPanel());
   await third.locator('#techImportFile').setInputFiles({ name: 'process.json', mimeType: 'application/json', buffer: Buffer.from(JSON.stringify({ schemaVersion: 1, id: 'fictional', streamLayers: { '1/0': { name: 'M5', thicknessUm: 0.9, electrical: { material: 'Cu' } }, '2/0': { name: 'M6', thicknessUm: 3 }, '3/0': { name: 'M9', thicknessUm: 1 }, '4/0': { name: 'M1', thicknessUm: 0.2 } } })) });
   await third.locator('.tech-status', { hasText: 'process.json: 3 of its 4 layers are in this layout' }).waitFor();
-  assert.equal(await third.locator('.tech-heights').isVisible(), false, 'nothing is a placeholder any more');
+  assert.equal(await third.locator('.tech-heights:not(.tech-undrawn)').isVisible(), false, 'nothing is a placeholder any more');
 
   // ---- no plugins: what to do -----------------------------------------------------------------------------------------------
   const bare = await open({ route: async (target) => {

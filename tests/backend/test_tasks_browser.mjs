@@ -77,7 +77,7 @@ try {
   assert.match(told.at(-1).message, /90,000 shapes/);
 
   // ---- opening is cancelled: the layout on screen stays ----
-  await page.route('**/data/BLANK.json', async (route) => { await pause(1500); await route.continue().catch(() => {}); });
+  await page.route('**/data/BLANK.json', async (route) => { await pause(6000); await route.continue().catch(() => {}); });
   await page.evaluate(() => { const select = document.querySelector('#cellSelect'); select.value = 'STREAM/BLANK/layout'; select.dispatchEvent(new Event('change', { bubbles: true })); });
   if (!(await page.evaluate(() => window.__VL3D_STATE.pendingLayoutKey))) await page.locator('#openCellBtn').click();
   await row('layout').waitFor();
@@ -124,11 +124,11 @@ try {
   const boxes = await page.evaluate(() => ['.vl3d-tasks', '.vl3d-ext-legend', '#viewport'].map((name) => { const { top, bottom } = document.querySelector(name).getBoundingClientRect(); return [top, bottom]; }));
   assert.ok(boxes[1][1] <= boxes[0][0], 'the legend is above the rows'); assert.ok(boxes[2][1] - boxes[0][1] >= 80, 'the scale bar is below them');
   await shot('tasks-running');
-  const badge = page.locator('.vl3d-tasks-badge');
+  const badge = page.locator('.vl3d-tasks-badge:not(.vl3d-tasks-recent)');
   await badge.focus(); await page.keyboard.press('Enter');
   assert.deepEqual([await row('a').isVisible(), await badge.textContent(), await badge.getAttribute('aria-expanded')], [false, '2 running', 'false']);
   await page.evaluate(() => window.b.fail(new Error('The license server did not answer')));
-  await page.waitForFunction(() => /1 running · 1 failed/.test(document.querySelector('.vl3d-tasks-badge').textContent));
+  await page.waitForFunction(() => /1 running · 1 failed/.test(document.querySelector('.vl3d-tasks-badge:not(.vl3d-tasks-recent)').textContent));
   await page.keyboard.press('Enter');
   assert.match(await row('b').textContent(), /license server did not answer/);
   await row('a').locator('.vl3d-task-close').click();
@@ -137,7 +137,50 @@ try {
   assert.equal(await row('b').getAttribute('data-state'), 'failed', 'an error stays until it is dismissed');
   await shot('tasks-failed');
   await row('b').locator('.vl3d-task-close').click();
-  await page.waitForFunction(() => document.querySelector('.vl3d-tasks').hidden);
+  // What has ended goes into one line; the last few are listed on demand, the area stays below about a third of the picture.
+  await page.waitForFunction(() => document.querySelector('.vl3d-tasks-badge:not(.vl3d-tasks-recent)').hidden && !document.querySelector('.vl3d-task'));
+  const recent = page.locator('.vl3d-tasks-recent');
+  assert.equal(await recent.textContent(), 'Cancelled: Full extraction', 'what ended last');
+  assert.equal(await recent.evaluate((element) => element === document.activeElement), true, 'the keyboard goes on from there');
+  await recent.press('Enter');
+  const history = await page.locator('.vl3d-tasks-history > li').allTextContents();
+  assert.match(history[1], /^Exporting.*Failed · The license server did not answer$/);
+  assert.match(history[0], /^Full extraction.*Cancelled$/);
+  await shot('tasks-recent');
+  await recent.press('Escape');
+  assert.equal(await page.locator('.vl3d-tasks-history').isVisible(), false);
+  await page.setViewportSize({ width: 1280, height: 720 });
+  await page.evaluate(async () => {
+    window.many = [1, 2, 3, 4, 5].map((k) => window.VL3D.ui.tasks.start({ id: `many${k}`, title: `Job ${k}` }));
+    window.many[0].update({ fraction: 0.94, detail: '222 of 224 nets' }); window.many[1].update({ done: 0, total: 1 });
+    for (const task of window.many) await task.paint();
+  });
+  const share = await page.evaluate(() => { const list = document.querySelector('.vl3d-tasks-list').getBoundingClientRect().height, picture = document.querySelector('#viewport').getBoundingClientRect().height; return list / picture; });
+  assert.ok(share < 0.4, `the rows take ${share} of the height`);
+  assert.match(await page.locator('.vl3d-tasks-more').textContent(), /^\d more$/);
+  assert.equal(await row('many1').locator('.vl3d-task-amount').textContent(), '94% of work', 'the share is not the one of the nets');
+  assert.doesNotMatch(await row('many2').locator('.vl3d-task-step').textContent(), /0 of 1/);
+  await shot('tasks-many-1280');
+  await page.evaluate(() => { for (const task of window.many) task.done(); });
+  await page.waitForFunction(() => !document.querySelector('.vl3d-task'));
+  await page.setViewportSize({ width: 1440, height: 900 });
+  await pause(1200); // the picture of the new size, which may take a row of its own
+  await page.waitForFunction(() => window.__VL3D_STATE.idleRender && !window.VL3D.ui.tasks.list().length);
+
+  // Cancelled is not done, also when only the badge is seen.
+  await page.evaluate(() => { const task = window.VL3D.ui.tasks.start({ id: 'only', title: 'Only' }); task.paint().then(() => task.cancelled()); });
+  await page.waitForFunction(() => document.querySelector('.vl3d-tasks-badge:not(.vl3d-tasks-recent)').textContent === '1 cancelled', undefined, { timeout: 5000 });
+  // Rows keep their place while others come and go.
+  const topOf = (id) => page.evaluate((wanted) => Math.round(document.querySelector(`.vl3d-task[data-task="${wanted}"]`).getBoundingClientRect().top), id);
+  await page.waitForFunction(() => !document.querySelector('.vl3d-task'));
+  await page.evaluate(async () => { const { tasks } = window.VL3D.ui; window.row1 = tasks.start({ id: 'row1', title: 'One' }); window.row2 = tasks.start({ id: 'row2', title: 'Two' }); await window.row1.paint(); await window.row2.paint(); });
+  const place = await topOf('row2');
+  await page.evaluate(() => window.row1.done());
+  await page.waitForFunction(() => !document.querySelector('.vl3d-task[data-task="row1"]'), undefined, { timeout: 5000 });
+  assert.equal(await topOf('row2'), place, 'the row above stays when the one below leaves');
+  await page.evaluate(async () => { window.row3 = window.VL3D.ui.tasks.start({ id: 'row3', title: 'Three' }); await window.row3.paint(); });
+  assert.equal(await topOf('row2'), place, 'and when a new one comes');
+  await page.evaluate(() => { window.row2.done(); window.row3.done(); });
 
   // ---- a technology from nothing ----
   await open('BLANK');
@@ -173,6 +216,7 @@ try {
   await panel.getByRole('button', { name: 'Make one per layer and gap' }).click();
   const constant = panel.getByLabel('Dielectric constant of L31_D0 to L32_D0');
   await constant.fill('2.8'); await constant.press('Enter');
+  await panel.getByRole('button', { name: 'Confirm constants' }).click();
   await panel.getByLabel('Substrate resistivity', { exact: false }).fill('10'); await panel.getByLabel('Substrate resistivity', { exact: false }).press('Enter');
   assert.deepEqual(await page.evaluate(() => { const { dielectrics, substrate } = window.VL3D.tech.get(); return [dielectrics.length, dielectrics.find((slab) => slab.name === 'L31_D0 to L32_D0').epsilonR, substrate.resistivityOhmCm]; }), [6, 2.8, 10]);
   await shot('technology-dielectrics');

@@ -118,7 +118,7 @@ Placeholders in `command`, `env` values and `cwd`:
 | Placeholder | Value |
 |---|---|
 | `{port}` | the free loopback port chosen for this start (`command`, `env`) |
-| `{python}` | `VL3D_PYTHON`, else the configured native Python (`native.nativePython`) or `tools.python`, else `python3` (`command`, `env`) |
+| `{python}` | the Python of the plugins: `VL3D_PLUGIN_PYTHON`, `tools.pluginPython` of the configuration (`vl3d setup --python FILE --write`), `VL3D_PYTHON`, the native Python (`native.nativePython`), `tools.python`, `python3` (`command`, `env`) |
 | `{extensionDir}` | absolute path of the extension directory (`command`, `env`; `cwd` may start with it and must stay inside the directory) |
 
 * `url` must be `http://` on `127.0.0.1`, `localhost` or `[::1]`.
@@ -139,6 +139,7 @@ Analysis-mode fields (optional; unknown fields are ignored):
 |---|---|
 | `activation` | `"startup"` (default): import the entry at boot and call `activate(api)`. `"lazy"`: import it only on the first activation of one of its `modes` or the first `api.services.get()` of something it `provides`; until then none of its code runs |
 | `modes` | `[{ id, title, shortLabel?, description?, order?, requires?: { layout?, backend? } }]`, listed in the *Analysis* switcher without loading the extension. `id` is `[a-z0-9-]`, unique across all extensions (a duplicate is rejected with `VL3D-E2024`). The module registers the implementation with `api.modes.register({ id, activate, deactivate })` when it is loaded |
+| `examples` | layouts for the *Examples* menu, see [PLUGINS.md](PLUGINS.md#examples) |
 | `technology` | technology data the results follow, see [PLUGINS.md](PLUGINS.md#manifest) |
 | `provides` | service names (`[A-Za-z0-9._-]`) the extension provides with `api.services.provide()` |
 | `settings` | `true` when the module registers a settings page (`api.ui.settings()`) |
@@ -512,12 +513,15 @@ The handle:
   and `etaS`. With neither a count nor a fraction the length is unknown: the bar sweeps and only stage and time are shown.
 * `stages` (the whole list again, with new weights if they are known better) and `kind` may change while the task runs, when it turns out what
   the work consists of; the current stage stays when its `id` is still in the list.
-* `etaS`: seconds left according to the caller; it counts down and disappears when overdue. `null` says that it cannot
-  be told. Without `etaS` the viewer measures the speed and shows the time left only while the speed is steady.
+* `etaS`: seconds left according to the caller, as often as it is known; it counts down and disappears when overdue. It is shown once a few reports
+  in a row name about the same end, and hidden while they do not: report what you have, the task area decides. `null` says that it cannot be told. Without `etaS` the viewer measures the speed and shows the time left only while the speed is steady.
 * `done(detail?)`, `fail(message)`, `cancelled(detail?)`: a failed row stays until it is dismissed, the others leave after
-  a moment. A `fail` after the user cancelled counts as cancelled. All later calls have no effect.
+  a moment and can be read in the list *Recent* below the rows, with `detail`. A `fail` after the user cancelled counts as cancelled. All later calls have no effect.
 * `await task.paint()`: shows the row at once and resolves when it has been painted. Use it before work that blocks the page.
 * `active`: `false` when it has ended or was taken over.
+
+At most three rows are shown, fewer in a low window. A share next to a count of something else (`fraction: 0.94, detail: '222 of 224 nets'`) reads
+“94% of work”; a count of one (`total: 1`) is not shown. A script that keeps the page busy stops the texts, so split long work or `await` between parts.
 
 Report progress only from work that was done or from a stage that was reached, never from a timer. Rows appear after
 0.4 s, so short work may be reported too. One wait is one row: a caller that passes `onProgress` to
@@ -693,7 +697,9 @@ api.on('tech:changed', recompute);
 | `import(document)` | replaces the edits by those of an exported file, by the non-generic values of a hand-written `vl3d.tech.v1` table, or by a [layer profile](LAYER_PROFILES.md): roles, connections, electrical data, dielectrics, substrate, and every height it does not mark `approximate`. Layers of a stream file without names are found by their numbers. What the layout says already is not taken as an edit |
 | `exportProfile()` | the table as a [layer profile](LAYER_PROFILES.md), for the next import of layouts of this technology |
 | `completeness()` | what the results of the official plugins rest on: `[{ plugin, complete, results: [{ result, complete, checks: [{ what, view, layers, total, given }] }] }]`; `layers` are those without a real value |
-| `suggestDielectrics()` | one slab beside each wire and one in each gap, with `defaultEpsilonR` |
+| `match(document)` | before `import()`: `{ NAME_IN_THE_FILE: 'LAYER' \| '' }` for the layers this layout does not have under that name; `M6`, `MET6` and `METAL6` are taken for the same. Pass a completed one as `import(document, { names })` |
+| `isDrawn()`, `draw()` | is the 3D view drawn with the heights and roles of the table; draw it so |
+| `suggestDielectrics()` | one slab beside each wire and one in each gap, with `defaultEpsilonR`, marked `assumed` until somebody confirms the constant |
 | `defaults()` | the generic values, with a `note` that says what they are; `limits({ material, thicknessUm, heightUm })` is the [estimated limit](#default-limits) of a line in mA/µm² (`{ avg, rms, peak }`) with the assumptions in use, `assumptions` their defaults |
 | `openPanel({ role?, layer? })` | opens the *Technology* window, optionally at a layer: use it where a result depends on a placeholder |
 
@@ -734,8 +740,11 @@ api.on('tech:changed', recompute);
   data and the height is only what the drawing uses: say so next to every result that depends on it; `'derived'` when an edit
   below moved the layer. A layer grows upwards from its bottom face. The place of a wire is set by `gapBelowUm`, the dielectric down to the next wire, or by `zBottomUm`, which holds
   whatever changes below. Everything above moves along, with the vias and dielectrics in a gap that is stretched, unless the layer has
-  `moveAbove: false`: then only its own vias follow. **Edits change this table only**: `api.stack` and the 3D view keep the
-  heights that are drawn. For physics take heights from `api.tech`, for placing objects in the scene take them from `api.stack`.
+  `moveAbove: false`: then only its own vias follow.
+* **What is drawn**: `get()` has a new value at once, `api.stack` and the 3D view follow when the layout is drawn again. That happens by itself after
+  a change of roles or connections, and for heights when the window is closed, provided the file had only drawing heights. Where it had real
+  ones the user decides (*Draw at these heights*, `draw()`). To plugins it is a reload of the layout: `layout:loaded` and `layout:reloaded` with
+  `changed.shapes: null`. For physics take heights from `api.tech`, for placing objects in the scene take them from `api.stack`.
 * **Roles**: a layer the importer does not know (a stream file without a layer map) gets its `role` from the user, or counts as another layer (`sameAs`).
   A via or contact lies between `lowerLayer` and `upperLayer` when these are given. That is enough to build a stack from nothing; `exportProfile()`
   keeps it for the next import, which then also draws it.
