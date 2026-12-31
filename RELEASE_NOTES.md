@@ -1,4 +1,14 @@
-# Layout 3D Viewer 1.3.0
+# Layout 3D Viewer 1.3.1
+
+Fixes for what a run through complete designs brought up:
+
+- OA libraries open with layer profiles that note where a connection comes from.
+- A contact that lands on poly and diffusion keeps both after a layer profile was imported.
+- *Technology* names the wires that are still placeholders, and says that a given sheet resistance does not follow a new thickness, with a button to scale it.
+- In a narrow window the panel of an analysis comes to the front.
+- A layer found with the find box no longer stays the only one shown.
+
+The rest of these notes is about 1.3 as a whole.
 
 VL3D becomes an engine with a plugin platform: the viewer opens, searches, cuts and renders layouts, and analysis comes from plugins that you switch on in the *Analysis* menu.
 

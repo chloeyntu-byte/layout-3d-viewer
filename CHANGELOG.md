@@ -1,5 +1,15 @@
 # Changelog
 
+## 1.3.1 (2026-12-31)
+
+- OA libraries open with a layer profile that says where its connections come from (`connectivitySource`), as stream files and the *Technology* window did already.
+- *Technology* names the wires whose values are still placeholders when only a few are left, and says so after an import. After a new thickness it says that a given sheet resistance stays, and offers to scale it.
+- Contacts and vias keep all layers they land on, such as poly and diffusion, when a layer profile is imported (`lowerLayers`, `upperLayers` in `api.tech` and `api.stack`); before, only the first was kept and the others lost their connection. *Vias and contacts → From* offers poly and diffusion together.
+- In a narrow window, choosing an analysis brings its panel to the front; the tab is called *Analysis* meanwhile.
+- A layer found with the find box is shown alone only until something else is looked for, the box is emptied or an analysis starts.
+- `/favicon.ico` is answered without an error.
+- The backend of the example plugins ends when its viewer was killed; plugin authors: see *End of life* in `docs/PLUGINS.md`.
+
 ## 1.3.0 (2026-12-31)
 
 VL3D is now an engine with a plugin platform. It opens, searches, cuts and renders layouts; analysis lives in plugins,
