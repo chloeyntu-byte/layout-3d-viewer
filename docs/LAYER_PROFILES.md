@@ -84,7 +84,7 @@ signatures; ambiguous matches fall back to `generic` and report a diagnostic.
 
 See `profiles/example-process.json` for a complete file. Properties accepted for layers and rules:
 `kind`, `semantic`, `routing`, `defaultVisible`, `metal`, `lowerMetal`, `upperMetal`, `lowerLayer`,
-`upperLayer`, `lowerLayers`, `upperLayers`, `stackIndex`, `thicknessUm`, `thicknessSource`, `zBottomUm`, `zTopUm`,
+`upperLayer`, `lowerLayers`, `upperLayers`, `stackIndex`, `thicknessUm`, `thicknessSource`, `connectivitySource`, `zBottomUm`, `zTopUm`,
 `approximate`. Units are micrometres.
 
 ### Optional electrical data

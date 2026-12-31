@@ -10,6 +10,8 @@ import json
 import math
 import os
 import sys
+import threading
+import time
 from http.server import BaseHTTPRequestHandler, HTTPServer
 
 SESSIONS = {}
@@ -89,5 +91,13 @@ class Handler(BaseHTTPRequestHandler):
         pass
 
 
+def end_with(parent):
+    """The viewer stops its backends; one whose viewer was killed notices by itself."""
+    while os.getppid() == parent:
+        time.sleep(1)
+    os._exit(0)
+
+
 if __name__ == "__main__":
+    threading.Thread(target=end_with, args=(os.getppid(),), daemon=True).start()
     HTTPServer(("127.0.0.1", int(sys.argv[sys.argv.index("--port") + 1])), Handler).serve_forever()

@@ -2526,6 +2526,11 @@ async function handleStatic(req, res, pathname, search) {
     send(res, 400, 'Bad request');
     return;
   }
+  if (pathname === '/favicon.ico') { // browsers ask for it by themselves
+    res.writeHead(204, { 'cache-control': 'max-age=86400' });
+    res.end();
+    return;
+  }
   if (pathname === '/') {
     redirect(res, `/public/${search}`);
     return;

@@ -93,7 +93,7 @@ MAX_FREE_FORM_BYTES = 64 * 1024
 PROPERTY_KEYS = set((
     "kind", "semantic", "routing", "defaultVisible", "metal", "lowerMetal",
     "upperMetal", "lowerLayer", "upperLayer", "lowerLayers", "upperLayers", "stackIndex",
-    "thicknessUm", "thicknessSource", "zBottomUm", "zTopUm", "approximate",
+    "thicknessUm", "thicknessSource", "zBottomUm", "zTopUm", "approximate", "connectivitySource",
 ) + ELECTRICAL_PROPERTY_KEYS)
 STREAM_LAYER_KEYS = PROPERTY_KEYS | set(("name", "purpose", "color"))
 STREAM_LAYER_KEY = re.compile(r"^[0-9]+(?:[/:][0-9]+)?$")
@@ -161,7 +161,7 @@ def _validate_properties(properties, label):
             _number(properties[key], "%s %s" % (label, key))
     if "thicknessUm" in properties:
         _number(properties["thicknessUm"], "%s thicknessUm" % label, positive=True)
-    for key in ("lowerLayer", "upperLayer", "thicknessSource"):
+    for key in ("lowerLayer", "upperLayer", "thicknessSource", "connectivitySource"):
         if key in properties:
             if not isinstance(properties[key], str) or not properties[key].strip():
                 _fail("E5005", "%s %s must be a non-empty string" % (label, key))

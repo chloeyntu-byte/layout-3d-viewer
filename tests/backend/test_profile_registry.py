@@ -132,6 +132,21 @@ class ProfileRegistry(unittest.TestCase):
         self.assertEqual(detection['status'],'ambiguous')
         self.assertEqual(set(detection['candidates']),{'example-process','another-process'})
 
+    def test_where_a_connection_comes_from_may_be_noted(self):
+        via={'name':'VX','purpose':'drawing','kind':'via','semantic':'via','lowerLayer':'MX','upperLayer':'MY','connectivitySource':'explicit-stream-map'}
+        profile={'schemaVersion':1,'id':'made-elsewhere','version':1,'extends':'generic','streamLayers':{'7/0':via},
+                 'rules':[{'layers':['VY'],'properties':dict((key,value) for key,value in via.items() if key not in ('name','purpose'))}]}
+        with tempfile.TemporaryDirectory() as directory:
+            path=os.path.join(directory,'made-elsewhere.json')
+            def load(document):
+                with open(path,'w') as handle:json.dump(document,handle)
+                return profiles.load_registry([directory])
+            registry=load(profile)
+            info=profiles.classify_layer(registry,registry['profiles']['made-elsewhere'],'VY','drawing')
+            self.assertEqual((info['lowerLayer'],info['upperLayer']),('MX','MY'))
+            profile['streamLayers']['7/0']=dict(via,connectivitySource=1)
+            with self.assertRaisesRegex(profiles.ProfileError,'connectivitySource must be a non-empty string'):load(profile)
+
     def test_generic_via_spelling_is_approximate_and_unambiguous(self):
         cases={'VIA12':(1,2),'VIA10':(10,11),'VIA910':(9,10),'VIA1011':(10,11),
                'VIA_9_10':(9,10),'VIA-10-11':(10,11),'V10':(10,11),'V_9':(9,10),

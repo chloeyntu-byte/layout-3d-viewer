@@ -44,8 +44,11 @@ function occupiedPort() {
   });
 }
 
+const made = [];
+process.on('exit', () => { for (const directory of made) rmSync(directory, { recursive: true, force: true }); });
 function fixture() {
   const root = mkdtempSync(join(tmpdir(), 'vl3d-doctor-'));
+  made.push(root);
   const home = join(root, 'home');
   const project = join(root, 'project');
   const bin = join(root, 'bin');

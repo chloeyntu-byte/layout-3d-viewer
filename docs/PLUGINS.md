@@ -222,7 +222,7 @@ layout, one index and one cache, by naming the same `service`:
   `{extensionDir}` are replaced in `command` and `env`. A `PYTHONPATH` in `env` is put before the user's own, not instead of it.
 * **Request headers**: `X-Forwarded-Prefix` (the route's prefix above) and, for plugin requests, `X-VL3D-Extension: <plugin>`.
 * **Errors**: answer with a non-2xx status and `{ "error": { "code", "message" } }`; `api.backend.json` throws it.
-* **End of life.** Disabling the last plugin that uses a service stops it, as does the end of the server (SIGTERM, then
+* **End of life.** A viewer that is killed cannot stop its backends: let yours end by itself when its parent process changes, as `examples/plugins/shared-service/serve.py` does. Disabling the last plugin that uses a service stops it, as does the end of the server (SIGTERM, then
   SIGKILL after 3 seconds). A service that exits is started again by the next request; until then its state is *Failed*
   with the exit code and the last output. Sessions are lost with the process: on an unknown session, create a new one.
 * `"service"` with `"url": "http://127.0.0.1:PORT"` instead of `command` uses a program you started yourself, for example under a debugger.

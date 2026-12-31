@@ -270,6 +270,18 @@ try {
   const failing = cli('doctor');
   assert.equal(failing.status, 1);
   assert.match(failing.stdout, /FAIL\] alpha: Service fake-core exited[\s\S]*refusing to start/);
+  assert.equal((await call('/favicon.ico')).status, 204, 'what a browser asks for by itself is no error');
+  // The backend of the example plugins ends also when its viewer was killed and could not stop it.
+  const viewer = spawn(process.execPath, ['-e', `const { pid } = require('node:child_process').spawn(process.argv[1], [process.argv[2], '--port', '0'], { detached: true, stdio: 'ignore' }); console.log(pid); setInterval(() => {}, 1000);`,
+    process.env.VL3D_PYTHON || 'python3', join(root, 'examples/plugins/shared-service/serve.py')], { stdio: ['ignore', 'pipe', 'inherit'] });
+  const orphan = Number(await new Promise((done) => viewer.stdout.once('data', (value) => done(String(value)))));
+  try {
+    await new Promise((done) => setTimeout(done, 1500));
+    assert.ok(alive(orphan), 'it runs as long as the viewer');
+    viewer.kill('SIGKILL');
+    for (let attempt = 0; attempt < 100 && alive(orphan); attempt += 1) await new Promise((done) => setTimeout(done, 50));
+    assert.ok(!alive(orphan), 'and no longer');
+  } finally { viewer.kill('SIGKILL'); if (alive(orphan)) process.kill(orphan, 'SIGKILL'); }
   const pid = (await call('/api/ext/beta/x')).json.pid;
   child.kill('SIGTERM');
   await new Promise((done) => child.once('exit', done));
