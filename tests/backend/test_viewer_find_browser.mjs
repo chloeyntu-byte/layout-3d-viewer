@@ -213,6 +213,16 @@ try {
   assert.equal(await page.locator('[data-action="trace-shape"]').count(), 1, 'unnamed shape: trace is offered, not started');
   assert.equal((await state(page)).physicalTracePending, false);
 
+  // A layer that was looked for is shown alone, until something else is looked for or the box is emptied.
+  const alone = async () => (await state(page)).layerSolo;
+  const find = async (text) => { await page.locator('#findAll').fill(text); await page.waitForSelector('#findResults .find-row'); await page.keyboard.press('Enter'); await idle(page); };
+  await page.keyboard.press('Escape');
+  await find('l:M3'); assert.equal(await alone(), 'M3');
+  await page.locator('#findAll').fill(''); await idle(page); assert.equal(await alone(), '', 'an empty box');
+  await find('l:M3'); await find('t:out'); assert.equal(await alone(), '', 'another search');
+  await page.evaluate(() => window.VL3D.view.soloLayer('M3')); await find('t:out'); assert.equal(await alone(), 'M3', 'one that was chosen stays');
+  await page.evaluate(() => window.VL3D.view.soloLayer(null)); await page.keyboard.press('Escape');
+
   // Examples menu opens another example.
   await page.locator('#examplesBtn').click();
   await page.locator('#toolbarExampleMenu button[data-example-id="octagon-inductor"]').click();

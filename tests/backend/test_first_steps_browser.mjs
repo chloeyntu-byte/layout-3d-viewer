@@ -135,6 +135,18 @@ try {
   assert.equal(await panel.evaluate((node) => [...node.querySelectorAll('.tech-field-head > span:first-child')].every((label) => label.scrollWidth <= label.clientWidth + 1)), true, 'also in a small window');
   await shot('technology-1280x720');
   await page.setViewportSize({ width: 1600, height: 960 });
+  // A thickness changes a sheet resistance that was given only when asked to.
+  await panel.getByRole('tab', { name: /Metals/ }).click();
+  await panel.locator('.vl3d-kit-tr[data-key="METAL6"]').click();
+  const thickness = panel.locator('.tech-editor [data-field="thicknessUm"] input');
+  await thickness.fill('0.6'); await thickness.press('Enter');
+  const sheetNow = () => page.evaluate(() => window.VL3D.tech.get().layers.find((layer) => layer.name === 'METAL6').sheetResistanceOhmSq);
+  assert.match(await panel.locator('.tech-follow').textContent(), /Sheet R stays at 1100 mΩ.*changes C, not R/);
+  await shot('technology-sheet-stays');
+  await panel.locator('.tech-follow button').click();
+  assert.equal(await sheetNow(), 0.55); assert.equal(await panel.locator('.tech-follow').isVisible(), false);
+  await panel.locator('.tech-foot').getByRole('button', { name: 'Undo' }).click(); await panel.locator('.tech-foot').getByRole('button', { name: 'Undo' }).click();
+  assert.equal(await sheetNow(), 1.1);
   // A layer in the wrong place is said, and nothing else moves with it unless that is asked for.
   const heightsNow = () => page.evaluate(() => Object.fromEntries(window.VL3D.tech.get().layers.map((layer) => [layer.name, layer.zBottomUm])));
   const former = await heightsNow();
@@ -186,6 +198,15 @@ try {
   await page.waitForFunction(() => window.__VL3D_STATE?.cell === 'NAMED' && window.demo.modes.list().find((mode) => mode.id === 'demo-mode').active); await idle();
   assert.equal(await page.evaluate(() => window.VL3D.layout.sourcePath()), join(plugin, 'examples/named.json'), 'the real file, for what lies beside it');
   assert.match(page.url(), /example=demo\.named/);
+  // In a narrow window the panels are tabs: the one of the analysis comes to the front.
+  await page.evaluate(() => window.VL3D.modes.deactivate());
+  await page.setViewportSize({ width: 720, height: 1100 }); await page.locator('#explorerTab').click(); await idle();
+  assert.equal(await page.locator('.inspector-panel').isVisible(), false);
+  await page.evaluate(() => window.VL3D.modes.activate('demo-mode')); await idle();
+  assert.equal(await page.locator('#inspectorModeSlot summary').isVisible(), true, 'the panel is seen');
+  assert.deepEqual([await page.locator('#pinsTab').textContent(), await page.locator('#pinsTab').getAttribute('aria-pressed')], ['Analysis', 'true']);
+  await shot('narrow-analysis');
+  await page.setViewportSize({ width: 1600, height: 960 });
   await page.reload(); await page.waitForFunction(() => window.__VL3D_STATE?.cell === 'NAMED' && window.demo?.modes.list().find((mode) => mode.id === 'demo-mode').active, undefined, { timeout: 30000 });
   await page.evaluate(() => window.VL3D.plugins.open());
   assert.match(await page.locator('#vl3dPluginsDialog [data-plugin="demo"]').textContent(), /example outside: examples\/outside\.json must be a file inside the plugin.*example up: layout must stay inside/s);

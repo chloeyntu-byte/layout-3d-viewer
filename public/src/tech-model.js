@@ -23,7 +23,8 @@ export const CUT_LIMITS = Object.freeze(['iAvgMaPerCut', 'iRmsMaPerCut', 'iPeakM
 const NUMBER_FIELDS = Object.freeze(['thicknessUm', 'conductivitySPerM', 'sheetResistanceOhmSq', 'resistancePerCutOhm']);
 const LIMIT_FIELDS = Object.freeze([...J_LIMITS, ...CUT_LIMITS]);
 const NAME_FIELDS = Object.freeze(['sameAs', 'lowerLayer', 'upperLayer']);
-const LAYER_FIELDS = new Set(['material', 'thickClass', 'cutSizeUm', 'limits', ...NUMBER_FIELDS, 'role', ...NAME_FIELDS, 'zBottomUm', 'gapBelowUm', 'moveAbove', 'rhoVsWidth']);
+const LIST_FIELDS = Object.freeze({ lowerLayers: 'lowerLayer', upperLayers: 'upperLayer' }); // all of them, where a cut lands on several; the other names the first
+const LAYER_FIELDS = new Set(['material', 'thickClass', 'cutSizeUm', 'limits', ...NUMBER_FIELDS, 'role', ...NAME_FIELDS, ...Object.keys(LIST_FIELDS), 'zBottomUm', 'gapBelowUm', 'moveAbove', 'rhoVsWidth']);
 const TOP_FIELDS = Object.freeze(['thickThresholdUm', 'assumptions', 'layers', 'dielectrics', 'dielectricBasis', 'defaultEpsilonR', 'backgroundEpsilonR', 'substrate']);
 
 // Textbook bulk conductivity at room temperature, S/m. Not process data.
@@ -174,7 +175,13 @@ export function buildTechnology({ layers: given = [], edits = {}, dielectrics = 
     const own = editsOf(layer);
     const role = own.role || roleOf(layer);
     const cut = isCutRole(role);
-    return { ...layer, semantic: role, lowerLayer: cut ? own.lowerLayer || layer.lowerLayer : undefined, upperLayer: cut ? own.upperLayer || layer.upperLayer : undefined, alias: aliasOf(layer) };
+    const ends = {};
+    for (const [many, one] of Object.entries(LIST_FIELDS)) {
+      const list = (own[many] || (own[one] ? [] : layer[many]) || []).filter((name) => names.has(upper(name)));
+      ends[many] = cut && list.length > 1 ? list : undefined;
+      ends[one] = !cut ? undefined : own[many] && list.length && !names.has(upper(own[one])) ? list[0] : own[one] || layer[one];
+    }
+    return { ...layer, semantic: role, ...ends, alias: aliasOf(layer) };
   });
   const real = layers.filter((layer) => !layer.alias);
 
@@ -212,11 +219,12 @@ export function buildTechnology({ layers: given = [], edits = {}, dielectrics = 
       zBottomUm: setsHeight(layer) ? 'user' : drawn || (zBottomUm !== layer.zBottomUm || between ? 'derived' : 'profile'),
     } : {};
     if (own.role) sources.role = 'user';
-    for (const key of ['lowerLayer', 'upperLayer']) if (layer[key]) sources[key] = own[key] ? 'user' : 'profile';
+    for (const key of ['lowerLayer', 'upperLayer']) if (layer[key] || layer[`${key}s`]) sources[key] = own[key] || own[`${key}s`] ? 'user' : 'profile';
     const record = {
       name: layer.name, role, zBottomUm, zTopUm, thicknessUm,
       approximate: layer.approximate === true && set == null && !between,
       ...(layer.lowerLayer ? { lowerLayer: layer.lowerLayer } : {}), ...(layer.upperLayer ? { upperLayer: layer.upperLayer } : {}),
+      ...(layer.lowerLayers ? { lowerLayers: layer.lowerLayers } : {}), ...(layer.upperLayers ? { upperLayers: layer.upperLayers } : {}),
       ...(own.moveAbove === true ? { moveAbove: true } : {}),
       material: null, materialSource: 'assumed', conductivitySPerM: null, sheetResistanceOhmSq: null, resistancePerCutOhm: null, cutSizeUm: null,
       thickClass: null, limits: {}, limitsSource: 'default', sources,
@@ -355,6 +363,9 @@ function layerPatch(patch, path) {
     } else if (NAME_FIELDS.includes(key)) {
       if (typeof value !== 'string' || !value.trim()) throw techError(`${path}.${key}`, 'must be the name of a layer');
       out[key] = upper(value);
+    } else if (LIST_FIELDS[key]) {
+      if (!Array.isArray(value) || !value.length || !value.every((name) => typeof name === 'string' && name.trim())) throw techError(`${path}.${key}`, 'must be a list of layer names');
+      out[key] = [...new Set(value.map(upper))];
     } else if (key === 'moveAbove') {
       if (typeof value !== 'boolean') throw techError(`${path}.moveAbove`, 'must be true or false');
       out.moveAbove = value;
@@ -456,6 +467,11 @@ export function mergeEdits(edits, patch) {
     if (change.sheetResistanceOhmSq && change.conductivitySPerM === undefined) delete merged.conductivitySPerM;
     if (change.zBottomUm != null) delete merged.gapBelowUm;
     if (change.gapBelowUm != null) delete merged.zBottomUm;
+    // One layer given on its own is the only one; a list also names its first.
+    for (const [many, one] of Object.entries(LIST_FIELDS)) {
+      if (change[many]) { change[one] = change[many].includes(change[one]) ? change[one] : change[many][0]; if (change[many].length < 2) change[many] = null; }
+      else if (change[one] !== undefined || change[many] === null) { change[many] = null; if (change[one] === undefined) change[one] = null; }
+    }
     if (change.role) delete merged.sameAs;
     if (change.sameAs) delete merged.role;
     if (change.sameAs === key) throw techError(`layers.${name}.sameAs`, 'must be another layer');
@@ -497,7 +513,11 @@ function editsFromProfile(profile, drawn = []) {
     const role = roleName(properties.semantic) || roleName(properties.kind);
     if (role) entry.role = role;
     const height = positive(properties.thicknessUm) ?? positive(Number(properties.zTopUm) - Number(properties.zBottomUm));
-    if (isCutRole(role)) for (const key of ['lowerLayer', 'upperLayer']) { const other = properties[key] || [properties[`${key}s`]].flat()[0]; if (typeof other === 'string' && other) entry[key] = here(other); }
+    if (isCutRole(role)) for (const [many, one] of Object.entries(LIST_FIELDS)) {
+      const list = [...new Set([properties[one], properties[many]].flat().filter((other) => typeof other === 'string' && other).map(here))];
+      if (list.length) entry[one] = list[0];
+      if (list.length > 1) entry[many] = list;
+    }
     // A cut lies between the layers it connects; its own height is needed only when they are not named.
     if (properties.approximate !== true && !(entry.lowerLayer && entry.upperLayer)) {
       if (height != null) entry.thicknessUm = tidy(height);
@@ -580,6 +600,7 @@ export function renameLayers(edits, names) {
     if (!target) continue;
     const copy = { ...entry };
     for (const key of NAME_FIELDS) if (copy[key]) { copy[key] = to(copy[key]); if (!copy[key]) delete copy[key]; }
+    for (const [many, one] of Object.entries(LIST_FIELDS)) if (copy[many]) { copy[many] = [...new Set(copy[many].map(to).filter(Boolean))]; if (copy[many].length) copy[one] ||= copy[many][0]; if (copy[many].length < 2) delete copy[many]; }
     if (copy.sameAs === target) delete copy.sameAs;
     layers[target] = copy;
   }
@@ -593,7 +614,9 @@ export function onlyDifferences(edits, plain) {
     const known = plain.layers.find((layer) => upper(layer.name) === name);
     const kept = Object.fromEntries(Object.entries(entry).filter(([key, value]) => !known || known.sources?.[key] === 'assumed'
       || (key === 'role' ? known.role !== value : key === 'lowerLayer' || key === 'upperLayer' ? upper(known[key]) !== value
+        : LIST_FIELDS[key] ? String((known[key] || []).map(upper).sort()) !== String([...value].sort())
         : key === 'thicknessUm' || key === 'zBottomUm' ? Math.abs((known[key] ?? NaN) - value) > 1e-6 || !Number.isFinite(known[key]) : true)));
+    for (const [many, one] of Object.entries(LIST_FIELDS)) if (kept[many]) kept[one] = entry[one];
     if (Object.keys(kept).length) layers[name] = kept;
   }
   const slabs = (list) => JSON.stringify((list || []).map(({ zBottomUm, zTopUm, epsilonR }) => [zBottomUm, zTopUm, epsilonR]));
@@ -629,6 +652,7 @@ export function profileFromTechnology(table, drawn = []) {
       ...Object.fromEntries(['conductivitySPerM', 'sheetResistanceOhmSq', 'resistancePerCutOhm', 'cutSizeUm'].filter(real).map((key) => [key, layer[key]])),
       ...(Object.keys(electrical).length ? { electrical } : {}),
     };
+    for (const key of Object.keys(LIST_FIELDS)) if (layer[key]) properties[key] = layer[key];
     const number = numberOf.get(upper(layer.name));
     if (number) streamLayers[number] = { name: layer.sameAs || layer.name, ...properties };
     else rules.push({ layers: [layer.name], properties });
@@ -640,6 +664,16 @@ export function profileFromTechnology(table, drawn = []) {
     ...(table.dielectrics.length ? { dielectrics: table.dielectrics.map(({ name, zBottomUm, zTopUm, epsilonR }) => ({ ...(name ? { name } : {}), zBottomUm, zTopUm, epsilonR })) } : {}),
     substrate: Object.fromEntries(['zTopUm', 'epsilonR', 'resistivityOhmCm'].filter((key) => table.substrate[key] != null).map((key) => [key, table.substrate[key]])),
   };
+}
+
+/** Layers whose given sheet resistance did not follow a new thickness: [{ name, sheet, thickness, scaled }]. */
+export function heldSheets(before, after) {
+  return after.flatMap((layer) => {
+    const old = before.find((entry) => entry.name === layer.name);
+    if (!old || !['user', 'profile'].includes(layer.sources.sheetResistanceOhmSq) || layer.sheetResistanceOhmSq !== old.sheetResistanceOhmSq) return [];
+    if (!(old.thicknessUm > 0 && layer.thicknessUm > 0) || Math.abs(old.thicknessUm - layer.thicknessUm) < 1e-9) return [];
+    return [{ name: layer.name, sheet: layer.sheetResistanceOhmSq, thickness: layer.thicknessUm, scaled: Number((layer.sheetResistanceOhmSq * old.thicknessUm / layer.thicknessUm).toPrecision(6)) }];
+  });
 }
 
 // A JSON file -> edits: a layer profile (schemaVersion 1), or an exported file, which carries its `edits`; a
@@ -665,6 +699,7 @@ export function editsFromDocument(document, drawn = []) {
     const typed = (key) => layer[key] != null && (layer.sources ? layer.sources[key] === 'user' : true);
     if (typed('role') && roleName(layer.role)) entry.role = layer.role;
     for (const key of ['lowerLayer', 'upperLayer', 'zBottomUm', 'rhoVsWidth']) if (typed(key)) entry[key] = layer[key];
+    for (const [many, one] of Object.entries(LIST_FIELDS)) if (Array.isArray(layer[many]) && (typed(one) || !layer.sources)) entry[many] = layer[many];
     if (layer.moveAbove === true) entry.moveAbove = true;
     const limits = Object.fromEntries(Object.entries(layer.limits || {}).filter(([key, value]) => value != null && !generic.has(limitSource(key))));
     if (Object.keys(limits).length) entry.limits = limits;

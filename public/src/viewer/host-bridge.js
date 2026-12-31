@@ -17,12 +17,13 @@ import { pickRecordAt } from './picking.js';
 import { cancelCameraFlight, fitCamera, focusLayoutBBox, rememberView } from './camera.js';
 import { rebuildPinMarkers, selectPin } from './pins.js';
 import { cancelPhysicalTrace, clearAllSelection, netGroupHex, selectInstance, setNetRoots, setPreview, traceNet } from './selection.js';
-import { restoreLayerSolo, setIsolation, soloLayer } from './isolation.js';
+import { endFoundLayer, restoreLayerSolo, setIsolation, soloLayer } from './isolation.js';
 import { autoPlaceSection, sectionOffset, setSection } from './section.js';
 import { setExplode } from './explode.js';
 import { applyViewState, captureViewState } from './bookmarks.js';
-import { analysisMode } from './workspace.js';
+import { NARROW, analysisMode } from './workspace.js';
 import { searchIndex } from './find.js';
+import { showWorkspacePanel } from './panels/inspector.js';
 import { sectionReading } from './options/section-ruler.js';
 
 // extension-host hook: the only bridge from viewer internals to public/src/extension-host.js. Getters and
@@ -92,7 +93,12 @@ S.extensionHooks = attachViewer({
   // Empty container at the top of the inspector for the active analysis mode's panel (no height when empty).
   inspectorModeSlot: () => byId('inspectorModeSlot'),
   // An analysis mode runs (or not): room for the picture, see workspace.js.
-  analysisMode: (active, options) => analysisMode(active, options),
+  analysisMode: (active, options) => {
+    analysisMode(active, options);
+    if (!active || !options?.entered) return;
+    endFoundLayer(); // an analysis is of all layers
+    if (window.innerWidth <= NARROW) showWorkspacePanel('inspector'); // the panels are tabs there
+  },
   // View options registry: { list(), get(id), set(id, value), subscribe(listener) -> unsubscribe,
   // presets(), applyPreset(name) }; the host forwards api.view.options and the 'view:option' event to it.
   viewOptions: viewOptionsApi,

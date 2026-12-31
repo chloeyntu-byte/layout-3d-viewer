@@ -378,6 +378,7 @@ function fileLayers() {
   return file ? stackOf({ layers: file.layers, technology: file.technology }, bridge.layerMetaOf(file.layers)) : stackLayers();
 }
 function stackOf(data, meta) {
+  const present = new Set((data.layers || []).map((layer) => String(layer.name).toUpperCase()));
   return (data.layers || []).map((layer) => {
     const resolved = meta.get(layer.name) || layer;
     const base = Number(resolved.base ?? 0);
@@ -396,6 +397,11 @@ function stackOf(data, meta) {
     if (metal != null) record.metal = metal;
     if (layer.lowerLayer) record.lowerLayer = layer.lowerLayer;
     if (layer.upperLayer) record.upperLayer = layer.upperLayer;
+    // A cut may land on several layers: those of them that the layout has.
+    for (const key of ['lowerLayers', 'upperLayers']) {
+      const list = Array.isArray(layer[key]) ? layer[key].filter((name) => present.has(String(name).toUpperCase())) : [];
+      if (list.length > 1) record[key] = list;
+    }
     return record;
   });
 }

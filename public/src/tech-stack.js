@@ -156,7 +156,7 @@ const PLACEHOLDER = new Set(['assumed', 'default']);
 const given = (layer, key) => layer.sources[key] !== undefined && !PLACEHOLDER.has(layer.sources[key]);
 const resistance = (layer) => given(layer, 'sheetResistanceOhmSq') || given(layer, 'conductivitySPerM');
 const placed = (layer) => given(layer, 'thicknessUm') && given(layer, 'zBottomUm');
-const connected = (layer) => Boolean(layer.lowerLayer && layer.upperLayer);
+const connected = (layer) => Boolean((layer.lowerLayer || layer.lowerLayers) && (layer.upperLayer || layer.upperLayers));
 
 /**
  * What the results of the official plugins rest on: { plugin, results: [{ result, checks: [{ what, view, layers: missing,
@@ -190,6 +190,9 @@ export function completeness(table) {
   }
   return [...plugins.values()].map((entry) => ({ ...entry, complete: entry.results.every((item) => item.complete) }));
 }
+
+/** The metals and poly whose thickness, height or resistance is still a placeholder for the results of a plugin (limits are told apart). */
+export const missingWires = (entry) => [...new Set((entry?.results || []).flatMap((item) => item.checks.filter((check) => check.view === 'metal' && check.what !== 'Current limits').flatMap((check) => check.layers.filter(Boolean))))];
 
 /** Layers that cannot be as they are entered: [{ layer, message }]. */
 // `order`: names of the wires whose place among each other the layout knows, from below.
@@ -242,13 +245,13 @@ export function describedLayers(fileLayers, rows, before) {
     if (!roled && !linked && !moved) return layer;
     const wired = placed && row.role !== 'active';
     if (roled) structure.push([name, row.role]);
-    if (linked) structure.push([name, row.lowerLayer, row.upperLayer]);
+    if (linked) structure.push([name, row.lowerLayer, row.upperLayer, ...(row.lowerLayers || row.upperLayers ? [row.lowerLayers || [], row.upperLayers || []] : [])]);
     if (moved) heights.push([name, row.zBottomUm, row.zTopUm]);
     const kind = row.role === 'ignore' ? 'marker' : row.role;
     return {
       ...layer,
       ...(roled ? { kind, semantic: kind, routing: wired, defaultVisible: wired, stackSource: 'user' } : {}),
-      ...(linked ? { lowerLayer: row.lowerLayer, upperLayer: row.upperLayer, lowerLayers: undefined, upperLayers: undefined } : {}),
+      ...(linked ? { lowerLayer: row.lowerLayer, upperLayer: row.upperLayer, lowerLayers: row.lowerLayers, upperLayers: row.upperLayers } : {}),
       ...(placed && (roled || moved) ? { zBottomUm: row.zBottomUm, zTopUm: row.zTopUm, thicknessUm: row.zTopUm - row.zBottomUm, thickness: row.zTopUm - row.zBottomUm,
         stackIndex: rows.filter((other) => other.zBottomUm < row.zBottomUm).length, approximate: row.sources.thicknessUm === 'assumed' || row.sources.zBottomUm === 'assumed', thicknessSource: 'user' } : {}),
     };

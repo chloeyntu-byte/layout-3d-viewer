@@ -3,7 +3,8 @@
 // judged on the layout at once. Imported on first use.
 import { createKit } from '../../kit/index.js';
 import { el } from '../../kit/dom.js';
-import { editsFromDocument, namesAreOpen } from '../../tech-model.js';
+import { missingWires } from '../../tech-stack.js';
+import { editsFromDocument, heldSheets, namesAreOpen } from '../../tech-model.js';
 import { parseJson, saveJson } from './json-file.js';
 import { createCompleteness, createDielectricsView, createLayersView, createWidthTable, unusedNote } from './tech-panel-stack.js';
 
@@ -68,7 +69,8 @@ const VIEWS = {
 };
 
 const GUESSED = new Set(['assumed', 'default']);
-const readValue = (layer, field) => (field === MOVE ? layer.moveAbove === true : field.limit ? layer.limits[field.key] : layer[field.key]) ?? null;
+const JOIN = ' + '; // several layers of one end of a cut
+const readValue = (layer, field) => (field.layers && layer[`${field.key}s`] ? layer[`${field.key}s`].join(JOIN) : field === MOVE ? layer.moveAbove === true : field.limit ? layer.limits[field.key] : layer[field.key]) ?? null;
 const rounded = (value) => (value == null ? null : Number(Number(value).toPrecision(4)));
 const shown = (value, field) => (Array.isArray(value) ? value.map(rounded).join(' × ') : field.options || field.layers ? (field.options?.find(([option]) => option === value)?.[1] ?? String(value)) : String(rounded(value / field.scale)));
 const same = (list) => list.every((value) => value === list[0]);
@@ -101,6 +103,7 @@ function createPanel(tech, subscribe, closed) {
   const tables = new Map();  // view id -> kit table
   const chosen = {};         // view id -> layer name
   let wholeClass = false;
+  let held = null; // heldSheets() of the last change of a thickness
   let editor = null;         // { key, update }
   let estimated = false;     // some limits are
 
@@ -235,8 +238,14 @@ function createPanel(tech, subscribe, closed) {
     form.replaceChildren();
     const layers = () => { const all = tech.get().layers; return names.map((name) => all.find((layer) => layer.name === name)); };
     const label = names.length === 1 ? names[0] : `${names.length} layers`;
-    const setValue = (field, value) => commit(() => tech.set({ layers: Object.fromEntries(names.map((name) => [name, field.limit ? { limits: { [field.key]: value } } : { [field.key]: value }])) }),
-      value == null ? `${label}: ${field.title} back to profile or default` : `${label}: ${field.title} set to ${shown(value, field)}${field.unit ? ` ${field.unit}` : ''}`);
+    const setValue = (field, value) => {
+      const former = field === THICKNESS ? layers() : [];
+      commit(() => tech.set({ layers: Object.fromEntries(names.map((name) => [name, field.limit ? { limits: { [field.key]: value } } : field.layers && value?.includes(JOIN) ? { [`${field.key}s`]: value.split(JOIN) } : { [field.key]: value }])) }),
+        value == null ? `${label}: ${field.title} back to profile or default` : `${label}: ${field.title} set to ${shown(value, field)}${field.unit ? ` ${field.unit}` : ''}`);
+      if (field !== THICKNESS) return;
+      held = heldSheets(former, layers());
+      editor.update();
+    };
 
     const top = el('div', 'tech-editor-head');
     top.append(el('h3', '', wholeClass ? `${spec.group(current)} · ${members.length} layers` : current.name));
@@ -258,7 +267,11 @@ function createPanel(tech, subscribe, closed) {
         box.append(caption);
         let control;
         if (field.help) box.title = field.help;
-        const options = field.options || (field.layers ? tech.get().layers.filter((layer) => ['metal', 'poly', 'active'].includes(layer.role) && !layer.sameAs).map((layer) => [layer.name, layer.name]) : null);
+        const options = field.options || (field.layers ? tech.get().layers.filter((layer) => ['metal', 'poly', 'active'].includes(layer.role) && !layer.sameAs)
+          .map((layer) => [layer.name, layer.name]) : null);
+        // A contact usually lands on poly and on diffusion: offered together.
+        const under = field.key === 'lowerLayer' && layers().every((layer) => layer.role === 'contact') ? tech.get().layers.filter((layer) => ['poly', 'active'].includes(layer.role) && !layer.sameAs).map((layer) => layer.name) : [];
+        if (under.length > 1) options.push([under.join(JOIN), under.join(JOIN)]);
         if (options) {
           control = el('select');
           control.setAttribute('aria-label', `${label} ${field.title}`);
@@ -286,6 +299,7 @@ function createPanel(tech, subscribe, closed) {
           const values = now.map((layer) => readValue(layer, field));
           const equal = same(values);
           if (field === MOVE) control.disabled = now.every((layer) => layer.sources.zBottomUm === 'assumed');
+          if (field.layers && equal && values[0] && !options.some(([value]) => value === values[0])) { options.push([values[0], values[0]]); control.append(new Option(values[0], values[0])); }
           if (options) { control.value = equal ? String(values[0] ?? '') : ''; control.options[0].hidden = equal && values[0] != null; }
           else if (field.pair) { const text = equal && values[0] ? shown(values[0], field) : ''; if (document.activeElement !== control || control.value === box.dataset.shown) control.value = text; box.dataset.shown = text; }
           else {
@@ -322,6 +336,21 @@ function createPanel(tech, subscribe, closed) {
       form.append(widths.element);
       updates.push(widths.update);
     }
+    // A sheet resistance that was given stays when the thickness changes: said, with the other choice beside it.
+    const follow = el('p', 'tech-follow');
+    form.append(follow);
+    updates.push(() => {
+      const now = layers();
+      const mine = (held || []).filter((entry) => now.some((layer) => layer.name === entry.name && layer.sheetResistanceOhmSq === entry.sheet && layer.thicknessUm === entry.thickness));
+      follow.hidden = !mine.length;
+      follow.replaceChildren();
+      if (!mine.length) return;
+      const what = (value) => `${shown(value, SHEET)} ${SHEET.unit}`;
+      follow.append(`Sheet R ${mine.length === 1 ? `stays at ${what(mine[0].sheet)}, as it was given` : `of ${mine.length} layers stays as it was given`}: the new thickness changes C, not R. `,
+        kit.button(mine.length === 1 ? `Scale to ${what(mine[0].scaled)}` : 'Scale with the thickness', { title: 'The same metal, thicker or thinner: sheet resistance times thickness stays', onClick: () => {
+          commit(() => tech.set({ layers: Object.fromEntries(mine.map((entry) => [entry.name, { sheetResistanceOhmSq: entry.scaled }])) }), `${label}: Sheet R scaled with the thickness`);
+        } }));
+    });
     const unused = unusedNote(kit, view);
     if (unused) form.append(unused);
     editor = { key, update: () => updates.forEach((update) => update()) };
@@ -448,7 +477,10 @@ function createPanel(tech, subscribe, closed) {
     const table = tech.get();
     const given = Object.keys(tech.edits().layers || {});
     const here = given.filter((name) => table?.layers.some((layer) => layer.name.toUpperCase() === name)).length;
-    if (!status.classList.contains('is-error') && given.length) say(`Imported ${fileName}: ${here} of its ${given.length} layers are in this layout`, !here);
+    if (status.classList.contains('is-error') || !given.length) return;
+    // Which wires of the layout the file says nothing about: the results stay marked because of them.
+    const open = missingWires(tech.completeness().find((entry) => entry.plugin === 'RCprobe'));
+    say(`Imported ${fileName}: ${here} of its ${given.length} layers are in this layout${here && open.length ? `. Still placeholders: ${open.slice(0, 5).join(', ')}${open.length > 5 ? ` and ${open.length - 5} more` : ''}` : ''}`, !here);
   }
 
   // Drag by the header (pointer only; the window also resizes from its corner).

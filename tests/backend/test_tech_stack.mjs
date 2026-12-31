@@ -6,8 +6,8 @@ import { mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { buildTechnology, matchNames, mergeEdits, namesAreOpen, profileFromTechnology } from '../../public/src/tech-model.js';
-import { completeness, describedLayers, restack } from '../../public/src/tech-stack.js';
+import { buildTechnology, heldSheets, matchNames, mergeEdits, namesAreOpen, profileFromTechnology } from '../../public/src/tech-model.js';
+import { completeness, describedLayers, missingWires, restack } from '../../public/src/tech-stack.js';
 import { createTechService } from '../../public/src/viewer/tech.js';
 
 const root = resolve(fileURLToPath(import.meta.url), '../../..');
@@ -174,6 +174,42 @@ const of = (table, name) => table.layers.find((entry) => entry.name === name);
   // In a stack with heights of its own nothing moves by itself, and what no longer fits is said.
   const thicker = make({ layers: { MB: { thicknessUm: 1 } } });
   assert.deepEqual([spans(thicker).MC, thicker.problems.map((item) => item.layer)], [[2, 4], ['MC']]);
+}
+// ---- what a file leaves open, and a sheet resistance that does not follow ----
+{
+  const rough = STACK.map((entry) => ({ ...entry, approximate: true }));
+  const metals = Object.fromEntries(['MA', 'MB', 'MC'].map((name, k) => [name, { thicknessUm: 0.5, zBottomUm: 1 + k, sheetResistanceOhmSq: 0.08 }]));
+  const open = (edits) => missingWires(completeness(buildTechnology({ layers: rough, edits: mergeEdits({}, { layers: edits }) })).find((entry) => entry.plugin === 'RCprobe'));
+  assert.deepEqual([open(metals), open({ ...metals, GP: { thicknessUm: 0.2, zBottomUm: 0.1, sheetResistanceOhmSq: 8 } })], [['GP'], []], 'the wires that are left, by name');
+  const [before, thicker] = [0.5, 1].map((thicknessUm) => make({ layers: { MA: { thicknessUm, sheetResistanceOhmSq: 0.08 }, MB: { thicknessUm, conductivitySPerM: 4e7 } } }).layers);
+  assert.deepEqual(heldSheets(before, thicker), [{ name: 'MA', sheet: 0.08, thickness: 1, scaled: 0.04 }], 'one that comes from a conductivity follows by itself');
+  assert.deepEqual(heldSheets(before, before), []);
+}
+// ---- cuts that land on several layers ----
+{
+  const file = [layer('OD', 'active', 0, 0.1), layer('PO', 'poly', 0.1, 0.3), layer('CO', 'contact', 0.3, 0.6, { lowerLayer: 'PO', upperLayer: 'M1' }), layer('M1', 'metal', 0.6, 0.8), layer('V1', 'via', 0.8, 1.2, { lowerLayer: 'M1', upperLayer: 'M2' }), layer('MIM', 'metal', 0.9, 1), layer('M2', 'metal', 1.2, 1.5)];
+  let saved = null;
+  const service = (layers) => createTechService({ data: () => ({ library: 'S', layers }), index: () => null, layers: () => layers, dielectrics: () => [], substrate: () => null, storage: { get: () => saved, set: (key, value) => { saved = value ?? null; } }, emit() {} }).api;
+  const api = service(file);
+  const ends = (name, table = api.get()) => { const row = of(table, name); return [row.lowerLayer, row.lowerLayers, row.sources.lowerLayer]; };
+  const cut = (name, lowerLayers, upperLayer, more = {}) => ({ layers: [name], properties: { kind: name === 'CO' ? 'contact' : 'via', semantic: name === 'CO' ? 'contact' : 'via', lowerLayers, upperLayer, resistancePerCutOhm: 5, ...more } });
+  assert.deepEqual(ends('CO'), ['PO', undefined, 'profile']);
+  const profile = { schemaVersion: 1, rules: [cut('CO', ['PO', 'OD', 'GONE'], 'M1'), cut('V1', ['MIM'], 'M2', { lowerLayer: 'M1' })] };
+  api.import(profile);
+  assert.deepEqual([ends('CO'), ends('V1')], [['PO', ['PO', 'OD'], 'user'], ['M1', ['M1', 'MIM'], 'user']], 'all of them, the first also by itself');
+  assert.deepEqual(api.completeness()[0].results[0].checks.find((check) => check.what === 'Connected layers').layers, []);
+  // Kept by an exported file, by the table saved as a profile, by other names, and for the picture and the tracing.
+  const [exported, plain] = [api.export(), api.exportProfile()];
+  const drawn = Object.fromEntries(describedLayers(file, api.get().layers, file).layers.map((entry) => [entry.name, entry]));
+  assert.deepEqual([drawn.CO.lowerLayers, drawn.V1.lowerLayers], [['PO', 'OD'], ['M1', 'MIM']]);
+  for (const document of [exported, { ...exported, edits: undefined }, plain]) { api.reset(); assert.equal(ends('CO')[1], undefined); api.import(document); assert.deepEqual([ends('CO')[1], ends('V1')[1]], [['PO', 'OD'], ['M1', 'MIM']]); }
+  api.reset(); api.import(profile, { names: { GONE: 'PO' } }); assert.deepEqual(ends('CO')[1], ['PO', 'OD']);
+  // One that is chosen is the only one; nothing chosen, those of the layout again.
+  api.set({ layers: { CO: { lowerLayer: 'OD' } } }); assert.deepEqual(ends('CO'), ['OD', undefined, 'user']);
+  api.set({ layers: { CO: { lowerLayers: ['PO', 'OD'] } } }); assert.deepEqual(ends('CO'), ['PO', ['PO', 'OD'], 'user']);
+  api.set({ layers: { CO: { lowerLayer: null } } }); assert.deepEqual(ends('CO'), ['PO', undefined, 'profile']);
+  assert.throws(() => api.set({ layers: { CO: { lowerLayers: 'PO' } } }), (error) => error.field === 'layers.CO.lowerLayers');
+  assert.deepEqual(ends('CO', buildTechnology({ layers: file.map((entry) => (entry.name === 'CO' ? { ...entry, lowerLayer: undefined, lowerLayers: ['OD', 'PO'] } : entry)) })), [undefined, ['OD', 'PO'], 'profile'], 'a list of the layout');
 }
 // ---- layers under other names ----
 {

@@ -236,7 +236,7 @@ is loaded. API objects are frozen; event handlers run inside `try/catch`.
 
 | Member | Returns |
 |---|---|
-| `layers()` | `[{ name, semantic, metal?, lowerLayer?, upperLayer?, zBottomUm, zTopUm, thicknessUm, approximate, visible, electrical }]` in stack order. Heights are the values the viewer resolved (calibrated profile heights, or placeholders flagged `approximate`). `electrical` holds `conductivitySPerM`, `sheetResistanceOhmSq`, `resistancePerCutOhm`, `cutSizeUm` when the profile provides them, plus every key of the layer's free-form `electrical` object (explicit properties win on conflict); `{}` otherwise. Label results that fall back to defaults as *assumed* |
+| `layers()` | `[{ name, semantic, metal?, lowerLayer?, upperLayer?, lowerLayers?, upperLayers?, zBottomUm, zTopUm, thicknessUm, approximate, visible, electrical }]` in stack order. Heights are the values the viewer resolved (calibrated profile heights, or placeholders flagged `approximate`). `electrical` holds `conductivitySPerM`, `sheetResistanceOhmSq`, `resistancePerCutOhm`, `cutSizeUm` when the profile provides them, plus every key of the layer's free-form `electrical` object (explicit properties win on conflict); `{}` otherwise. Label results that fall back to defaults as *assumed* |
 | `dielectrics()` | `[{ name?, zBottomUm, zTopUm, epsilonR }]`, `[]` when unknown |
 | `substrate()` | `{ zTopUm, epsilonR?, resistivityOhmCm? }` or `null` |
 | `toWorld(x, y, zUm, target?)` | world `THREE.Vector3`; heights map piecewise-linearly through the rendered layer faces, so a point on a face lands on the drawn face for any Z scale. Outside `zRange()` the nearest segment is extrapolated linearly (no clamping) |
@@ -710,7 +710,7 @@ api.on('tech:changed', recompute);
   assumptionSources: { <assumption>: 'default'|'user' },
   layers: [{ name, role: 'metal'|'via'|'contact'|'poly'|'active'|'marker'|'ignore'|…, zBottomUm, zTopUm, thicknessUm, approximate,
     gapBelowUm,                                                                            // wires: down to the next wire or the substrate
-    sameAs?, lowerLayer?, upperLayer?, moveAbove?: true, rhoVsWidth?: [[widthUm, ohmUm], …],
+    sameAs?, lowerLayer?, upperLayer?, lowerLayers?: [names], upperLayers?: [names], moveAbove?: true, rhoVsWidth?: [[widthUm, ohmUm], …],
     material: 'Cu'|'Al'|'Au'|'W'|'poly'|null, materialSource: 'profile'|'user'|'assumed',
     conductivitySPerM, sheetResistanceOhmSq, resistancePerCutOhm, cutSizeUm: [w, h],       // null when not applicable
     thickClass: 'thick'|'thin'|null,                                                       // metals only
@@ -747,7 +747,9 @@ api.on('tech:changed', recompute);
   ones the user decides (*Draw at these heights*, `draw()`). To plugins it is a reload of the layout: `layout:loaded` and `layout:reloaded` with
   `changed.shapes: null`. For physics take heights from `api.tech`, for placing objects in the scene take them from `api.stack`.
 * **Roles**: a layer the importer does not know (a stream file without a layer map) gets its `role` from the user, or counts as another layer (`sameAs`).
-  A via or contact lies between `lowerLayer` and `upperLayer` when these are given. That is enough to build a stack from nothing; `exportProfile()`
+  A via or contact lies between `lowerLayer` and `upperLayer` when these are given. Where a cut lands on several layers
+  (a contact on poly and diffusion, a via on a wire and a capacitor plate), `lowerLayers` / `upperLayers` have all of them and `lowerLayer` / `upperLayer` the first (since 1.3.1): use the list where there is one.
+  Setting `lowerLayer` alone makes it the only one. That is enough to build a stack from nothing; `exportProfile()`
   keeps it for the next import, which then also draws it.
 * **Dielectrics**: the profile's, or a list of the user, which replaces it. The user's list is entered at the heights of that moment and moves with later
   edits of the layers.

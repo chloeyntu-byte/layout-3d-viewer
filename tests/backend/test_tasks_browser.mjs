@@ -210,6 +210,14 @@ try {
   await tab(/Vias/);
   for (const [name, from, to] of [['L30_D0', 'L17_D0', 'L31_D0'], ['L51_D0', 'L31_D0', 'L32_D0']]) { await choose(name); await field('lowerLayer').selectOption(from); await field('upperLayer').selectOption(to); await type('cutSizeUm', '0.1 x 0.12'); await type('resistancePerCutOhm', 2); }
   await shot('technology-vias');
+  // A contact on poly and on diffusion: both, offered together.
+  await page.evaluate(() => window.VL3D.tech.set({ layers: { L31_D9: { role: 'active' } } }));
+  await choose('L51_D0'); await choose('L30_D0');
+  await field('lowerLayer').selectOption('L17_D0 + L31_D9');
+  assert.deepEqual(await page.evaluate(() => { const { lowerLayer, lowerLayers } = window.VL3D.tech.get().layers.find((layer) => layer.name === 'L30_D0'); return [lowerLayer, lowerLayers]; }), ['L17_D0', ['L17_D0', 'L31_D9']]);
+  assert.equal(await field('lowerLayer').inputValue(), 'L17_D0 + L31_D9');
+  await shot('technology-contact-on-two');
+  await page.evaluate(() => window.VL3D.tech.set({ layers: { L31_D9: { sameAs: 'L31_D0' }, L30_D0: { lowerLayer: 'L17_D0' } } }));
   const via = await layerNow('L51_D0');
   assert.deepEqual([via.zBottomUm, via.zTopUm, via.cutSizeUm, via.sources.resistancePerCutOhm], [0.72, 1.02, [0.1, 0.12], 'user']);
   await tab(/Dielectrics/);

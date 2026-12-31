@@ -5,7 +5,7 @@
 import { byId, inspectorDrawer, workspaceDrawer } from './dom.js';
 
 const STORE = 'vl3d.workspace.v1';
-const NARROW = 900; // below, the panels are tabs under the view
+export const NARROW = 900; // below, the panels are tabs under the view
 const read = () => { try { return JSON.parse(localStorage.getItem(STORE)) || {}; } catch { return {}; } };
 const write = (patch) => { try { localStorage.setItem(STORE, JSON.stringify({ ...read(), ...patch })); } catch { /* not remembered */ } };
 
@@ -38,6 +38,8 @@ export function analysisMode(active, { entered = false } = {}) {
 }
 
 function syncButton() {
+  const tab = byId('pinsTab');
+  if (tab) tab.textContent = analysing ? 'Analysis' : 'Pins & trace';
   const pressed = !workspaceDrawer?.open && (analysing || !inspectorDrawer?.open);
   byId('wideViewBtn')?.setAttribute('aria-pressed', String(pressed));
 }

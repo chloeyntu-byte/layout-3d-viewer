@@ -11,7 +11,7 @@ import { focusLayoutBBox } from './camera.js';
 import { rebuildPinMarkers, selectPin } from './pins.js';
 import { cancelPhysicalTrace, selectInstance, setNetRoots, setPreview, traceNet } from './selection.js';
 import { layoutLabels, showLabelFlag } from './labels.js';
-import { soloLayer } from './isolation.js';
+import { endFoundLayer, soloLayer } from './isolation.js';
 import { refreshHighlightedMasterPaths } from './panels/hierarchy.js';
 import { revealInspector } from './panels/inspector.js';
 
@@ -251,6 +251,7 @@ function activateFindEntry(entry, options = {}) {
   if (!entry || !S.currentIndex) return;
   const additive = options.additive === true && (entry.kind === 'net' || entry.kind === 'module');
   rememberFindEntry(entry);
+  if (entry.kind !== 'layer') endFoundLayer();
   if (!options.keepOpen) closeFindResults(false);
   setPreview(null);
   if (!additive && findInput && !options.keepOpen) findInput.value = entry.name;
@@ -292,7 +293,7 @@ function activateFindEntry(entry, options = {}) {
     if (bbox) focusLayoutBBox(bbox, { animate: true });
   } else if (entry.kind === 'layer') {
     S.focusDim = false;
-    soloLayer(normalizedLayerName(entry.ref));
+    soloLayer(normalizedLayerName(entry.ref), { found: true });
   }
 }
 
@@ -301,6 +302,7 @@ function selectAllFindMatches(kind) {
   if (!text || !S.currentIndex) return;
   const entries = allMatches(searchIndex(), text, kind, FIND_SELECT_ALL_CAP);
   if (!entries.length) return;
+  endFoundLayer();
   closeFindResults(false);
   setPreview(null);
   S.focusDim = true;
@@ -332,7 +334,7 @@ function selectAllFindMatches(kind) {
 
 export function bindFindBox() {
   if (!findInput) return;
-  findInput.addEventListener('input', scheduleFindResults);
+  findInput.addEventListener('input', () => { if (!findInput.value.trim()) endFoundLayer(); scheduleFindResults(); });
   findInput.addEventListener('focus', () => updateFindResults(false));
   findInput.addEventListener('blur', () => window.setTimeout(() => { if (document.activeElement !== findInput) closeFindResults(); }, 120));
   findInput.addEventListener('keydown', (event) => {

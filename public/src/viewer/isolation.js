@@ -7,10 +7,11 @@ import { updateAllColors } from './colors.js';
 import { updateLayerVisibility } from './scene-build.js';
 import { renderNetLegend } from './selection.js';
 
-export function soloLayer(layer) {
+// `found`: shown by the find box, and only for as long as it is what was looked for.
+export function soloLayer(layer, { found = false } = {}) {
   if (!S.currentData || !S.layerMeta.has(layer)) return;
-  if (!S.layerSoloState) S.layerSoloState = { layer, previous: new Map(S.layerVisibility) };
-  else S.layerSoloState.layer = layer;
+  if (!S.layerSoloState) S.layerSoloState = { layer, previous: new Map(S.layerVisibility), found };
+  else Object.assign(S.layerSoloState, { layer, found: found && S.layerSoloState.found });
   for (const entry of S.currentData.layers) {
     const name = normalizedLayerName(entry.name);
     if ((S.layerVisibility.get(name) !== false) !== (name === layer)) updateLayerVisibility(name, name === layer);
@@ -18,7 +19,7 @@ export function soloLayer(layer) {
   if (routingToggle && !routingToggle.checked) { routingToggle.checked = true; routingToggle.dispatchEvent(new Event('change')); }
   app.updateLayerPanel();
   renderNetLegend();
-  pickInfo.textContent = `Showing only ${displayLayerName({ name: layer })} · remove the chip or press Escape twice to restore`;
+  pickInfo.textContent = `Showing only ${displayLayerName({ name: layer })} · ${S.layerSoloState.found ? 'the next search, an empty find box or the chip brings the others back' : 'remove the chip or press Escape twice to restore'}`;
 }
 
 export function restoreLayerSolo() {
@@ -33,6 +34,9 @@ export function restoreLayerSolo() {
   app.updateLayerPanel();
   renderNetLegend();
 }
+/** All layers are back when something else is looked for. */
+export function endFoundLayer() { if (S.layerSoloState?.found) restoreLayerSolo(); }
+
 export function setIsolation(state) {
   S.isolateState = state && S.currentIndex ? state : null;
   S.forceFullColorRefresh = true;

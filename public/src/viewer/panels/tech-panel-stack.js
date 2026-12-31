@@ -1,6 +1,6 @@
 // Parts of the Technology window (tech-panel.js) beside the layer tables: how complete the data is for each plugin, the
 // dielectrics and the substrate, what each drawn layer is, and resistivity over line width.
-import { ROLES } from '../../tech-stack.js';
+import { ROLES, missingWires } from '../../tech-stack.js';
 import { el } from '../../kit/dom.js';
 
 const rounded = (value) => (value == null ? null : Number(Number(value).toPrecision(4)));
@@ -87,6 +87,9 @@ export function createCompleteness(kit, { go, importProfile, draw }) {
       button.setAttribute('aria-expanded', String(chosen === entry.plugin));
       button.setAttribute('aria-controls', list.id);
       button.append(kit.badge(missing.length ? missing.map((item) => item.result).join(', ') : 'complete', { kind: missing.length ? 'warn' : 'ok' }));
+      // Few gaps are named at once; the list has all of them.
+      const names = missingWires(entry);
+      if (names.length && names.length <= 3) button.append(el('span', 'tech-complete-names', names.join(', ')));
       return button;
     }));
     if (table.problems.length) {
