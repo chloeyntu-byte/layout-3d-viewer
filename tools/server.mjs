@@ -559,7 +559,7 @@ function publicCatalog(catalog) {
 
 async function currentCatalog(overrides = {}) {
   const cadenceEnv = overrides.cadenceEnv || startupCadenceEnv;
-  const environment = overrides.environment || await captureCadenceEnvironment(cadenceEnv);
+  const environment = overrides.environment || withOwnSettings(await captureCadenceEnvironment(cadenceEnv));
   return buildCatalog(root, { ...overrides, cadenceEnv, environment }, { dataRoot, exportPolicy });
 }
 
@@ -1785,6 +1785,12 @@ function parseEnvironmentBuffer(buffer) {
   return environment;
 }
 
+// The site script runs in a clean environment. It has the last word, but does not hide the settings (VL3D_*) this
+// server was started with.
+function withOwnSettings(environment) {
+  return { ...Object.fromEntries(Object.entries(process.env).filter(([name]) => name.startsWith('VL3D_'))), ...environment };
+}
+
 // The variables a site script sets. As root it runs with the account of the library it is needed for.
 async function captureCadenceEnvironment(cadenceEnv, account = null) {
   if (!cadenceEnv) return process.env;
@@ -2042,8 +2048,7 @@ const keySessions = new Map();     // layout key -> { id } or, after a failure, 
 async function openLibrarySession(body) {
   const cadenceEnv = resolveSessionCadenceEnvironment(root, body);
   const environment = await captureCadenceEnvironment(cadenceEnv, process.getuid?.() === 0 && existsSync(expandPath(body.path, root)) ? libraryAccount(expandPath(body.path, root)) : null);
-  // The site script has the last word, but does not hide the settings the server was started with.
-  const settings = { ...Object.fromEntries(Object.entries(process.env).filter(([name]) => name.startsWith('VL3D_'))), ...environment };
+  const settings = withOwnSettings(environment);
   const pdkProfiles = configuredPdkProfiles(root, startupConfig, settings, body.overrides);
   let sessionExportPolicy;
   try {
@@ -2059,7 +2064,7 @@ async function openLibrarySession(body) {
 
 // The library request for a layout nobody has exported here yet: from the cds.lib the server is configured with.
 async function configuredRequest(library) {
-  const environment = await captureCadenceEnvironment(startupCadenceEnv);
+  const environment = withOwnSettings(await captureCadenceEnvironment(startupCadenceEnv));
   const cdsLib = resolveCdsLib(root, startupConfig, null, environment);
   const path = existsSync(cdsLib) ? parseCdsLibraries(cdsLib, { environment }).get(library) : null;
   return path ? { path, overrides: { cdsLib, ...(startupCadenceEnv ? { cadenceEnv: startupCadenceEnv } : {}) } } : null;

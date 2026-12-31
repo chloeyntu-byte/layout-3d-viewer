@@ -94,6 +94,7 @@ Export and import
 
 ### Fixed
 
+- `VL3D_CDS_LIB` and the other `VL3D_*` settings count for the OA cell list when a Cadence environment script is configured as well.
 - A found pin is in the picture in small layouts, too, and *Locate pin* finds it.
 - A GDSII file whose layers nobody knows no longer opens as an empty picture: a card leads to *Layer roles* or shows all layers.
 - `vl3d setup --write` stores what the command line gives and nothing it only detected. It used to store `"enableOa": false` on a computer without Cadence, which kept OA libraries closed for good; `vl3d doctor` and `vl3d web` name such a file and the command that corrects it.

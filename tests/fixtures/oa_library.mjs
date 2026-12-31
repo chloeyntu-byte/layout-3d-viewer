@@ -57,7 +57,8 @@ export function oaLibrary() {
   return {
     work, library, save, start,
     calls: () => readFileSync(join(library, 'calls'), 'utf8').trim().split('\n'),
-    giveAway: () => chownAll(library),
+    // The site script as well: root then runs it in a clean environment, as every other account does.
+    giveAway: () => { chownAll(library); chownAll(join(work, 'site.sh')); },
     readable: !asRoot || spawnSync('/usr/bin/test', ['-r', join(root, 'tools/oa_session.py')], { uid: other, gid: other }).status === 0,
     ended,
     /** Cleans up; a test that leaves a process behind has failed, but does not hide why it failed before. */

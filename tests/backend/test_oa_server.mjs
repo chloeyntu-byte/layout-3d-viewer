@@ -84,7 +84,11 @@ try {
       const again = await start(name, environment);
       try {
         const bare = (refresh) => again.call('/api/layouts/prepare', { library: 'SYNTH', cell: 'TOP', view: 'layout', refresh });
-        if (name === 'configured') assert.equal((await bare(false)).status, 200);
+        if (name === 'configured') {
+          // The settings of the server count beside those of the site script.
+          assert.ok((await again.call('/api/layouts/catalog')).body.layouts.some((layout) => layout.key === 'SYNTH/TOP/layout' && layout.sourceType === 'oa'));
+          const first = await bare(false); assert.equal(first.status, 200, JSON.stringify(first.body));
+        }
         const look = async () => (await again.call(`/api/layouts/watch?key=${key}`)).body;
         const exportedBefore = JSON.stringify(await look());
         await new Promise((done) => setTimeout(done, 50));
