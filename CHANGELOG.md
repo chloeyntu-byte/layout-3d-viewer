@@ -1,6 +1,6 @@
 # Changelog
 
-## 1.3.0 (unreleased)
+## 1.3.0 (2026-12-31)
 
 VL3D is now an engine with a plugin platform. It opens, searches, cuts and renders layouts; analysis lives in plugins,
 three of them official: RCprobe, EMprobe and Iprobe.
