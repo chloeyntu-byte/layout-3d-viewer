@@ -148,6 +148,7 @@ npm test                                                     # unit and integrat
 - The screenshot buttons capture the 3D scene without the pin label overlay. Clipboard copy is Linux-only and needs `wl-copy` or `xclip`; otherwise use *Save screenshot*.
 - Passive devices are recognised by name; others must be marked by hand, and without pins their ports are guessed. The limits of each plugin's estimates are in its own documentation.
 - Performance was measured with software rendering only and has not been verified on a machine with a GPU.
+- Without a GPU, drawing a large layout anew blocks the page for as long as that one picture takes (seconds for some 100,000 shapes and more): after a turn of the view, a change of the window size or *Wide view*, and after a reload that changed too much to be updated in place. A row in the lower right says so before. Selections, heat maps and small reloads are drawn over the stored picture and are not affected.
 - Plugins and the section, find and view tools are in the browser client. The native client's *approximate stack* notice does not use the conductor-layer accuracy fields yet.
 - Text labels imported through the optional KLayout path have not been tested with a KLayout build that reads GDS.
 - Developed and tested on Linux; Windows and macOS are untested.

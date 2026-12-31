@@ -135,6 +135,19 @@ try {
   assert.equal(await panel.evaluate((node) => [...node.querySelectorAll('.tech-field-head > span:first-child')].every((label) => label.scrollWidth <= label.clientWidth + 1)), true, 'also in a small window');
   await shot('technology-1280x720');
   await page.setViewportSize({ width: 1600, height: 960 });
+  // A layer in the wrong place is said, and nothing else moves with it unless that is asked for.
+  const heightsNow = () => page.evaluate(() => Object.fromEntries(window.VL3D.tech.get().layers.map((layer) => [layer.name, layer.zBottomUm])));
+  const former = await heightsNow();
+  await panel.getByRole('tab', { name: /Metals/ }).click();
+  await panel.locator('.vl3d-kit-tr[data-key="METAL5"]').click();
+  assert.equal(await panel.locator('[data-field="moveAbove"] select').evaluate((node) => node.selectedOptions[0].textContent), 'Stay where they are');
+  const height = panel.locator('.tech-editor [data-field="zBottomUm"] input');
+  await height.fill('9'); await height.press('Enter');
+  assert.deepEqual(await heightsNow(), { ...former, METAL5: 9 });
+  await panel.locator('.tech-problems').click();
+  await panel.locator('.tech-problem', { hasText: 'METAL5 (9 um) lies above METAL6 (6 um), but belongs below it' }).waitFor();
+  await shot('technology-order');
+  await panel.locator('.tech-editor [data-field="zBottomUm"]').getByRole('button', { name: 'Undo' }).click();
   await page.keyboard.press('Escape');
   assert.ok((await page.locator('#layerList').textContent()).includes('METAL6'), 'one name everywhere');
 

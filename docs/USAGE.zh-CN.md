@@ -280,12 +280,14 @@ profile 或 stream layer map。未知数字层保留数据并提示映射，默�
   **标 estimate 的限值是按材料和发热估的通用值，不是工艺规则**：可以直接改，也可以在提示栏里改估算假设
   （允许温升、芯片温度、介质热导率、参考线宽、脉冲长度），估算值随之重算，你改过的值不变；签核前请换成 PDK 的数值，也可以写进 profile 的
   `electrical.limits`（见 [LAYER_PROFILES.md](LAYER_PROFILES.md)）。
-- **层高与间距**：改 *Thickness*、*Height* 或 *Gap below*（到下一层走线的介质厚度）时，上方各层默认随动；把 *Layers above* 选成
-  *Stay where they are* 就只动这一层和它的过孔。这些只影响分析，不改三维画面里的高度。
+- **层高与间距**：改 *Thickness*、*Height* 或 *Gap below*（到下一层走线的介质厚度）时，默认只动这一层和它的过孔；把 *Layers above* 选成
+  *Move along*，上方各层才随动。版图没有真实层高时，各层的高度可以按任意顺序填：填过的保持不变，还没填的按层序排在它们之间。
+  层与层交叠或上下次序颠倒时，窗口上方的 *to check* 会列出来。三维画面也按这些高度画：原来只有占位高度的，关掉窗口就重画；版图自带真实高度的，点
+  **Draw at these heights** 才重画。
 - **Dielectrics** 页：各层间介质的厚度和介电常数、衬底。没有数据时可以先按层自动铺一套，再逐条改。
 - **Layer roles** 页：版图里每一层是什么（金属 / 过孔 / 接触 / poly / 扩散 / 标记 / 忽略），或等同于另一层。没有任何工艺数据的 GDS 可以从这里
   开始手工建一套层栈：先定每层的角色，再从下往上填金属的厚度和间距，然后选过孔连接的两层，最后是介质；
-  **Save as layer profile** 存成层 profile，下次导入时直接使用，三维画面也会按这些高度画。
+  **Save as layer profile** 存成层 profile，下次导入时直接使用。
 - 窗口上方按插件列出哪些结果还建立在占位值上，点开可以看到缺哪几项并跳过去填。
 - **Passives**（右侧 Inspector，默认折叠）：列出电感和变压器及其端口、抽头，点一下定位。按名字识别；识别错了或漏了，
   在三维视图或层级树上右键选 **Mark … as inductor / transformer** 或 **Unmark …**，按版图记住；换浏览器或换机器用 **Export / Import…**。

@@ -188,7 +188,7 @@ export function buildTechnology({ layers: given = [], edits = {}, dielectrics = 
   const stacked = real.filter((layer) => STACKED.includes(roleOf(layer)) && Number.isFinite(Number(layer.zBottomUm)) && Number.isFinite(Number(layer.zTopUm)));
   const heights = restack(stacked.map((layer) => {
     const own = editsOf(layer);
-    return { name: layer.name, role: roleOf(layer), bottom: Number(layer.zBottomUm), top: Number(layer.zTopUm), own, lower: layer.lowerLayer, upper: layer.upperLayer, linked: Boolean(own.lowerLayer || own.upperLayer || own.role || layer.approximate) };
+    return { name: layer.name, role: roleOf(layer), bottom: Number(layer.zBottomUm), top: Number(layer.zTopUm), own, lower: layer.lowerLayer, upper: layer.upperLayer, linked: Boolean(own.lowerLayer || own.upperLayer || own.role || layer.approximate), open: layer.approximate === true };
   }), Number(substrate?.zTopUm) || 0);
   const rule = thickRule(real.filter((layer) => roleOf(layer) === 'metal').map((layer) => ownThickness(layer) ?? (Number(layer.thicknessUm) || 0)));
   const thickThresholdUm = positive(edits.thickThresholdUm) ?? rule.thresholdUm;
@@ -217,7 +217,7 @@ export function buildTechnology({ layers: given = [], edits = {}, dielectrics = 
       name: layer.name, role, zBottomUm, zTopUm, thicknessUm,
       approximate: layer.approximate === true && set == null && !between,
       ...(layer.lowerLayer ? { lowerLayer: layer.lowerLayer } : {}), ...(layer.upperLayer ? { upperLayer: layer.upperLayer } : {}),
-      ...(own.moveAbove === false ? { moveAbove: false } : {}),
+      ...(own.moveAbove === true ? { moveAbove: true } : {}),
       material: null, materialSource: 'assumed', conductivitySPerM: null, sheetResistanceOhmSq: null, resistancePerCutOhm: null, cutSizeUm: null,
       thickClass: null, limits: {}, limitsSource: 'default', sources,
     };
@@ -316,6 +316,8 @@ export function buildTechnology({ layers: given = [], edits = {}, dielectrics = 
 
   // Dielectrics move with the layers: those of the profile from the heights of the layout, the user's from the heights they were entered at.
   const table = layers.map((layer) => built.get(upper(layer.name)));
+  // Whose place is known: real heights, or a role that comes from the layout and not from the user.
+  const inOrder = stacked.filter((layer) => isWireRole(roleOf(layer)) && (layer.approximate !== true || !editsOf(layer).role)).sort((a, b) => a.zBottomUm - b.zBottomUm || a.zTopUm - b.zTopUm).map((layer) => layer.name);
   const slabs = Array.isArray(edits.dielectrics) ? edits.dielectrics : null;
   let place = heights.at;
   if (slabs) {
@@ -331,7 +333,7 @@ export function buildTechnology({ layers: given = [], edits = {}, dielectrics = 
     dielectrics: (slabs || dielectrics).map((entry) => ({ ...entry, zBottomUm: place(entry.zBottomUm), zTopUm: place(entry.zTopUm) })),
     dielectricsSource: slabs ? 'user' : dielectrics.length ? 'profile' : 'none',
     defaultEpsilonR: edits.defaultEpsilonR ?? DEFAULT_EPSILON_R, backgroundEpsilonR: edits.backgroundEpsilonR ?? null, epsilonSources,
-    substrate: ground, substrateSources, problems: stackProblems(table),
+    substrate: ground, substrateSources, problems: stackProblems(table, inOrder),
   };
 }
 
@@ -663,7 +665,7 @@ export function editsFromDocument(document, drawn = []) {
     const typed = (key) => layer[key] != null && (layer.sources ? layer.sources[key] === 'user' : true);
     if (typed('role') && roleName(layer.role)) entry.role = layer.role;
     for (const key of ['lowerLayer', 'upperLayer', 'zBottomUm', 'rhoVsWidth']) if (typed(key)) entry[key] = layer[key];
-    if (layer.moveAbove === false) entry.moveAbove = false;
+    if (layer.moveAbove === true) entry.moveAbove = true;
     const limits = Object.fromEntries(Object.entries(layer.limits || {}).filter(([key, value]) => value != null && !generic.has(limitSource(key))));
     if (Object.keys(limits).length) entry.limits = limits;
     return entry;

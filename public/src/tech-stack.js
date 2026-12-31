@@ -19,27 +19,32 @@ const EPS = 1e-6;
 
 /**
  * Heights after the user's edits. entries: [{ name, role, bottom, top, own: { thicknessUm?, zBottomUm?, gapBelowUm?,
- * moveAbove? }, lower?, upper?, linked? }] with the heights of the layout; own.moveAbove === false: nothing else moves.
- * A layer grows upwards from its bottom face; a gap is stretched with the cuts and dielectrics in it. `linked`: a cut
- * that lies between the two layers it names, wherever they are. Returns { of: Map name -> [bottom, top], at(z) }.
+ * moveAbove? }, lower?, upper?, linked?, open? }] with the heights of the layout. A layer grows upwards from its bottom face, and
+ * nothing else moves but its cuts; own.moveAbove === true: what is above moves along, a gap is stretched with what is in it.
+ * `linked`: a cut that lies between the two layers it names, wherever they are. `open`: the layout has no height for it, only one for
+ * drawing (placeOpen). Returns { of: Map name -> [bottom, top], at(z) }.
  */
 export function restack(entries, floor = 0) {
   const steps = [];
   const within = (z, { bottom, height }, isBottom) => (height > EPS ? Math.min(1, Math.max(0, (z - bottom) / height)) : (isBottom ? z >= bottom - EPS : z > bottom + EPS) ? 1 : 0);
-  const at = (z, isBottom = false) => (steps.length ? tidy(steps.reduce((sum, step) => sum + step.delta * within(z, step, isBottom), z)) : z);
+  const shifted = (z, isBottom = false) => (steps.length ? tidy(steps.reduce((sum, step) => sum + step.delta * within(z, step, isBottom), z)) : z);
   const wires = entries.filter((entry) => isWireRole(entry.role));
-  const sorted = [...entries].sort((a, b) => a.bottom - b.bottom || a.top - b.top);
+  const given = entries.filter((entry) => !entry.open);
+  const sorted = [...given].sort((a, b) => a.bottom - b.bottom || a.top - b.top);
   const fixed = new Map();
   const moved = new Set(); // wires that moved alone: their cuts follow
+  const bottomNow = (entry) => fixed.get(entry)?.start ?? shifted(entry.bottom, true);
+  const topNow = (entry) => bottomNow(entry) + (entry.own.thicknessUm ?? entry.top - entry.bottom);
   for (const entry of sorted) {
     const { own, bottom, top } = entry;
-    const follow = own.moveAbove !== false;
+    const follow = own.moveAbove === true;
     const height = Math.max(0, top - bottom);
     let start = null;
     if (own.zBottomUm != null || own.gapBelowUm != null) {
-      const below = wires.filter((wire) => wire !== entry && wire.top <= bottom + EPS).reduce((best, wire) => Math.max(best, wire.top), Math.min(floor, bottom));
-      const target = own.zBottomUm ?? at(below) + own.gapBelowUm;
-      const delta = target - at(bottom, true);
+      const next = given.filter((wire) => isWireRole(wire.role) && wire !== entry && wire.top <= bottom + EPS).reduce((best, wire) => (best && best.top >= wire.top ? best : wire), null);
+      const below = Math.max(next?.top ?? -Infinity, Math.min(floor, bottom));
+      const target = own.zBottomUm ?? tidy((next && next.top >= below ? topNow(next) : below) + own.gapBelowUm);
+      const delta = target - shifted(bottom, true);
       if (!follow) start = target;
       else if (Math.abs(delta) > EPS / 10) steps.push({ bottom: below, height: bottom - below, delta });
     }
@@ -48,12 +53,23 @@ export function restack(entries, floor = 0) {
     if (!follow && (start != null || thickness != null)) { fixed.set(entry, { start, thickness }); if (isWireRole(entry.role)) moved.add(upper(entry.name)); }
   }
   const of = new Map();
-  for (const entry of entries) {
+  for (const entry of given) {
     const alone = fixed.get(entry);
-    const bottom = alone?.start ?? at(entry.bottom, true);
+    const bottom = alone?.start ?? shifted(entry.bottom, true);
     // Cuts fill the gap they are in; a wire keeps its thickness.
-    const top = entry.own.thicknessUm != null ? bottom + entry.own.thicknessUm : isCutRole(entry.role) && !alone ? at(entry.top) : bottom + (entry.top - entry.bottom);
+    const top = entry.own.thicknessUm != null ? bottom + entry.own.thicknessUm : isCutRole(entry.role) && !alone ? shifted(entry.top) : bottom + (entry.top - entry.bottom);
     of.set(upper(entry.name), [steps.length || alone ? tidy(bottom) : bottom, steps.length || alone ? tidy(top) : entry.top]);
+  }
+  placeOpen(wires, of, floor);
+  // Anything else at a height of the layout goes with the wires around it.
+  const alone = fixed.size > 0 || wires.some((wire) => wire.open);
+  const along = alone && wires.some((wire) => { const [bottom, top] = of.get(upper(wire.name)); return Math.abs(bottom - wire.bottom) > EPS || Math.abs(top - wire.top) > EPS; })
+    ? heightsAlong([[floor, floor], ...wires.flatMap((wire) => { const [bottom, top] = of.get(upper(wire.name)); return [[wire.bottom, bottom], [wire.top, top]]; })]) : null;
+  const at = along || ((z) => shifted(z));
+  for (const entry of entries) {
+    if (!entry.open || isWireRole(entry.role)) continue;
+    const { own } = entry; const bottom = own.zBottomUm ?? at(entry.bottom);
+    of.set(upper(entry.name), [bottom, own.thicknessUm != null || own.zBottomUm != null ? tidy(bottom + (own.thicknessUm ?? entry.top - entry.bottom)) : at(entry.top)]);
   }
   for (const entry of entries) {
     if (!isCutRole(entry.role) || entry.own.thicknessUm != null) continue;
@@ -63,6 +79,41 @@ export function restack(entries, floor = 0) {
     if (low && high && high[0] > low[1]) of.set(upper(entry.name), [low[1], high[0]]);
   }
   return { of, at: (z) => (Number.isFinite(Number(z)) ? at(Number(z)) : z) };
+}
+
+/**
+ * Wires without a height of their own. One with a height that was typed lies exactly there, one with a gap that far above the
+ * wire below. The others stay at the height they are drawn at while that fits between those, else they are fitted in, in the order of the stack.
+ */
+function placeOpen(wires, of, floor) {
+  if (!wires.some((wire) => wire.open)) return;
+  const thicknessOf = (wire) => wire.own.thicknessUm ?? wire.top - wire.bottom;
+  const anchor = (wire) => (wire.open ? wire.own.zBottomUm : of.get(upper(wire.name))[0]);
+  const order = [...wires].sort((a, b) => a.bottom - b.bottom || a.top - b.top);
+  const gapOf = new Map(order.map((wire, k) => [wire, Math.max(0, wire.bottom - (k ? order[k - 1].top : floor))]));
+  // Heights that are known decide the order among each other.
+  const known = order.filter((wire) => anchor(wire) != null);
+  const ranked = [...known].sort((a, b) => anchor(a) - anchor(b) || order.indexOf(a) - order.indexOf(b));
+  known.map((wire) => order.indexOf(wire)).forEach((slot, k) => { order[slot] = ranked[k]; });
+  const put = (wire, bottom) => { of.set(upper(wire.name), [tidy(bottom), tidy(bottom + thicknessOf(wire))]); return bottom + thicknessOf(wire); };
+  let low = floor; let waiting = [];
+  const fit = (high) => {
+    let top = low;
+    const stays = waiting.every((wire) => { const from = wire.own.gapBelowUm != null ? top + wire.own.gapBelowUm : wire.bottom; const fits = from >= top - EPS; top = from + thicknessOf(wire); return fits; }) && top <= high + EPS;
+    // Gaps nobody typed give way, down to nothing; what then still does not fit overlaps, and stackProblems() says so.
+    const typed = waiting.reduce((sum, wire) => sum + thicknessOf(wire) + (wire.own.gapBelowUm ?? 0), 0);
+    const loose = waiting.reduce((sum, wire) => sum + (wire.own.gapBelowUm != null ? 0 : gapOf.get(wire)), 0);
+    const share = high === Infinity || !(loose > 0) ? 1 : Math.min(1, Math.max(0, (high - low - typed) / loose));
+    for (const wire of waiting) low = put(wire, wire.own.gapBelowUm != null ? low + wire.own.gapBelowUm : stays ? wire.bottom : low + share * gapOf.get(wire));
+    waiting = [];
+  };
+  for (const wire of order) {
+    const bottom = anchor(wire);
+    if (bottom == null) { waiting.push(wire); continue; }
+    fit(bottom);
+    low = wire.open ? put(wire, bottom) : of.get(upper(wire.name))[1];
+  }
+  fit(Infinity);
 }
 
 /** Heights [[from, to], …] -> z: straight between the pairs, shifted beyond them. */
@@ -141,13 +192,27 @@ export function completeness(table) {
 }
 
 /** Layers that cannot be as they are entered: [{ layer, message }]. */
-export function stackProblems(layers) {
+// `order`: names of the wires whose place among each other the layout knows, from below.
+export function stackProblems(layers, order = []) {
   const problems = [];
   const wires = layers.filter((layer) => isWireRole(layer.role) && !layer.sameAs && layer.zTopUm > layer.zBottomUm).sort((a, b) => a.zBottomUm - b.zBottomUm || a.zTopUm - b.zTopUm);
   const edited = (layer) => layer.sources.zBottomUm === 'user' || layer.sources.thicknessUm === 'user';
+  const guess = (layer) => (layer.sources.zBottomUm === 'assumed' ? ', whose height is not given yet' : '');
   for (let k = 1; k < wires.length; k += 1) {
-    const [low, high] = [wires[k - 1], wires[k]];
-    if (high.zBottomUm < low.zTopUm - EPS && low.role === high.role && (edited(low) || edited(high))) problems.push({ layer: high.name, message: `${high.name} starts at ${high.zBottomUm} um, inside ${low.name} (up to ${low.zTopUm} um)` });
+    const high = wires[k];
+    const low = wires.slice(0, k).filter((wire) => high.zBottomUm < wire.zTopUm - EPS && (edited(wire) || edited(high))).at(-1);
+    if (low) problems.push({ layer: high.name, message: `${high.name} starts at ${high.zBottomUm} um, inside ${low.name} (up to ${low.zTopUm} um)${guess(low) || guess(high)}` });
+  }
+  const byName = new Map(layers.map((layer) => [upper(layer.name), layer]));
+  const known = order.map((name) => byName.get(upper(name))).filter((layer) => wires.includes(layer));
+  known.forEach((layer, k) => {
+    const under = known.slice(k + 1).find((other) => other.zBottomUm < layer.zBottomUm - EPS && (edited(layer) || edited(other)));
+    if (under) problems.push({ layer: layer.name, message: `${layer.name} (${layer.zBottomUm} um) lies above ${under.name} (${under.zBottomUm} um), but belongs below it${guess(under) || guess(layer)}` });
+  });
+  for (const layer of layers) {
+    if (!isCutRole(layer.role) || layer.sameAs || !connected(layer)) continue;
+    const [low, high] = [layer.lowerLayer, layer.upperLayer].map((name) => byName.get(upper(name)));
+    if (low && high && low.zBottomUm > high.zBottomUm + EPS && (edited(low) || edited(high))) problems.push({ layer: layer.name, message: `${layer.name} goes from ${low.name} up to ${high.name}, but ${high.name} lies below` });
   }
   for (const layer of layers) {
     if (isCutRole(layer.role) && !layer.sameAs && layer.sources.role === 'user' && !connected(layer)) problems.push({ layer: layer.name, message: `${layer.name}: choose the two layers it connects` });

@@ -85,11 +85,34 @@ export function createTechService(host) {
     return (wanted?.heights || '[]') !== (drawn?.heights || '[]') ? 'heights' : 'same';
   }
 
+  // Layers whose heights the layout does not know are placed by what is typed, one after the other. What a change of one of them
+  // means for the others is therefore settled here, once, and kept as heights.
+  function settle(before, edits, patch) {
+    const list = Array.isArray(patch.layers) ? patch.layers.map((entry) => [entry?.name, entry]) : Object.entries(patch.layers || {});
+    const typed = list.filter(([, entry]) => entry && ['thicknessUm', 'zBottomUm', 'gapBelowUm'].some((key) => entry[key] != null));
+    if (typed.length !== 1) return edits;
+    const [[given, change]] = typed; const name = String(given).toUpperCase();
+    if (host.layers().find((layer) => String(layer.name).toUpperCase() === name)?.approximate !== true) return edits;
+    const old = get(); const of = (table) => table.layers.find((layer) => layer.name.toUpperCase() === name);
+    const own = edits.layers?.[name] || {}; const was = of(old);
+    let result = edits;
+    if (change.gapBelowUm != null && was.gapBelowUm != null) { // measured from the wire that lies below it now, whatever the file says
+      const target = Number((was.zBottomUm - was.gapBelowUm + change.gapBelowUm).toFixed(6));
+      if (Math.abs(of(build(edits)).zBottomUm - target) > 1e-6) result = mergeEdits(edits, { layers: { [name]: { zBottomUm: target } } });
+    }
+    const former = before.layers?.[name] || {};
+    if (own.moveAbove !== true || (former.zBottomUm == null && former.gapBelowUm == null)) return result; // placed for the first time: nothing else moves
+    const by = of(build(result)).zTopUm - was.zTopUm;
+    const above = Object.keys(result.layers).filter((other) => other !== name && result.layers[other].zBottomUm != null
+      && old.layers.some((layer) => layer.name.toUpperCase() === other && layer.zBottomUm >= was.zTopUm - 1e-6) && host.layers().some((layer) => String(layer.name).toUpperCase() === other && layer.approximate === true));
+    return above.length && Math.abs(by) > 1e-9 ? mergeEdits(result, { layers: Object.fromEntries(above.map((other) => [other, { zBottomUm: Number((result.layers[other].zBottomUm + by).toFixed(6)) }])) }) : result;
+  }
+
   const needLayout = () => { if (!host.data()) throw Object.assign(new Error('Open a layout first: technology edits belong to its technology'), { code: 'VL3D-E9003' }); };
 
   const api = Object.freeze({
     get,
-    set(patch) { needLayout(); return store(withBasis(mergeEdits(readEdits(), patch), patch), 'user'); },
+    set(patch) { needLayout(); const before = readEdits(); return store(withBasis(settle(before, mergeEdits(before, patch), patch), patch), 'user'); },
     // The user's edits only, or null fields to undo them: reset() all, reset('M6') one layer.
     edits: () => JSON.parse(JSON.stringify(readEdits())),
     reset(layer) { needLayout(); return store(layer == null ? {} : mergeEdits(readEdits(), { layers: { [layer]: null } }), 'reset'); },

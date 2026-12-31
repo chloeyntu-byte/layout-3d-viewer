@@ -710,7 +710,7 @@ api.on('tech:changed', recompute);
   assumptionSources: { <assumption>: 'default'|'user' },
   layers: [{ name, role: 'metal'|'via'|'contact'|'poly'|'active'|'marker'|'ignore'|…, zBottomUm, zTopUm, thicknessUm, approximate,
     gapBelowUm,                                                                            // wires: down to the next wire or the substrate
-    sameAs?, lowerLayer?, upperLayer?, moveAbove?: false, rhoVsWidth?: [[widthUm, ohmUm], …],
+    sameAs?, lowerLayer?, upperLayer?, moveAbove?: true, rhoVsWidth?: [[widthUm, ohmUm], …],
     material: 'Cu'|'Al'|'Au'|'W'|'poly'|null, materialSource: 'profile'|'user'|'assumed',
     conductivitySPerM, sheetResistanceOhmSq, resistancePerCutOhm, cutSizeUm: [w, h],       // null when not applicable
     thickClass: 'thick'|'thin'|null,                                                       // metals only
@@ -739,8 +739,9 @@ api.on('tech:changed', recompute);
 * **Heights**: the layer stack's, or the user's. `sources.thicknessUm` and `sources.zBottomUm` are `'assumed'` when the layout has no real layer
   data and the height is only what the drawing uses: say so next to every result that depends on it; `'derived'` when an edit
   below moved the layer. A layer grows upwards from its bottom face. The place of a wire is set by `gapBelowUm`, the dielectric down to the next wire, or by `zBottomUm`, which holds
-  whatever changes below. Everything above moves along, with the vias and dielectrics in a gap that is stretched, unless the layer has
-  `moveAbove: false`: then only its own vias follow.
+  whatever changes below. Only the layer and its vias move; with `moveAbove: true` everything above moves along, with the vias and dielectrics in a gap that is stretched.
+  Where the layout has no real heights, each one that is typed holds, in whatever order they are entered. Giving a layer its first height moves no other that has one;
+  layers still without a height are drawn between them in the order of the stack. `problems` names layers that overlap, or lie against that order.
 * **What is drawn**: `get()` has a new value at once, `api.stack` and the 3D view follow when the layout is drawn again. That happens by itself after
   a change of roles or connections, and for heights when the window is closed, provided the file had only drawing heights. Where it had real
   ones the user decides (*Draw at these heights*, `draw()`). To plugins it is a reload of the layout: `layout:loaded` and `layout:reloaded` with

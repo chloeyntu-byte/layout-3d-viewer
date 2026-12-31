@@ -23,17 +23,17 @@ const of = (table, name) => table.layers.find((entry) => entry.name === name);
 
 // ---- gaps and heights ----
 {
-  let table = make({ layers: { MB: { gapBelowUm: 0.5 } } });
+  let table = make({ layers: { MB: { gapBelowUm: 0.5, moveAbove: true } } });
   assert.deepEqual(spans(table), { GP: [0.1, 0.3], CT: [0.3, 0.6], MA: [0.6, 0.8], VA: [0.8, 1.3], MB: [1.3, 1.6], VB: [1.6, 2.2], MC: [2.2, 4.2] }, 'the gap is stretched with its via, the rest moves along');
   assert.deepEqual(table.dielectrics.map((slab) => [slab.zBottomUm, slab.zTopUm]), [[0, 0.8], [0.8, 1.3], [1.3, 5.2]]);
   assert.deepEqual([of(table, 'MB').sources.zBottomUm, of(table, 'MC').sources.zBottomUm, of(table, 'MA').sources.zBottomUm, of(table, 'VA').sources.thicknessUm, of(table, 'VA').thicknessUm], ['user', 'derived', 'profile', 'derived', 0.5]);
-  table = make({ layers: { MB: { gapBelowUm: 0.5, moveAbove: false } } });
+  table = make({ layers: { MB: { gapBelowUm: 0.5 } } });
   assert.deepEqual([spans(table).MB, spans(table).MC, spans(table).VA, spans(table).VB], [[1.3, 1.6], [2, 4], [0.8, 1.3], [1.6, 2]], 'alone: only its vias follow');
   table = make({ layers: { MB: { zBottomUm: 1.2 }, MA: { thicknessUm: 0.3 } } });
-  assert.deepEqual([spans(table).MA, spans(table).MB, spans(table).MC], [[0.6, 0.9], [1.2, 1.5], [2.1, 4.1]], 'a height that was set holds, whatever changes below');
-  table = make({ layers: { MB: { thicknessUm: 0.5, moveAbove: false } } });
+  assert.deepEqual([spans(table).MA, spans(table).MB, spans(table).MC], [[0.6, 0.9], [1.2, 1.5], [2, 4]], 'a height that was set holds, whatever changes below');
+  table = make({ layers: { MB: { thicknessUm: 0.5 } } });
   assert.deepEqual([spans(table).MB, spans(table).VB, spans(table).MC], [[1.1, 1.6], [1.6, 2], [2, 4]]);
-  assert.deepEqual(make({ layers: { MB: { zBottomUm: 0.7, moveAbove: false } } }).problems.map((item) => item.layer), ['MB'], 'inside the layer below');
+  assert.deepEqual(make({ layers: { MB: { zBottomUm: 0.7 } } }).problems.map((item) => item.layer), ['MB'], 'inside the layer below');
   assert.deepEqual(make({}).problems, []);
   assert.deepEqual(mergeEdits(mergeEdits({}, { layers: { MB: { gapBelowUm: 1 } } }), { layers: { MB: { zBottomUm: 3 } } }).layers.MB, { zBottomUm: 3 }, 'one of the two');
   // Two wires that touch: a zero gap can be opened.
@@ -49,7 +49,7 @@ const of = (table, name) => table.layers.find((entry) => entry.name === name);
   const { api } = service;
   assert.deepEqual([api.get().dielectricsSource, api.get().substrateSources], ['profile', { zTopUm: 'profile', epsilonR: 'profile', grounded: 'default' }]);
   api.set({ dielectrics: [{ zBottomUm: 0, zTopUm: 0.8, epsilonR: 3.6 }, { name: 'low-k', zBottomUm: 0.8, zTopUm: 1.4, epsilonR: 2.7 }] });
-  api.set({ layers: { MA: { thicknessUm: 0.4 } } });
+  api.set({ layers: { MA: { thicknessUm: 0.4, moveAbove: true } } });
   assert.deepEqual(api.get().dielectrics.map((slab) => [slab.zBottomUm, slab.zTopUm, slab.epsilonR]), [[0, 1, 3.6], [1, 1.6, 2.7]], 'slabs of the user move with later edits of the layers');
   assert.equal(api.get().dielectricsSource, 'user');
   const undone = api.edits();
@@ -114,10 +114,66 @@ const of = (table, name) => table.layers.find((entry) => entry.name === name);
   assert.deepEqual([drawn.L31_D0.semantic, drawn.L31_D0.routing, drawn.L31_D0.zBottomUm, drawn.L51_D0.kind, drawn.L51_D0.lowerLayer, drawn.L31_D9.zTopUm, drawn.L99_D0.routing, drawn.L6_D0.defaultVisible], ['metal', true, 0.52, 'via', 'L31_D0', 0.72, false, false]);
   assert.equal(describedLayers([...blank].reverse(), table.layers, blank).structure, wanted.structure, 'the order of the layers does not matter');
   assert.equal(describedLayers(STACK, make({}).layers, STACK), null, 'without edits the file is drawn as it is');
-  assert.equal(JSON.parse(describedLayers(STACK, make({ layers: { MB: { thicknessUm: 1 } } }).layers, STACK).heights).length, 3, 'the layer and all above it');
+  assert.equal(JSON.parse(describedLayers(STACK, make({ layers: { MB: { thicknessUm: 1, moveAbove: true } } }).layers, STACK).heights).length, 3, 'the layer and all above it');
   api.reset(); api.import(profile);
   assert.equal(JSON.stringify(spans(api.get())), heights);
   assert.deepEqual([of(api.get(), 'L51_D0').upperLayer, of(api.get(), 'L31_D9').sameAs, api.get().dielectrics.length], ['L32_D0', 'L31_D0', 6]);
+}
+// ---- heights typed one after the other, in any order ----
+{
+  const wires = { M1: [0.5, 0.2], M2: [1, 0.3], M3: [2, 0.4], TM2: [6, 3] }; // height, thickness
+  const service = (names, more = {}) => {
+    const file = names.map((name, k) => ({ ...layer(name, /^V/.test(name) ? 'via' : 'metal', k * 0.25, k * 0.25 + 0.2), approximate: true, ...more[name] }));
+    let saved = null;
+    return createTechService({ data: () => ({ library: 'S', layers: file }), index: () => null, layers: () => file, dielectrics: () => [], substrate: () => null, storage: { get: () => saved, set: (key, value) => { saved = value ?? null; } }, emit() {} }).api;
+  };
+  const orders = (list) => (list.length < 2 ? [list] : list.flatMap((item) => orders(list.filter((other) => other !== item)).map((rest) => [item, ...rest])));
+  const place = (api, name) => spans({ layers: api.get().layers })[name];
+  const names = Object.keys(wires), end = Object.fromEntries(names.map((name) => [name, [wires[name][0], Number((wires[name][0] + wires[name][1]).toFixed(6))]]));
+  for (const file of [names, ['TM2', 'M3', 'M1', 'M2']]) { // also where the numbers of the file say nothing about the order
+    for (const order of orders(names)) for (const first of ['zBottomUm', 'thicknessUm']) {
+      const api = service(file, file === names ? {} : Object.fromEntries(names.map((name) => [name, { semantic: 'unknown' }])));
+      if (file !== names) api.set({ layers: Object.fromEntries(names.map((name) => [name, { role: 'metal' }])) });
+      const given = [];
+      for (const name of order) {
+        for (const key of [first, first === 'zBottomUm' ? 'thicknessUm' : 'zBottomUm']) api.set({ layers: { [name]: { [key]: wires[name][key === 'zBottomUm' ? 0 : 1] } } });
+        given.push(name);
+        for (const other of given) assert.deepEqual(place(api, other), end[other], `${order}: ${other} after ${name}`);
+        // What has no height yet keeps out of the way, in the order of the file.
+        if (file === names) { const bottoms = names.map((other) => place(api, other)[0]); assert.deepEqual([...bottoms].sort((a, b) => a - b), bottoms, `${order} after ${name}`); }
+      }
+      assert.deepEqual([spans(api.get()), api.get().problems], [Object.fromEntries(file.map((name) => [name, end[name]])), []], `${order}`);
+    }
+  }
+  // Gaps, from the top down: each counts from the wire that is below.
+  let api = service(['M1', 'V1', 'M2', 'M3'], { V1: { lowerLayer: 'M1', upperLayer: 'M2' } });
+  for (const [name, thicknessUm, gapBelowUm] of [['M3', 0.4, 0.7], ['M2', 0.3, 0.3], ['M1', 0.2, 0.5]]) { api.set({ layers: { [name]: { thicknessUm } } }); api.set({ layers: { [name]: { gapBelowUm } } }); }
+  assert.deepEqual(spans(api.get()), { M1: [0.5, 0.7], V1: [0.7, 1], M2: [1, 1.3], M3: [2, 2.4] });
+  // A gap counts from the wire below also where the file has another order.
+  api = service(['L9', 'L5'], { L9: { semantic: 'unknown' }, L5: { semantic: 'unknown' } });
+  api.set({ layers: { L9: { role: 'metal', zBottomUm: 3, thicknessUm: 1 }, L5: { role: 'metal', zBottomUm: 1, thicknessUm: 1 } } });
+  api.set({ layers: { L9: { gapBelowUm: 0.5 } } });
+  assert.deepEqual(spans(api.get()), { L9: [2.5, 3.5], L5: [1, 2] });
+  // Moving along: only when it is asked for, and only for a layer that had a height.
+  api = service(names);
+  api.set({ layers: { M2: { zBottomUm: 1, thicknessUm: 0.3 }, TM2: { zBottomUm: 6, thicknessUm: 3 } } });
+  api.set({ layers: { M1: { moveAbove: true } } }); api.set({ layers: { M1: { zBottomUm: 0.5 } } });
+  assert.deepEqual([place(api, 'M1'), place(api, 'M2'), place(api, 'TM2')], [[0.5, 0.7], [1, 1.3], [6, 9]], 'placed for the first time');
+  api.set({ layers: { M1: { zBottomUm: 0.6 } } });
+  assert.deepEqual([place(api, 'M1'), place(api, 'M2'), place(api, 'TM2')], [[0.6, 0.8], [1.1, 1.4], [6.1, 9.1]]);
+  api.set({ layers: { M1: { moveAbove: null } } }); api.set({ layers: { M1: { zBottomUm: 0.5 } } });
+  assert.deepEqual(place(api, 'M2'), [1.1, 1.4]);
+  // Against the order of the stack, inside another layer, or a via that would lead down: said.
+  api.set({ layers: { M1: { zBottomUm: 10 } } });
+  assert.match(api.get().problems.map((item) => item.message).join('; '), /M1 \(10 um\) lies above M2 \(1\.1 um\), but belongs below it/);
+  api.set({ layers: { M1: { zBottomUm: 1.2 } } });
+  assert.match(api.get().problems.map((item) => item.message).join('; '), /M1 starts at 1\.2 um, inside M2/);
+  api = service(['L1', 'V', 'L2'], { L1: { semantic: 'unknown' }, L2: { semantic: 'unknown' } });
+  api.set({ layers: { L1: { role: 'metal', zBottomUm: 5 }, L2: { role: 'metal', zBottomUm: 1 }, V: { lowerLayer: 'L1', upperLayer: 'L2' } } });
+  assert.deepEqual(api.get().problems.map((item) => item.message), ['V goes from L1 up to L2, but L2 lies below']);
+  // In a stack with heights of its own nothing moves by itself, and what no longer fits is said.
+  const thicker = make({ layers: { MB: { thicknessUm: 1 } } });
+  assert.deepEqual([spans(thicker).MC, thicker.problems.map((item) => item.layer)], [[2, 4], ['MC']]);
 }
 // ---- layers under other names ----
 {

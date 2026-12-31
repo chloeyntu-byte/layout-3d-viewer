@@ -23,7 +23,7 @@ const SHEET = { key: 'sheetResistanceOhmSq', title: 'Sheet R', unit: 'mΩ/□', 
 const THICKNESS = { key: 'thicknessUm', title: 'Thickness', short: 't', unit: 'µm', scale: 1, width: 116, thickness: true, help: 'thickness; sets sheet resistance, skin depth share and current density' };
 const HEIGHT = { key: 'zBottomUm', title: 'Height', unit: 'µm', scale: 1, width: 108, any: true, single: true, thickness: true, help: 'height of the bottom face in the stack' };
 const GAP = { key: 'gapBelowUm', title: 'Gap below', unit: 'µm', scale: 1, any: true, thickness: true, editorOnly: true, help: 'dielectric down to the next wire or the substrate' };
-const MOVE = { key: 'moveAbove', title: 'Layers above', editorOnly: true, plain: true, options: [[true, 'Move along'], [false, 'Stay where they are']], help: 'What happens to the layers above when the thickness, height or gap of this one changes' };
+const MOVE = { key: 'moveAbove', title: 'Layers above', editorOnly: true, plain: true, options: [[false, 'Stay where they are'], [true, 'Move along']], help: 'What happens to the layers above when the thickness, height or gap of this one changes. Only for a layer that has a height already: giving it one moves nothing else' };
 // A thickness nobody measured: the drawing's placeholder height.
 const PLACEHOLDER = ['placeholder', 'warn', 'The layout has no real layer data: a drawing height, not your process'];
 // Default limits are an estimate, not process rules (docs/EXTENSION_API.md, "Default limits").
@@ -68,7 +68,7 @@ const VIEWS = {
 };
 
 const GUESSED = new Set(['assumed', 'default']);
-const readValue = (layer, field) => (field === MOVE ? layer.moveAbove !== false : field.limit ? layer.limits[field.key] : layer[field.key]) ?? null;
+const readValue = (layer, field) => (field === MOVE ? layer.moveAbove === true : field.limit ? layer.limits[field.key] : layer[field.key]) ?? null;
 const rounded = (value) => (value == null ? null : Number(Number(value).toPrecision(4)));
 const shown = (value, field) => (Array.isArray(value) ? value.map(rounded).join(' × ') : field.options || field.layers ? (field.options?.find(([option]) => option === value)?.[1] ?? String(value)) : String(rounded(value / field.scale)));
 const same = (list) => list.every((value) => value === list[0]);
@@ -263,7 +263,7 @@ function createPanel(tech, subscribe, closed) {
           control = el('select');
           control.setAttribute('aria-label', `${label} ${field.title}`);
           for (const [value, text] of [['', field.layers ? 'choose' : 'mixed'], ...options]) control.append(new Option(text, value));
-          control.addEventListener('change', () => { const found = options.find(([value]) => String(value) === control.value); if (found) setValue(field, field.key === 'moveAbove' && found[0] ? null : found[0]); });
+          control.addEventListener('change', () => { const found = options.find(([value]) => String(value) === control.value); if (found) setValue(field, field.key === 'moveAbove' && !found[0] ? null : found[0]); });
           box.append(control);
         } else if (field.pair) {
           control = el('input', 'vl3d-kit-text');
@@ -285,6 +285,7 @@ function createPanel(tech, subscribe, closed) {
           const now = layers();
           const values = now.map((layer) => readValue(layer, field));
           const equal = same(values);
+          if (field === MOVE) control.disabled = now.every((layer) => layer.sources.zBottomUm === 'assumed');
           if (options) { control.value = equal ? String(values[0] ?? '') : ''; control.options[0].hidden = equal && values[0] != null; }
           else if (field.pair) { const text = equal && values[0] ? shown(values[0], field) : ''; if (document.activeElement !== control || control.value === box.dataset.shown) control.value = text; box.dataset.shown = text; }
           else {
