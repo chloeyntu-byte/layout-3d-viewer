@@ -31,6 +31,8 @@ IC 版图的三维引擎。打开 JSON、GDSII、OASIS（可选 Virtuoso OA 库�
 
 查看器本身不带分析功能。三个官方插件各自在 *Analysis ▾* 菜单里加入自己的模式：
 
+![Layout 3D Viewer 是引擎，RCprobe、Iprobe、EMprobe 三个插件往上加分析功能；RCprobe 和 Iprobe 共用 Python 后端 probecore，EMprobe 只在浏览器里运行](docs/suite.svg)
+
 | 插件 | 做什么 |
 |---|---|
 | [**RCprobe**](https://github.com/chloeyntu-byte/vl3d-rcprobe) | 寄生电容与电阻：逐条 net 列表，并在三维里标出所选 net 耦合最强的邻居 |

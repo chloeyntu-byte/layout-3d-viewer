@@ -31,6 +31,8 @@ A 3D engine for IC layouts. Open JSON, GDSII or OASIS files (and, optionally, Vi
 
 The viewer has no analysis of its own. Three official plugins add it, each as entries of the *Analysis ▾* menu:
 
+![Layout 3D Viewer is the engine; RCprobe, Iprobe and EMprobe add analysis to it; RCprobe and Iprobe share the Python backend probecore; EMprobe runs in the browser only](docs/suite.svg)
+
 | Plugin | What it does |
 |---|---|
 | [**RCprobe**](https://github.com/chloeyntu-byte/vl3d-rcprobe) | parasitic capacitance and resistance: a table per net, and the strongest coupling neighbours of the selected net in 3D |

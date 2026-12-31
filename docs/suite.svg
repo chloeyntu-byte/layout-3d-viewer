@@ -1,0 +1,45 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 960 470" width="960" height="470" role="img" aria-labelledby="t d" font-family="-apple-system, 'Segoe UI', 'Helvetica Neue', Helvetica, Arial, 'DejaVu Sans', sans-serif">
+  <title id="t">The VL3D suite</title>
+  <desc id="d">Layout 3D Viewer is the engine. Three plugins add analysis to it: RCprobe and Iprobe run in the browser and in Python and share the backend probecore; EMprobe runs in the browser only and can take the currents Iprobe has loaded.</desc>
+  <defs>
+    <marker id="a" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="8" markerHeight="8" orient="auto"><path d="M0 0 10 5 0 10z" fill="#57606a"/></marker>
+  </defs>
+  <rect x="0.5" y="0.5" width="959" height="469" rx="8" fill="#ffffff" stroke="#d0d7de"/>
+
+  <g stroke="#57606a" stroke-width="1.5" fill="none" marker-end="url(#a)">
+    <path d="M160 196V138"/><path d="M480 196V138"/><path d="M800 196V138"/>
+    <path d="M160 306V356"/><path d="M480 306V356"/>
+    <path d="M614 251H664" stroke-dasharray="5 4"/>
+  </g>
+  <g font-size="13" fill="#57606a">
+    <text x="172" y="172">adds modes to the Analysis menu</text>
+    <text x="172" y="336">asks</text><text x="492" y="336">asks</text>
+    <text x="640" y="238" text-anchor="middle" font-size="12">currents</text>
+  </g>
+
+  <rect x="30" y="26" width="900" height="110" rx="6" fill="#e8f4f8" stroke="#1b7f95" stroke-width="1.5"/>
+  <text x="50" y="58" font-size="20" font-weight="700" fill="#1f2328">Layout 3D Viewer</text>
+  <text x="910" y="58" text-anchor="end" font-size="14" fill="#1b6b7d">the engine</text>
+  <text x="50" y="84" font-size="15" fill="#1f2328">Opens, searches, cuts and draws the layout. Has no analysis of its own.</text>
+  <text x="50" y="112" font-size="14" fill="#57606a">layout · search · section · technology table · passives · task area · plugin platform</text>
+
+  <g fill="#ffffff" stroke="#57606a" stroke-width="1.5">
+    <rect x="30" y="196" width="260" height="110" rx="6"/><rect x="350" y="196" width="260" height="110" rx="6"/><rect x="670" y="196" width="260" height="110" rx="6"/>
+  </g>
+  <g font-size="18" font-weight="700" fill="#1f2328">
+    <text x="48" y="226">RCprobe</text><text x="368" y="226">Iprobe</text><text x="688" y="226">EMprobe</text>
+  </g>
+  <g font-size="14" fill="#1f2328">
+    <text x="48" y="250">parasitic R and C of every net</text>
+    <text x="368" y="250">simulated currents against</text><text x="368" y="268">the limits of each layer</text>
+    <text x="688" y="250">magnetic field of coils,</text><text x="688" y="268">skin depth, keep-out list</text>
+  </g>
+  <g font-size="13" fill="#1b6b7d">
+    <text x="48" y="293">browser + Python</text><text x="368" y="293">browser + Python</text><text x="688" y="293">browser only</text>
+  </g>
+
+  <rect x="30" y="358" width="580" height="86" rx="6" fill="#f3f1fa" stroke="#6e5aa8" stroke-width="1.5"/>
+  <text x="50" y="390" font-size="18" font-weight="700" fill="#1f2328">probecore</text>
+  <text x="590" y="390" text-anchor="end" font-size="14" fill="#5b4a91">Python on your computer</text>
+  <text x="50" y="418" font-size="14" fill="#1f2328">the backend both share: one process, one index of the layout</text>
+</svg>
